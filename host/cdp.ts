@@ -72,6 +72,13 @@ export class CdpHost {
     });
   }
 
+  resize(width: number, height: number, dpr: number) {
+    return Promise.all([
+      this.send("Emulation.setDeviceMetricsOverride", { width: Math.round(width * dpr), height: Math.round(height * dpr), deviceScaleFactor: 1, mobile: false }),
+      this.eval(`document.documentElement.style.zoom = "${dpr}"`),
+    ]);
+  }
+
   private format: "png" | "jpeg" = "png";
   async startScreencast(format: "png" | "jpeg", quality = 80) {
     this.format = format;

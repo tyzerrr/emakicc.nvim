@@ -1,0 +1,6 @@
+vim.api.nvim_create_user_command("WebpaneOpen", function()
+	require("webpane").open()
+end, {})
+vim.api.nvim_create_user_command("WebpaneClose", function()
+	require("webpane").close()
+end, {})
