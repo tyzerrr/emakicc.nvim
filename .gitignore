@@ -2,3 +2,4 @@ node_modules/
 bench/results/
 *.log
 .DS_Store
+bench/page/dist/
