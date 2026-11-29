@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addUser, apply, create } from "./conversation";
+import { addUser, apply, create, fail } from "./conversation";
 
 const stream = (event: any, extra: any = {}) => ({ type: "stream_event", event, parent_tool_use_id: null, ...extra });
 const start = (id: string) => stream({ type: "message_start", message: { id } });
@@ -167,5 +167,34 @@ describe("会話の組み立て", () => {
 
     expect(c.sessionId).toBe("abc");
     expect(c.model).toBe("claude-opus-5-5");
+  });
+
+  test("続けて2回質問したら、1つ目の応答が終わっても応答待ちのままにする", () => {
+    const c = create();
+    addUser(c, "一つ目");
+    addUser(c, "二つ目");
+
+    apply(c, { type: "result", is_error: false, result: "一つ目の答え" });
+
+    expect(c.busy).toBe(true);
+    expect(c.activity).toBe("waiting");
+
+    apply(c, { type: "result", is_error: false, result: "二つ目の答え" });
+
+    expect(c.busy).toBe(false);
+    expect(c.activity).toBe(null);
+  });
+
+  test("Claude が落ちたときは、待っている質問がいくつあっても応答待ちを解き、理由を出す", () => {
+    const c = create();
+    addUser(c, "一つ目");
+    addUser(c, "二つ目");
+
+    const changed = fail(c, "claude が終了しました");
+
+    expect(c.busy).toBe(false);
+    expect(c.activity).toBe(null);
+    expect(c.items[2]).toEqual({ kind: "error", text: "claude が終了しました" });
+    expect(changed).toEqual([2]);
   });
 });

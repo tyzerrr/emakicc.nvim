@@ -10,6 +10,28 @@ export type Palette = {
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
+// 配色が届くまでの色。index.html の :root に書いた既定の色と同じ。
+export const DEFAULT_PALETTE: Palette = {
+  dark: true,
+  bg: "#181616", fg: "#c5c9c5", dim: "#7a8382", card: "#201d1d", line: "#2d2a2a", border: "#45413f", user: "#282727",
+  accent: "#8ba4b0", heading: "#e6e9e6", ok: "#87a987", err: "#c4746e", warn: "#e6c384",
+  syn_keyword: "#8992a7", syn_string: "#87a987", syn_comment: "#737c73", syn_func: "#8ba4b0",
+  syn_number: "#a292a3", syn_attr: "#c4b28a", syn_type: "#8ea4a2",
+};
+
+// 届いた配色を今の配色に重ねる。色として読めない値は取り込まない(mermaid は読めない色を渡すと例外を投げる)。
+// 表でないものが届いたら null を返す。
+export function mergePalette(current: Palette, input: unknown): Palette | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
+  const next: Palette = { ...current };
+  for (const [key, value] of Object.entries(input)) {
+    if (!(key in current)) continue;
+    if (key === "dark") { if (typeof value === "boolean") next.dark = value; }
+    else if (typeof value === "string" && HEX.test(value)) (next as any)[key] = value.toLowerCase();
+  }
+  return next;
+}
+
 export function cssVariables(palette: Palette): Record<string, string> {
   const vars: Record<string, string> = {};
   for (const [key, value] of Object.entries(palette)) {

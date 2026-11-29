@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { ClaudeSession } from "./claude";
-import { addUser, apply, create, type Conversation } from "./conversation";
+import { addUser, apply, create, fail, type Conversation } from "./conversation";
 import { listSessions, loadTranscript, readTranscript } from "./transcript";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 
@@ -73,6 +73,13 @@ function onShown(n: number) {
 
 // ページからの知らせ(拡大ビューアの開閉など)はNeovimへそのまま渡す
 host.onNotify = (message) => send({ type: "page", ...message });
+host.onExit = (reason) => send({ type: "error", message: `${reason}。会話画面を閉じて開き直してください。` });
+
+// 想定していない失敗でホストが黙って落ちると、会話画面が固まったまま理由が分からない。知らせて動き続ける。
+process.on("uncaughtException", (e) => send({ type: "error", message: String(e?.stack ?? e) }));
+process.on("unhandledRejection", (e: any) => send({ type: "error", message: String(e?.stack ?? e) }));
+// どんな終わり方でもChromeを残さない
+process.on("exit", () => host.killNow());
 
 // ---- 会話(タブごとに1つ) ----
 type Session = {
@@ -86,6 +93,8 @@ type Session = {
   pendingRecvAt?: number;
   pendingVisual: boolean;
   turn: TurnRecord | null;
+  // 閉じた後にも、止めたClaudeの最後の出力が届くことがある。それを画面に出すと、消した会話の表示が復活してしまう。
+  closed: boolean;
 };
 const sessions = new Map<string, Session>();
 let chat: { cwd: string; claude?: string; appendSystemPrompt?: string; prewarm?: boolean } | null = null;
@@ -97,7 +106,7 @@ async function flush(s: Session) {
   if (s.flushing) return;
   s.flushing = true;
   const c = s.conversation;
-  while (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity) {
+  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity)) {
     const indexes = [...s.dirty].sort((a, b) => a - b);
     s.dirty.clear();
     let update: Update | null = null;
@@ -123,6 +132,7 @@ async function flush(s: Session) {
 }
 
 function mark(s: Session, indexes: number[], visual = true) {
+  if (s.closed) return;
   if (indexes.length) { s.pendingRecvAt ??= now(); s.pendingVisual ||= visual; }
   for (const i of indexes) s.dirty.add(i);
   flush(s);
@@ -149,14 +159,15 @@ function newSession(msg: { tab: string; sessionId?: string; resume?: string; for
   if (!chat || sessions.has(msg.tab)) return;
   const conversation = msg.loadFrom ? loadTranscript(readTranscript(chat.cwd, msg.loadFrom)) : create();
   const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt });
-  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, pendingVisual: false, turn: null };
+  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, pendingVisual: false, turn: null, closed: false };
   sessions.set(msg.tab, s);
   claude.onSpawn = () => { startup.claudeSpawnAt ??= now(); };
   claude.onEvent = (event) => onClaudeEvent(s, event);
   claude.onExit = (code, stderr) => {
     if (!conversation.busy) return;
     // 応答の途中でプロセスが落ちたら、待ち続けないように理由を出して終わらせる
-    onClaudeEvent(s, { type: "result", is_error: true, result: `claude が終了しました (code ${code})\n${stderr}`.trim() });
+    if (s.turn && !s.turn.resultAt) s.turn.resultAt = now();
+    mark(s, fail(conversation, (code === null ? stderr : `claude が終了しました (code ${code})\n${stderr}`).trim()));
   };
   // 起動(設定の読み込みやフックの実行)に数秒かかるので、最初の質問を待たずに始めておく
   if (chat.prewarm !== false) claude.start();
@@ -180,6 +191,7 @@ async function openSession(msg: any) {
 async function closeSession(tab: string) {
   const s = sessions.get(tab);
   if (!s) return;
+  s.closed = true;
   s.claude.stop();
   sessions.delete(tab);
   if (active === tab) active = null;
@@ -316,7 +328,10 @@ process.stdin.on("data", (d) => {
   while ((i = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, i);
     buf = buf.slice(i + 1);
-    if (line.trim()) dispatch(JSON.parse(line));
+    if (!line.trim()) continue;
+    let msg: any;
+    try { msg = JSON.parse(line); } catch { send({ type: "error", message: `読めないメッセージを受け取りました: ${line.slice(0, 80)}` }); continue; }
+    dispatch(msg);
   }
 });
 // Neovimが落ちたときにChromeを残さない

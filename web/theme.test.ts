@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cssVariables, mermaidConfig, type Palette } from "./theme";
+import { cssVariables, mergePalette, mermaidConfig, type Palette } from "./theme";
 
 const palette: Palette = {
   dark: true,
@@ -69,3 +69,28 @@ describe("図の色", () => {
     expect(v.noteTextColor).toBe("#c0caf5");
   });
 });
+
+describe("届いた配色の取り込み", () => {
+  test("届いた色で、今の配色を置き換える", () => {
+    const next = mergePalette(palette, { ...palette, dark: false, bg: "#FAFAFA" });
+
+    expect(next).toEqual({ ...palette, dark: false, bg: "#fafafa" });
+  });
+
+  test("色として読めない値は、今の色のままにする(図の描画が例外で止まるため)", () => {
+    const next = mergePalette(palette, { bg: "red", fg: "#12345", accent: 42, heading: null, dim: "#000000" });
+
+    expect(next).toEqual({ ...palette, dim: "#000000" });
+  });
+
+  test("知らない名前は取り込まない", () => {
+    const next = mergePalette(palette, { unknown: "#000000" });
+
+    expect(next).toEqual(palette);
+  });
+
+  test("表でないものは、配色として扱わない", () => {
+    for (const input of [null, undefined, "dark", 3, []]) expect(mergePalette(palette, input)).toBeNull();
+  });
+});
+

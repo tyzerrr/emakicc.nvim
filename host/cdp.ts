@@ -17,7 +17,11 @@ export class CdpHost {
   onFrame: (f: Frame) => void = () => {};
   // ページ側からの知らせ(window.emakiccNotify(...)で送られたJSON)
   onNotify: (message: any) => void = () => {};
+  // 止めるように頼んでいないのにChromeが終わったとき
+  onExit: (reason: string) => void = () => {};
   private dpr = 1;
+  private running = false;
+  private stopping = false;
 
   async start(opts: { url: string; width: number; height: number; dpr: number }) {
     this.proc = spawn(CHROME, [
@@ -27,9 +31,19 @@ export class CdpHost {
       `--force-device-scale-factor=${opts.dpr}`,
       "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe"] });
+    this.running = true;
     const port = await new Promise<string>((resolve, reject) => {
       let buf = "";
-      const timer = setTimeout(() => reject(new Error("chrome did not start: " + buf)), 15000);
+      const fail = (message: string) => { clearTimeout(timer); reject(new Error(message)); };
+      const timer = setTimeout(() => fail(`Chrome が起動しませんでした (${CHROME}): ${buf}`), 15000);
+      // 実行ファイルが無いときは error だけが届き、exit は届かない
+      this.proc.once("error", (e) => { this.running = false; fail(`Chrome を起動できません (${CHROME}): ${e.message}`); });
+      this.proc.once("exit", (code) => {
+        this.running = false;
+        fail(`Chrome が起動の途中で終了しました (${CHROME}, code ${code}): ${buf}`);
+        this.failPending(new Error("Chrome が終了しました"));
+        if (!this.stopping) this.onExit(`Chrome が終了しました (code ${code})`);
+      });
       this.proc.stderr!.on("data", (d) => {
         buf += d.toString();
         const m = buf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
@@ -53,6 +67,12 @@ export class CdpHost {
 
   private onLoad: () => void = () => {};
 
+  // Chromeが終わると返事は二度と来ない。待っている呼び出しを失敗させて、呼び出し元を止めたままにしない。
+  private failPending(error: Error) {
+    for (const p of this.pending.values()) p.reject(error);
+    this.pending.clear();
+  }
+
   private onMessage(msg: any) {
     if (msg.id) {
       const p = this.pending.get(msg.id);
@@ -73,6 +93,7 @@ export class CdpHost {
 
   send(method: string, params: any = {}): Promise<any> {
     const id = this.nextId++;
+    if (!this.running || !this.ws || this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Chrome とつながっていません"));
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       this.ws.send(JSON.stringify({ id, method, params }));
@@ -85,8 +106,14 @@ export class CdpHost {
     return this.send("Emulation.setDeviceMetricsOverride", { width: Math.round(width * k), height: Math.round(height * k), deviceScaleFactor: 0, mobile: false });
   }
 
-  resize(width: number, height: number, dpr: number) {
-    return this.setViewport(width, height, dpr);
+  async resize(width: number, height: number, dpr: number) {
+    await this.setViewport(width, height, dpr);
+    // 大きさを変えた直後、Chromeが新しい大きさのコマを出さないことがある(次に画面が変わるまで古い大きさのまま)。
+    // 取り出しを始め直すと、その時点の画面が必ず1枚届く。
+    if (this.casting) {
+      await this.send("Page.stopScreencast");
+      await this.send("Page.startScreencast", this.casting);
+    }
   }
 
   // x, y は画像の画素での位置。ページには見た目の大きさでの位置として渡す。
@@ -101,11 +128,13 @@ export class CdpHost {
   get scale() { return this.dpr; }
 
   private format: "png" | "jpeg" = "png";
+  private casting: { format: "png" | "jpeg"; quality: number; everyNthFrame: number } | null = null;
   async startScreencast(format: "png" | "jpeg", quality = 80) {
     this.format = format;
-    await this.send("Page.startScreencast", { format, quality, everyNthFrame: 1 });
+    this.casting = { format, quality, everyNthFrame: 1 };
+    await this.send("Page.startScreencast", this.casting);
   }
-  stopScreencast() { return this.send("Page.stopScreencast"); }
+  stopScreencast() { this.casting = null; return this.send("Page.stopScreencast"); }
 
   async eval(expression: string, awaitPromise = false): Promise<any> {
     const r = await this.send("Runtime.evaluate", { expression, awaitPromise, returnByValue: true });
@@ -114,9 +143,23 @@ export class CdpHost {
   }
 
   async stop() {
-    try { this.ws.close(); } catch {}
-    this.proc.kill();
-    await new Promise((r) => this.proc.once("exit", r));
+    this.stopping = true;
+    try { this.ws?.close(); } catch {}
+    if (this.running) {
+      const exited = new Promise((r) => this.proc.once("exit", r));
+      this.proc.kill();
+      // 終了の頼みを無視されても、Chromeを残したままにはしない
+      const timer = setTimeout(() => this.proc.kill("SIGKILL"), 3000);
+      await exited;
+      clearTimeout(timer);
+    }
     rmSync(this.profile, { recursive: true, force: true });
+  }
+
+  // ホストが異常終了するときの最後の手段(待たずに止める)
+  killNow() {
+    this.stopping = true;
+    if (this.running) this.proc.kill("SIGKILL");
+    try { rmSync(this.profile, { recursive: true, force: true }); } catch {}
   }
 }

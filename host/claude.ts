@@ -21,8 +21,17 @@ export function buildArgs(opts: ClaudeOptions): string[] {
   return args;
 }
 
+// 一度応答したセッションを起動し直すときの設定。同じIDで新しく始めると「使用中」として断られるので、続きとして起動する。
+// sessionId は Claude Code が知らせてきた、このセッションのID(まだ応答していなければ undefined)。
+export function restartOptions(opts: ClaudeOptions, sessionId: string | undefined): ClaudeOptions {
+  if (!sessionId) return opts;
+  return { ...opts, resume: sessionId, fork: undefined, sessionId: undefined };
+}
+
 export class ClaudeSession {
   private proc: ChildProcess | null = null;
+  // 応答が1つでも届いたセッションのID(記録がディスクにあり、続きから起動できる)
+  private established: string | undefined;
   private buf = "";
   private requestSeq = 0;
   onEvent: (event: any) => void = () => {};
@@ -33,8 +42,16 @@ export class ClaudeSession {
 
   private ensure(): ChildProcess {
     if (this.proc) return this.proc;
-    const proc = spawn(this.opts.bin ?? "claude", buildArgs(this.opts), { cwd: this.opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const bin = this.opts.bin ?? "claude";
+    const proc = spawn(bin, buildArgs(restartOptions(this.opts, this.established)), { cwd: this.opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
+    // 実行ファイルが無いときは exit ではなく error が届く。受け取らないとホストごと落ちる。
+    proc.once("error", (e) => {
+      if (this.proc === proc) this.proc = null;
+      this.onExit(null, `${bin} を起動できません: ${e.message}`);
+    });
+    // 終了したプロセスへ書き込んだときの失敗は、終了の知らせ(exit)のほうで扱う
+    proc.stdin!.on("error", () => {});
     proc.stderr!.on("data", (d) => { stderr = (stderr + d.toString()).slice(-4000); });
     proc.stdout!.on("data", (d) => {
       this.buf += d.toString();
@@ -43,7 +60,10 @@ export class ClaudeSession {
         const line = this.buf.slice(0, i);
         this.buf = this.buf.slice(i + 1);
         if (!line.trim()) continue;
-        try { this.onEvent(JSON.parse(line)); } catch { /* JSONでない行(警告など)は会話に関係しない */ }
+        let event: any;
+        try { event = JSON.parse(line); } catch { continue; /* JSONでない行(警告など)は会話に関係しない */ }
+        if ((event.type === "assistant" || event.type === "result") && typeof event.session_id === "string") this.established = event.session_id;
+        this.onEvent(event);
       }
     });
     proc.on("exit", (code) => { if (this.proc === proc) this.proc = null; this.onExit(code, stderr); });
@@ -57,7 +77,8 @@ export class ClaudeSession {
   }
 
   private write(msg: any) {
-    this.ensure().stdin!.write(JSON.stringify(msg) + "\n");
+    const stdin = this.ensure().stdin;
+    if (stdin?.writable) stdin.write(JSON.stringify(msg) + "\n");
   }
 
   prompt(text: string) {

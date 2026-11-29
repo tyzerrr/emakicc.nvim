@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["host", "web"]
+  "include": ["host", "web", "e2e"]
 }
