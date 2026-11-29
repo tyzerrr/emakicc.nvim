@@ -2,6 +2,9 @@
 local kitty = require("webpane.kitty")
 local geometry = require("webpane.geometry")
 local terminal = require("webpane.terminal")
+local tabs = require("webpane.tabs")
+local mention = require("webpane.mention")
+local uuid = require("webpane.uuid")
 
 local M = {}
 
@@ -52,21 +55,24 @@ local function fill_placeholders(frame)
 	vim.bo[state.buf].modifiable = false
 end
 
+-- 入力欄の上に、会話のタブと今の状態を出す
 local function render_status()
 	if not (state and state.input_win and vim.api.nvim_win_is_valid(state.input_win)) then
 		return
 	end
-	local status = state.busy and "%#DiagnosticWarn#応答中…%*" or "待機中"
-	local model = state.model and ("  " .. state.model) or ""
-	vim.wo[state.input_win].winbar = " Claude Code  " .. status .. "%=%#Comment#" .. model .. "  Enter:送信  C-c:中断 %*"
+	local tab = tabs.active(state.tabs)
+	local status = tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中"
+	local model = state.model and (state.model .. " ") or ""
+	vim.wo[state.input_win].winbar = tabs.label(state.tabs) .. " " .. status .. "%=%#Comment#" .. model .. "%*"
 end
 
 local function on_frame(msg)
+	-- 隠している間も受領は返す(返さないとホストが次のコマを送れなくなる)
+	send({ type = "shown", seq = msg.seq })
 	if not win_valid() then
 		return
 	end
 	terminal.write(kitty.show_file({ id = IMAGE_ID, path = msg.path, cols = state.frame.cols, rows = state.frame.rows }))
-	send({ type = "shown", seq = msg.seq })
 	state.frames = state.frames + 1
 	-- 途中のコマは捨てることがあるので、このコマまでに行った操作はすべてここで画面に反映されたとみなす
 	local now = vim.uv.hrtime()
@@ -91,7 +97,15 @@ local function on_message(msg)
 			cb(msg.value)
 		end
 	elseif msg.type == "state" then
-		state.busy, state.model = msg.busy, msg.model
+		local tab = tabs.find_by_id(state.tabs, msg.tab)
+		if tab then
+			tab.busy = msg.busy
+			-- 裏のタブで応答が終わったら、タブに完了の印を付ける
+			tabs.apply_event(state.tabs, tab, msg.busy and "UserPromptSubmit" or "Stop")
+		end
+		state.model = msg.model or state.model
+		local active = tabs.active(state.tabs)
+		state.busy = active ~= nil and active.busy == true
 		render_status()
 	elseif msg.type == "page" then
 		if msg.event == "viewer" then
@@ -309,11 +323,11 @@ local function map_keys(buf)
 	map("<C-b>", function() M.scroll(-page()) end)
 	map("gg", function() M.eval("wp.scrollTo(0)") end)
 	map("G", function() M.eval("wp.bottom()") end)
-	-- 拡大ビューアが開いていればそれを閉じ、開いていなければ会話画面を閉じる
+	-- 拡大ビューアが開いていればそれを閉じ、開いていなければ会話画面を隠す(会話は続いたまま)
 	map("q", function()
 		M.eval("wp.closeViewer()", function(was_open)
 			if not was_open then
-				M.close()
+				M.hide()
 			end
 		end)
 	end)
@@ -354,13 +368,21 @@ end
 
 function M.prompt(text)
 	text = vim.trim(text)
-	if state and text ~= "" then
-		send({ type = "prompt", text = text })
+	local tab = state and tabs.active(state.tabs)
+	if not tab or text == "" then
+		return
 	end
+	tab.prompts = (tab.prompts or 0) + 1
+	tab.title = tab.title or tabs.title_from_prompt(text)
+	send({ type = "prompt", tab = tab.id, text = text })
+	render_status()
 end
 
 function M.interrupt()
-	send({ type = "interrupt" })
+	local tab = state and tabs.active(state.tabs)
+	if tab then
+		send({ type = "interrupt", tab = tab.id })
+	end
 end
 
 -- 横に長い図は狭い分割ウィンドウだと縮んで読めないので、一時的に全幅へ広げられるようにする
@@ -401,30 +423,11 @@ local function submit_input()
 end
 
 -- 会話画面の下に置く入力欄。普通のバッファなので、編集の操作はNeovimのまま使える。
-local function open_input()
+local function create_input_buffer()
 	local buf = vim.api.nvim_create_buf(false, true)
-	vim.bo[buf].bufhidden = "wipe"
+	vim.bo[buf].bufhidden = "hide"
 	vim.bo[buf].filetype = "webpane-input"
-	vim.api.nvim_set_current_win(state.win)
-	vim.cmd("belowright " .. (state.opts.input_height or 5) .. "split")
-	local win = vim.api.nvim_get_current_win()
-	vim.api.nvim_win_set_buf(win, buf)
-	-- 分割で引き継いだ「文字色=画像ID」の設定を外さないと、入力した文字が読めない色になる
-	for name, value in pairs({
-		number = false,
-		relativenumber = false,
-		signcolumn = "no",
-		winfixheight = true,
-		wrap = true,
-		linebreak = true,
-		winhighlight = "",
-		-- 数行しかない入力欄では、桁の目印やカーソル列の強調は邪魔になるだけ
-		cursorcolumn = false,
-		colorcolumn = "",
-	}) do
-		vim.wo[win][name] = value
-	end
-	state.input_buf, state.input_win = buf, win
+	state.input_buf = buf
 
 	local function map(mode, lhs, fn)
 		vim.keymap.set(mode, lhs, fn, { buffer = buf, nowait = true })
@@ -440,11 +443,19 @@ local function open_input()
 	map("n", "<C-y>", function() M.scroll(-60) end)
 	map("n", "<C-f>", function() M.scroll(state.frame.height) end)
 	map("n", "<C-b>", function() M.scroll(-state.frame.height) end)
-	map("n", "q", M.close)
+	map("n", "q", M.hide)
 	map("n", "<C-w>f", M.toggle_width)
 	map("n", "<C-w>z", M.toggle_viewer)
 	vim.api.nvim_create_autocmd("BufWipeout", { group = "Webpane", buffer = buf, callback = M.close })
-	render_status()
+end
+
+local function create_pane_buffer()
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.bo[buf].bufhidden = "hide"
+	vim.bo[buf].filetype = "webpane"
+	state.buf = buf
+	map_keys(buf)
+	vim.api.nvim_create_autocmd("BufWipeout", { group = "Webpane", buffer = buf, callback = M.close })
 end
 
 local function on_resize()
@@ -458,6 +469,90 @@ local function on_resize()
 	state.frame = frame
 	fill_placeholders(frame)
 	send({ type = "resize", width = frame.width, height = frame.height, dpr = frame.dpr })
+end
+
+-- 会話画面と入力欄のウィンドウを作る。会話そのもの(ホストとClaude)は隠している間も動き続けている。
+local function show()
+	if win_valid() then
+		return
+	end
+	local width = math.floor(vim.o.columns * (state.opts.width_percentage or 0.5))
+	vim.cmd("botright " .. width .. "vsplit")
+	local win = vim.api.nvim_get_current_win()
+	vim.api.nvim_win_set_buf(win, state.buf)
+	for name, value in pairs({
+		number = false,
+		relativenumber = false,
+		signcolumn = "no",
+		foldcolumn = "0",
+		statuscolumn = "",
+		wrap = false,
+		list = false,
+		spell = false,
+		cursorline = false,
+		cursorcolumn = false,
+		colorcolumn = "",
+		conceallevel = 0,
+		winfixwidth = true,
+		-- 端末は「前景色の値」を画像IDとして読むので、このウィンドウの文字色をIDにする
+		winhighlight = "Normal:WebpaneImage,NormalNC:WebpaneImage,EndOfBuffer:WebpaneImage",
+	}) do
+		vim.wo[win][name] = value
+	end
+	state.win = win
+
+	if state.input_buf then
+		vim.cmd("belowright " .. (state.opts.input_height or 5) .. "split")
+		local input = vim.api.nvim_get_current_win()
+		vim.api.nvim_win_set_buf(input, state.input_buf)
+		-- 分割で引き継いだ「文字色=画像ID」の設定を外さないと、入力した文字が読めない色になる
+		for name, value in pairs({
+			number = false,
+			relativenumber = false,
+			signcolumn = "no",
+			winfixheight = true,
+			wrap = true,
+			linebreak = true,
+			winhighlight = "",
+			-- 数行しかない入力欄では、桁の目印やカーソル列の強調は邪魔になるだけ
+			cursorcolumn = false,
+			colorcolumn = "",
+		}) do
+			vim.wo[input][name] = value
+		end
+		state.input_win = input
+	end
+
+	local frame = current_frame()
+	local changed = not vim.deep_equal(frame, state.frame)
+	state.frame = frame
+	-- 他のウィンドウでのホイール(既定で3行)と同じ進み方にする
+	state.wheel_step = state.opts.wheel_step or math.floor(3 * frame.height / frame.rows)
+	fill_placeholders(frame)
+	if state.job then
+		if changed then
+			send({ type = "resize", width = frame.width, height = frame.height, dpr = frame.dpr })
+		end
+		-- 隠している間のコマは端末に出していないので、最新の画面を送り直してもらう
+		send({ type = "refresh" })
+	end
+	render_status()
+end
+
+function M.hide()
+	if not state then
+		return
+	end
+	for _, win in ipairs({ state.input_win or -1, state.win or -1 }) do
+		if vim.api.nvim_win_is_valid(win) then
+			-- 最後の1ウィンドウは閉じられない(E444)ので失敗は無視する
+			pcall(vim.api.nvim_win_close, win, true)
+		end
+	end
+	if not win_valid() then
+		state.win, state.input_win, state.saved_width, state.viewer_widened = nil, nil, nil, false
+		terminal.write(kitty.delete(IMAGE_ID))
+	end
 end
 
 -- これから閉じるウィンドウのほかに、普通のウィンドウ(会話画面・入力欄・フロート・ターミナル以外)が残るかを調べる
@@ -479,44 +574,61 @@ function close_with_last_editor()
 	M.close()
 end
 
+-- spec.resume: 読み込む元のセッション / spec.fork: 元を書き換えずに分岐する
+local function add_tab(spec)
+	spec = spec or {}
+	state.tab_seq = state.tab_seq + 1
+	local id = tostring(state.tab_seq)
+	-- 再開(分岐なし)は元のセッションをそのまま続けるので、新しいIDは付けない
+	local continuing = spec.resume ~= nil and not spec.fork
+	local session_id = continuing and spec.resume or uuid()
+	tabs.add(state.tabs, {
+		id = id,
+		session_id = session_id,
+		forked = spec.fork or nil,
+		title = spec.title,
+		prompts = spec.prompts or 0,
+	})
+	send({
+		type = "session.new",
+		tab = id,
+		sessionId = not continuing and session_id or nil,
+		resume = spec.resume,
+		fork = spec.fork,
+		loadFrom = spec.resume,
+	})
+	state.busy = false
+	render_status()
+end
+
+local function select_active_tab()
+	local tab = tabs.active(state.tabs)
+	if tab then
+		send({ type = "session.select", tab = tab.id })
+		state.busy = tab.busy == true
+	end
+	render_status()
+end
+
+local defaults = {}
+
+-- 既定の設定を決める。open() に渡した設定はこれより優先される。
+function M.setup(opts)
+	defaults = opts or {}
+end
+
+-- opts.first_tab = false: 最初の会話を作らずに起動だけする(再開するセッションを選ぶ前など)
 function M.open(opts)
 	if state then
+		show()
 		return
 	end
-	opts = opts or {}
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.bo[buf].bufhidden = "wipe"
-	vim.bo[buf].filetype = "webpane"
-
-	local width = math.floor(vim.o.columns * (opts.width_percentage or 0.5))
-	vim.cmd("botright " .. width .. "vsplit")
-	local win = vim.api.nvim_get_current_win()
-	vim.api.nvim_win_set_buf(win, buf)
-	for name, value in pairs({
-		number = false,
-		relativenumber = false,
-		signcolumn = "no",
-		foldcolumn = "0",
-		statuscolumn = "",
-		wrap = false,
-		list = false,
-		spell = false,
-		cursorline = false,
-		cursorcolumn = false,
-		colorcolumn = "",
-		conceallevel = 0,
-		winfixwidth = true,
-		-- 端末は「前景色の値」を画像IDとして読むので、このウィンドウの文字色をIDにする
-		winhighlight = "Normal:WebpaneImage,NormalNC:WebpaneImage,EndOfBuffer:WebpaneImage",
-	}) do
-		vim.wo[win][name] = value
-	end
-	set_image_highlight()
-
+	opts = vim.tbl_extend("force", defaults, opts or {})
+	local chat = opts.chat ~= false
 	state = {
 		opts = opts,
-		buf = buf,
-		win = win,
+		tabs = tabs.new(),
+		tab_seq = 0,
 		partial = "",
 		key = 0,
 		eval_id = 0,
@@ -531,15 +643,12 @@ function M.open(opts)
 		dragging = false,
 	}
 	local group = vim.api.nvim_create_augroup("Webpane", { clear = true })
-	local chat = opts.chat ~= false
+	set_image_highlight()
+	create_pane_buffer()
 	if chat then
-		open_input()
+		create_input_buffer()
 	end
-	state.frame = current_frame()
-	-- 他のウィンドウでのホイール(既定で3行)と同じ進み方にする
-	state.wheel_step = opts.wheel_step or math.floor(3 * state.frame.height / state.frame.rows)
-	fill_placeholders(state.frame)
-	map_keys(buf)
+	show()
 	map_mouse()
 
 	state.job = vim.fn.jobstart({ opts.bun or "bun", root .. "/host/main.ts" }, {
@@ -567,21 +676,168 @@ function M.open(opts)
 		chat = chat and {
 			cwd = vim.fn.getcwd(),
 			claude = opts.claude_cmd,
-			resume = opts.resume,
 			appendSystemPrompt = opts.append_system_prompt or DIAGRAM_PROMPT,
+			-- 会話はタブごとにこちらから作る
+			session = false,
 		} or nil,
 	})
 	if chat then
+		if opts.first_tab ~= false then
+			add_tab()
+		end
 		M.focus_input()
 	end
 
 	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = on_resize })
-	vim.api.nvim_create_autocmd("BufWipeout", { group = group, buffer = buf, callback = M.close })
 	vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.close })
 	-- カラースキームを読み込み直すと独自の色は消されるので、付け直す
 	vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = set_image_highlight })
 	-- 最後のエディタを :q で閉じたとき、会話画面だけが残ってNeovimが終了できなくなるのを避ける
 	vim.api.nvim_create_autocmd("QuitPre", { group = group, callback = close_with_last_editor })
+end
+
+-- 会話画面を出す・隠す。隠しても会話は続いていて、もう一度出せば続きから使える。
+function M.toggle()
+	if not state then
+		M.open()
+	elseif win_valid() then
+		M.hide()
+	else
+		show()
+		if state.input_buf and #state.tabs.items == 0 then
+			add_tab()
+		end
+		M.focus_input()
+	end
+end
+
+-- 会話画面が出ていなければ出す(まだ起動していなければ起動する)
+local function ensure_visible(open_opts)
+	if not state then
+		M.open(open_opts)
+	else
+		show()
+	end
+end
+
+function M.new_session()
+	if not state then
+		M.open()
+		return
+	end
+	show()
+	add_tab()
+	select_active_tab()
+	M.focus_input()
+end
+
+-- 今の会話の文脈を引き継いだ、別の会話を始める。元の会話はそのまま残る。
+function M.fork_session()
+	local source = state and tabs.active(state.tabs)
+	if not source or (source.prompts or 0) == 0 then
+		vim.notify("引き継ぎ元の会話がまだありません", vim.log.levels.WARN)
+		return
+	end
+	show()
+	add_tab({ resume = source.session_id, fork = true, title = source.title, prompts = source.prompts })
+	select_active_tab()
+	M.focus_input()
+end
+
+-- 過去のセッションを一覧から選んで、新しいタブで続きから再開する
+function M.resume_session()
+	ensure_visible({ first_tab = false })
+	state.eval_id = state.eval_id + 1
+	state.callbacks[state.eval_id] = function(sessions)
+		if #sessions == 0 then
+			vim.notify("このディレクトリには再開できるセッションがありません", vim.log.levels.INFO)
+			return
+		end
+		vim.ui.select(sessions, {
+			prompt = "再開するセッション",
+			format_item = function(item)
+				return string.format("%s  (%d回 %s)", item.title, item.prompts, os.date("%m/%d %H:%M", item.updatedAt / 1000))
+			end,
+		}, function(item)
+			if not item or not state then
+				return
+			end
+			show()
+			add_tab({ resume = item.id, title = tabs.clean_title(item.title), prompts = item.prompts })
+			select_active_tab()
+			M.focus_input()
+		end)
+	end
+	send({ type = "sessions.list", id = state.eval_id })
+end
+
+local function cycle_tab(delta)
+	if not state or #state.tabs.items < 2 then
+		return
+	end
+	tabs.cycle(state.tabs, delta)
+	select_active_tab()
+end
+
+function M.next_tab()
+	cycle_tab(1)
+end
+
+function M.prev_tab()
+	cycle_tab(-1)
+end
+
+-- 実行中の作業も止まるので確認する。会話は保存されているので、あとで再開できる。
+function M.close_tab(opts)
+	local tab = state and tabs.active(state.tabs)
+	if not tab then
+		return
+	end
+	if not (opts and opts.force) then
+		local answer = vim.fn.confirm("この会話のタブを閉じますか？(Claudeは終了します。会話は「再開」で戻せます)", "&Yes\n&No", 2)
+		if answer ~= 1 then
+			return
+		end
+	end
+	send({ type = "session.close", tab = tab.id })
+	tabs.remove(state.tabs, tab)
+	if tabs.active(state.tabs) then
+		select_active_tab()
+	else
+		M.hide()
+	end
+end
+
+-- 入力欄の末尾に文字列を足して、続けて打てるようにする
+function M.add_to_input(text)
+	ensure_visible()
+	if not state.input_buf then
+		return
+	end
+	local lines = mention.append(vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false), text)
+	vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, lines)
+	if state.input_win and vim.api.nvim_win_is_valid(state.input_win) then
+		vim.api.nvim_win_set_cursor(state.input_win, { #lines, 0 })
+	end
+	M.focus_input()
+end
+
+-- 選択範囲(ビジュアルモード)か、今のファイル(それ以外)を @メンション として入力欄に入れる
+function M.send_selection()
+	local file = vim.api.nvim_buf_get_name(0)
+	if file == "" or vim.bo.buftype ~= "" then
+		vim.notify("保存されているファイルの中で使ってください", vim.log.levels.WARN)
+		return
+	end
+	local first, last
+	if vim.fn.mode():match("[vV\22]") then
+		first, last = vim.fn.line("v"), vim.fn.line(".")
+		if first > last then
+			first, last = last, first
+		end
+		vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+	end
+	M.add_to_input(mention.format(file, first, last))
 end
 
 function M.close()
@@ -596,9 +852,14 @@ function M.close()
 		vim.fn.chansend(closing.job, vim.json.encode({ type = "quit" }) .. "\n")
 	end
 	terminal.write(kitty.delete(IMAGE_ID))
-	for _, win in ipairs({ closing.input_win or -1, closing.win }) do
+	for _, win in ipairs({ closing.input_win or -1, closing.win or -1 }) do
 		if vim.api.nvim_win_is_valid(win) then
 			pcall(vim.api.nvim_win_close, win, true)
+		end
+	end
+	for _, buf in ipairs({ closing.input_buf or -1, closing.buf or -1 }) do
+		if vim.api.nvim_buf_is_valid(buf) then
+			pcall(vim.api.nvim_buf_delete, buf, { force = true })
 		end
 	end
 end
@@ -612,6 +873,11 @@ function M.stats()
 		unconsumed = state.unconsumed,
 		ready = state.ready,
 		busy = state.busy,
+		visible = win_valid() == true,
+		active_tab = (tabs.active(state.tabs) or {}).id,
+		tabs = vim.tbl_map(function(t)
+			return { id = t.id, title = t.title, status = t.status, busy = t.busy, forked = t.forked, session_id = t.session_id, prompts = t.prompts }
+		end, state.tabs.items),
 	}
 end
 

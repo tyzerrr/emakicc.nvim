@@ -11,8 +11,34 @@ import type { Item } from "../host/conversation";
 mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", fontFamily: "-apple-system, 'Hiragino Sans', sans-serif" });
 
 const chat = document.getElementById("chat")!;
-const els: HTMLElement[] = [];
-const rendered = new Map<number, Rendered[]>();
+
+// 会話(タブ)ごとの表示。切り替えは表示・非表示の入れ替えだけで済ませ、描き直さない。
+type Tab = {
+  root: HTMLElement;
+  els: HTMLElement[];
+  rendered: Map<number, Rendered[]>;
+  busy: boolean;
+  activity: string | null;
+  busySince: number;
+  // 表示していない間のスクロール位置。stick は「末尾に張り付いていたか」。
+  scrollY: number;
+  stick: boolean;
+};
+const tabs = new Map<string, Tab>();
+let activeTab = "1";
+
+function tabOf(id: string): Tab {
+  let t = tabs.get(id);
+  if (!t) {
+    const root = document.createElement("div");
+    root.className = "conv";
+    root.hidden = id !== activeTab;
+    chat.appendChild(root);
+    t = { root, els: [], rendered: new Map(), busy: false, activity: null, busySince: 0, scrollY: 0, stick: true };
+    tabs.set(id, t);
+  }
+  return t;
+}
 const svgCache = new Map<string, string>();
 let diagramSeq = 0;
 
@@ -106,9 +132,9 @@ function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown)
 
 type Rendered = { key: string; el: HTMLElement; diagram?: Diagram };
 
-function renderText(i: number, el: HTMLElement, item: Extract<Item, { kind: "text" }>) {
+function renderText(tab: Tab, i: number, el: HTMLElement, item: Extract<Item, { kind: "text" }>) {
   const blocks = splitBlocks(item.text, item.streaming);
-  const prev = rendered.get(i) ?? [];
+  const prev = tab.rendered.get(i) ?? [];
   const next: Rendered[] = [];
   blocks.forEach((block, j) => {
     // 図は書きかけから完成まで同じ部品を使い続ける(作り直すと、描けていた途中経過が一瞬消える)
@@ -124,7 +150,7 @@ function renderText(i: number, el: HTMLElement, item: Extract<Item, { kind: "tex
     next.push(entry);
   });
   for (let j = blocks.length; j < prev.length; j++) prev[j].el.remove();
-  rendered.set(i, next);
+  tab.rendered.set(i, next);
 }
 
 function toolSummary(item: Extract<Item, { kind: "tool" }>): string {
@@ -164,51 +190,78 @@ function nearestDiagram(): SVGSVGElement | null {
 }
 
 let busyTimer: any;
-let busySince = 0;
-let activity: string | null = null;
 
+// 表示中の会話の状態(考え中・出力中・ツール実行中)と経過秒数を出す
 function showBusy() {
-  const label = activity === "thinking" ? "考え中" : activity === "writing" ? "出力中" : activity?.startsWith("tool:") ? `${activity.slice(5)} を実行中` : "応答待ち";
-  document.getElementById("busy")!.textContent = `${label}… ${Math.floor((performance.now() - busySince) / 1000)}秒`;
+  const t = tabOf(activeTab);
+  document.body.classList.toggle("busy", t.busy);
+  document.getElementById("empty")!.hidden = t.els.length > 0;
+  if (!t.busy) return;
+  const a = t.activity;
+  const label = a === "thinking" ? "考え中" : a === "writing" ? "出力中" : a?.startsWith("tool:") ? `${a.slice(5)} を実行中` : "応答待ち";
+  document.getElementById("busy")!.textContent = `${label}… ${Math.floor((performance.now() - t.busySince) / 1000)}秒`;
 }
 
 const wp = {
   ready: Promise.resolve(),
   metrics,
-  set(i: number, item: Item) {
+  // タブを省いた呼び出し(wp.set(0, item))は、表示中の会話に対するものとして扱う
+  set(a: string | number, b: number | Item, c?: Item) {
+    const [id, i, item] = typeof a === "string" ? [a, b as number, c as Item] : [activeTab, a, b as Item];
     const t0 = performance.now();
-    wp.apply(i, item);
+    wp.apply(id, i, item);
     metrics.setMs.push(Math.round((performance.now() - t0) * 10) / 10);
   },
-  apply(i: number, item: Item) {
-    const stick = atBottom();
-    document.getElementById("empty")?.remove();
-    while (els.length <= i) {
+  apply(id: string, i: number, item: Item) {
+    const tab = tabOf(id);
+    const visible = id === activeTab;
+    const stick = visible && atBottom();
+    while (tab.els.length <= i) {
       const el = document.createElement("div");
       el.className = "item";
-      chat.appendChild(el);
-      els.push(el);
+      tab.root.appendChild(el);
+      tab.els.push(el);
     }
-    const el = els[i];
+    const el = tab.els[i];
     if (item.kind === "user") { el.className = "item user"; el.textContent = item.text; }
-    else if (item.kind === "text") { el.className = "item text"; renderText(i, el, item); }
+    else if (item.kind === "text") { el.className = "item text"; renderText(tab, i, el, item); }
     else if (item.kind === "tool") renderTool(el, item);
     else { el.className = "item error"; el.textContent = item.text; }
+    if (!visible) return;
+    document.getElementById("empty")!.hidden = true;
     if (stick || item.kind === "user") toBottom();
   },
-  status(s: { busy: boolean; activity?: string | null }) {
-    const stick = atBottom();
-    document.body.classList.toggle("busy", s.busy);
-    // 最初の文字が届くまで数十秒かかることがある。止まって見えないよう、今の状態と経過秒数を出す(1秒に1回だけ描き直す)。
-    if (s.busy && !busySince) busySince = performance.now();
-    if (!s.busy) busySince = 0;
-    activity = s.activity ?? null;
+  status(a: string | { busy: boolean; activity?: string | null }, b?: { busy: boolean; activity?: string | null }) {
+    const [id, s] = typeof a === "string" ? [a, b!] : [activeTab, a];
+    const tab = tabOf(id);
+    const stick = id === activeTab && atBottom();
+    if (s.busy && !tab.busy) tab.busySince = performance.now();
+    tab.busy = s.busy;
+    tab.activity = s.activity ?? null;
+    if (id !== activeTab) return;
+    // 最初の文字が届くまで数十秒かかることがある。止まって見えないよう、1秒に1回だけ経過秒数を描き直す。
     clearInterval(busyTimer);
-    if (s.busy) {
-      showBusy();
-      busyTimer = setInterval(showBusy, 1000);
-    }
+    showBusy();
+    if (tab.busy) busyTimer = setInterval(showBusy, 1000);
     if (stick) toBottom();
+  },
+  // 表示する会話を切り替える。離れる会話のスクロール位置を覚えておき、戻ったときに同じ場所から読めるようにする。
+  show(id: string) {
+    if (id === activeTab && tabs.has(id)) return;
+    const from = tabs.get(activeTab);
+    if (from) { from.scrollY = window.scrollY; from.stick = atBottom(); from.root.hidden = true; }
+    viewer.close();
+    activeTab = id;
+    const to = tabOf(id);
+    to.root.hidden = false;
+    clearInterval(busyTimer);
+    showBusy();
+    if (to.busy) busyTimer = setInterval(showBusy, 1000);
+    if (to.stick) toBottom(); else window.scrollTo(0, to.scrollY);
+  },
+  drop(id: string) {
+    tabs.get(id)?.root.remove();
+    tabs.delete(id);
   },
   // 拡大ビューアを開いている間は、スクロールの操作を図の移動として扱う
   scrollBy(dy: number) { viewer.isOpen() ? viewer.panBy(0, -dy) : window.scrollBy(0, dy); },

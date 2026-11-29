@@ -42,7 +42,43 @@ make demo
 | 会話画面 | `f` | 全幅と元の幅を切り替える（横に長い図を読むとき） |
 | 会話画面の上にマウスがあるとき | トラックパッド / ホイール | 会話をスクロール（フォーカスがどこにあっても効く） |
 | 会話画面 | `i` / `Enter` | 入力欄へ移る |
-| どちらも | `q` | 閉じる |
+| どちらも | `q` | 会話画面を隠す（会話は続いたまま。もう一度出せば続きから使える） |
+
+### セッションの操作
+
+claudecode.nvim で使っていた操作を、同じ考え方で使えます。キーは自分で割り当てます（下は `make demo` の設定で入るもの）。
+
+| キー（`make demo`） | 関数 / コマンド | 動作 |
+|---|---|---|
+| `<leader>ac` | `toggle()` / `:WebpaneToggle` | 会話画面を出す・隠す |
+| `<leader>an` | `new_session()` / `:WebpaneNew` | 新しい会話をタブで始める |
+| `<leader>ar` | `resume_session()` / `:WebpaneResume` | このディレクトリの過去の会話を一覧から選び、続きから再開する |
+| `<leader>ad` | `fork_session()` / `:WebpaneFork` | 今の会話の文脈を引き継いだ、別の会話を始める（元の会話は残る） |
+| `]a` / `[a` | `next_tab()` / `prev_tab()` | 会話のタブを切り替える |
+| `<leader>ax` | `close_tab()` / `:WebpaneCloseTab` | 今の会話のタブを閉じる（確認あり） |
+| ビジュアルモードで `<C-l>` | `send_selection()` / `:WebpaneSend` | 選択範囲を `@ファイル#L3-5` の形で入力欄に入れる |
+
+タブは入力欄の上に並びます。裏のタブで応答が終わると ✓ が付きます。再開や引き継ぎで開いたタブには、それまでの会話が表示されます。
+
+lazy.nvim での設定例:
+
+```lua
+{
+  dir = "~/ghq/github.com/tyzerrr/webpane.nvim",
+  build = "bun install && make web",
+  keys = {
+    { "<leader>ac", function() require("webpane").toggle() end, desc = "会話画面を出す・隠す" },
+    { "<leader>an", function() require("webpane").new_session() end, desc = "新しい会話" },
+    { "<leader>ar", function() require("webpane").resume_session() end, desc = "過去の会話を再開" },
+    { "<leader>ad", function() require("webpane").fork_session() end, desc = "文脈を引き継いで新しい会話" },
+    { "<leader>ax", function() require("webpane").close_tab() end, desc = "会話のタブを閉じる" },
+    { "<leader>af", function() require("webpane").toggle_width() end, desc = "会話画面の幅を切り替える" },
+    { "]a", function() require("webpane").next_tab() end, desc = "次の会話" },
+    { "[a", function() require("webpane").prev_tab() end, desc = "前の会話" },
+    { "<C-l>", function() require("webpane").send_selection() end, mode = "v", desc = "選択範囲を会話に入れる" },
+  },
+}
+```
 
 ### 図を拡大して見る
 
@@ -112,7 +148,6 @@ Ghostty の中の Neovim で、ダミーの長い会話を分割ウィンドウ�
 
 - ツール実行の許可を尋ねる画面
 - 会話の文章のヤンクや検索（画面は画像なので、Neovim の操作がそのままでは効きません）
-- セッションの再開、複数の会話（タブ）
 - tmux の中での動作確認
 
 ## テスト

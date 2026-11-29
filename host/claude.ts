@@ -1,7 +1,25 @@
 // Claude Code を画面なしで起動し、1行1イベントのJSONで会話する。
 import { spawn, type ChildProcess } from "node:child_process";
 
-export type ClaudeOptions = { cwd: string; bin?: string; resume?: string; appendSystemPrompt?: string };
+export type ClaudeOptions = {
+  cwd: string;
+  bin?: string;
+  // 新しい会話に割り当てるID。再開(分岐なし)のときは付けない。
+  sessionId?: string;
+  // 読み込む元のセッション。fork が真なら、元を書き換えずに別のセッションとして続ける。
+  resume?: string;
+  fork?: boolean;
+  appendSystemPrompt?: string;
+};
+
+export function buildArgs(opts: ClaudeOptions): string[] {
+  const args = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages"];
+  if (opts.resume) args.push("--resume", opts.resume);
+  if (opts.resume && opts.fork) args.push("--fork-session");
+  if (opts.sessionId && (!opts.resume || opts.fork)) args.push("--session-id", opts.sessionId);
+  if (opts.appendSystemPrompt) args.push("--append-system-prompt", opts.appendSystemPrompt);
+  return args;
+}
 
 export class ClaudeSession {
   private proc: ChildProcess | null = null;
@@ -15,10 +33,7 @@ export class ClaudeSession {
 
   private ensure(): ChildProcess {
     if (this.proc) return this.proc;
-    const args = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages"];
-    if (this.opts.resume) args.push("--resume", this.opts.resume);
-    if (this.opts.appendSystemPrompt) args.push("--append-system-prompt", this.opts.appendSystemPrompt);
-    const proc = spawn(this.opts.bin ?? "claude", args, { cwd: this.opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const proc = spawn(this.opts.bin ?? "claude", buildArgs(this.opts), { cwd: this.opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     proc.stderr!.on("data", (d) => { stderr = (stderr + d.toString()).slice(-4000); });
     proc.stdout!.on("data", (d) => {

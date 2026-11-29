@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { ClaudeSession } from "./claude";
-import { addUser, apply, create } from "./conversation";
+import { addUser, apply, create, type Conversation } from "./conversation";
+import { listSessions, loadTranscript, readTranscript } from "./transcript";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 
 const send = (msg: any) => process.stdout.write(JSON.stringify(msg) + "\n");
@@ -73,51 +74,64 @@ function onShown(n: number) {
 // ページからの知らせ(拡大ビューアの開閉など)はNeovimへそのまま渡す
 host.onNotify = (message) => send({ type: "page", ...message });
 
-// ---- 会話 ----
-const conversation = create();
-let claude: ClaudeSession | null = null;
-const dirty = new Set<number>();
-let flushing = false;
-let lastBusy = false;
-let lastActivity: string | null = null;
+// ---- 会話(タブごとに1つ) ----
+type Session = {
+  tab: string;
+  conversation: Conversation;
+  claude: ClaudeSession;
+  dirty: Set<number>;
+  flushing: boolean;
+  lastBusy: boolean;
+  lastActivity: string | null;
+  pendingRecvAt?: number;
+  pendingVisual: boolean;
+  turn: TurnRecord | null;
+};
+const sessions = new Map<string, Session>();
+let chat: { cwd: string; claude?: string; appendSystemPrompt?: string; prewarm?: boolean } | null = null;
+let active: string | null = null;
+const DEFAULT_TAB = "1";
 
 // 文章は数msおきに届く。届くたびにページを更新すると描画が追いつかないので、変わった発言をまとめて送る。
-async function flush() {
-  if (flushing) return;
-  flushing = true;
-  while (dirty.size || lastBusy !== conversation.busy || lastActivity !== conversation.activity) {
-    const indexes = [...dirty].sort((a, b) => a - b);
-    dirty.clear();
+async function flush(s: Session) {
+  if (s.flushing) return;
+  s.flushing = true;
+  const c = s.conversation;
+  while (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity) {
+    const indexes = [...s.dirty].sort((a, b) => a - b);
+    s.dirty.clear();
     let update: Update | null = null;
-    if (indexes.length && turn && pendingRecvAt !== undefined) {
-      update = { recvAt: pendingRecvAt, visual: pendingVisual };
-      turn.updates.push(update);
+    if (indexes.length && s.turn && s.pendingRecvAt !== undefined) {
+      update = { recvAt: s.pendingRecvAt, visual: s.pendingVisual };
+      s.turn.updates.push(update);
     }
-    pendingRecvAt = undefined;
-    pendingVisual = false;
-    const calls = indexes.map((i) => `wp.set(${i}, ${JSON.stringify(conversation.items[i])})`);
-    if (lastBusy !== conversation.busy || lastActivity !== conversation.activity) {
-      const busyChanged = lastBusy !== conversation.busy;
-      lastBusy = conversation.busy;
-      lastActivity = conversation.activity;
-      calls.push(`wp.status(${JSON.stringify({ busy: lastBusy, activity: lastActivity })})`);
-      if (busyChanged) send({ type: "state", busy: lastBusy, sessionId: conversation.sessionId, model: conversation.model });
+    s.pendingRecvAt = undefined;
+    s.pendingVisual = false;
+    const tab = JSON.stringify(s.tab);
+    const calls = indexes.map((i) => `wp.set(${tab}, ${i}, ${JSON.stringify(c.items[i])})`);
+    if (s.lastBusy !== c.busy || s.lastActivity !== c.activity) {
+      const busyChanged = s.lastBusy !== c.busy;
+      s.lastBusy = c.busy;
+      s.lastActivity = c.activity;
+      calls.push(`wp.status(${tab}, ${JSON.stringify({ busy: s.lastBusy, activity: s.lastActivity })})`);
+      if (busyChanged) send({ type: "state", tab: s.tab, busy: s.lastBusy, sessionId: c.sessionId, model: c.model });
     }
     await host.eval(calls.join(";") + ";0").catch((e) => send({ type: "error", message: String(e) }));
     if (update) update.evalAt = now();
   }
-  flushing = false;
+  s.flushing = false;
 }
 
-function mark(indexes: number[], visual = true) {
-  if (indexes.length) { pendingRecvAt ??= now(); pendingVisual ||= visual; }
-  for (const i of indexes) dirty.add(i);
-  flush();
+function mark(s: Session, indexes: number[], visual = true) {
+  if (indexes.length) { s.pendingRecvAt ??= now(); s.pendingVisual ||= visual; }
+  for (const i of indexes) s.dirty.add(i);
+  flush(s);
 }
 
-function onClaudeEvent(event: any) {
+function onClaudeEvent(s: Session, event: any) {
   const t = now();
   if (event.type === "system" && event.subtype === "init") startup.claudeInitMs ??= Math.round(t - startup.claudeSpawnAt);
+  const turn = s.turn;
   if (turn && !turn.resultAt) {
     turn.firstEventAt ??= t;
     if (event.type === "stream_event" && event.event?.delta?.type === "text_delta" && event.event.delta.text) turn.firstTextAt ??= t;
@@ -127,21 +141,52 @@ function onClaudeEvent(event: any) {
     }
   }
   // ブロックの終わりの合図は、たいてい見た目を変えない(書きかけの印が外れるだけ)
-  mark(apply(conversation, event), !(event.type === "stream_event" && event.event?.type === "content_block_stop"));
+  mark(s, apply(s.conversation, event), !(event.type === "stream_event" && event.event?.type === "content_block_stop"));
 }
 
-function startClaude(msg: any) {
-  claude = new ClaudeSession({ cwd: msg.cwd, bin: msg.claude, resume: msg.resume, appendSystemPrompt: msg.appendSystemPrompt });
-  claude.onSpawn = () => { startup.claudeSpawnAt = now(); };
-  claude.onEvent = onClaudeEvent;
+// msg.loadFrom: それまでの会話を画面に出すために読み込むセッション(再開・引き継ぎのとき)
+function newSession(msg: { tab: string; sessionId?: string; resume?: string; fork?: boolean; loadFrom?: string }) {
+  if (!chat || sessions.has(msg.tab)) return;
+  const conversation = msg.loadFrom ? loadTranscript(readTranscript(chat.cwd, msg.loadFrom)) : create();
+  const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt });
+  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, pendingVisual: false, turn: null };
+  sessions.set(msg.tab, s);
+  claude.onSpawn = () => { startup.claudeSpawnAt ??= now(); };
+  claude.onEvent = (event) => onClaudeEvent(s, event);
   claude.onExit = (code, stderr) => {
     if (!conversation.busy) return;
     // 応答の途中でプロセスが落ちたら、待ち続けないように理由を出して終わらせる
-    onClaudeEvent({ type: "result", is_error: true, result: `claude が終了しました (code ${code})\n${stderr}`.trim() });
+    onClaudeEvent(s, { type: "result", is_error: true, result: `claude が終了しました (code ${code})\n${stderr}`.trim() });
   };
   // 起動(設定の読み込みやフックの実行)に数秒かかるので、最初の質問を待たずに始めておく
-  if (msg.prewarm !== false) claude.start();
+  if (chat.prewarm !== false) claude.start();
+  return s;
 }
+
+async function selectSession(tab: string) {
+  if (!sessions.has(tab)) return;
+  active = tab;
+  await host.eval(`wp.show(${JSON.stringify(tab)})`).catch(() => {});
+}
+
+async function openSession(msg: any) {
+  const s = newSession(msg);
+  if (!s) return;
+  await selectSession(s.tab);
+  // 読み込んだ過去の会話をまとめて画面に出す
+  mark(s, s.conversation.items.map((_, i) => i), false);
+}
+
+async function closeSession(tab: string) {
+  const s = sessions.get(tab);
+  if (!s) return;
+  s.claude.stop();
+  sessions.delete(tab);
+  if (active === tab) active = null;
+  await host.eval(`wp.drop(${JSON.stringify(tab)})`).catch(() => {});
+}
+
+const target = (msg: any) => sessions.get(msg.tab ?? active ?? DEFAULT_TAB);
 
 async function metrics() {
   const page = await host.eval("JSON.stringify(wp.metrics ?? null)").then(JSON.parse).catch(() => null);
@@ -166,19 +211,42 @@ async function handle(msg: any) {
       await host.startScreencast("png");
       await host.eval("window.wp && wp.ready", true);
       startup.chromeAndPageMs = Math.round(now() - t0);
-      if (msg.chat) startClaude(msg.chat);
+      if (msg.chat) {
+        chat = msg.chat;
+        // タブを指定しない呼び出し(計測用のスクリプトなど)のために、最初の会話を1つ用意する
+        if (msg.chat.session !== false) await openSession({ tab: DEFAULT_TAB, ...(msg.chat.session ?? {}) });
+      }
       send({ type: "ready" });
       break;
     }
-    case "prompt":
-      if (!claude) break;
-      turn = { label: msg.label, promptAt: now(), updates: [], frames: 0, frameBytes: 0, loopLagMaxMs: 0 };
-      turns.push(turn);
-      mark(addUser(conversation, msg.text));
-      claude.prompt(msg.text);
+    case "session.new":
+      await openSession(msg);
       break;
+    case "session.select":
+      await selectSession(msg.tab);
+      break;
+    case "session.close":
+      await closeSession(msg.tab);
+      break;
+    case "sessions.list":
+      send({ type: "result", id: msg.id, value: chat ? listSessions(chat.cwd) : [] });
+      break;
+    case "prompt": {
+      const s = target(msg);
+      if (!s) break;
+      turn = { label: msg.label, promptAt: now(), updates: [], frames: 0, frameBytes: 0, loopLagMaxMs: 0 };
+      s.turn = turn;
+      turns.push(turn);
+      mark(s, addUser(s.conversation, msg.text));
+      s.claude.prompt(msg.text);
+      break;
+    }
     case "interrupt":
-      claude?.interrupt();
+      target(msg)?.claude.interrupt();
+      break;
+    case "refresh":
+      // 会話画面を表示し直したとき、画面が変わっていなくても最新のコマを送り直す
+      if (lastFrame && !awaitingAck) emit(lastFrame);
       break;
     case "metrics":
       send({ type: "result", id: msg.id, value: await metrics() });
@@ -216,8 +284,18 @@ async function handle(msg: any) {
   }
 }
 
+// 会話の作成や切り替えは、前のものが終わってから順に行う(ページの準備ができる前に次が走ると表示が食い違う)。
+// スクロールや受領の返事は待たせると体感が悪くなるので、届いたらすぐ処理する。
+const ORDERED = new Set(["open", "session.new", "session.select", "session.close", "sessions.list", "prompt"]);
+let chain: Promise<void> = Promise.resolve();
+function dispatch(msg: any) {
+  const run = () => handle(msg).catch((e) => { send({ type: "error", message: String(e?.stack ?? e) }); });
+  if (ORDERED.has(msg.type)) chain = chain.then(run);
+  else run();
+}
+
 async function shutdown() {
-  claude?.stop();
+  for (const s of sessions.values()) s.claude.stop();
   await host.stop().catch(() => {});
   for (const w of written.values()) if (existsSync(w.path)) unlinkSync(w.path);
   process.exit(0);
@@ -230,7 +308,7 @@ process.stdin.on("data", (d) => {
   while ((i = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, i);
     buf = buf.slice(i + 1);
-    if (line.trim()) handle(JSON.parse(line)).catch((e) => send({ type: "error", message: String(e?.stack ?? e) }));
+    if (line.trim()) dispatch(JSON.parse(line));
   }
 });
 // Neovimが落ちたときにChromeを残さない
