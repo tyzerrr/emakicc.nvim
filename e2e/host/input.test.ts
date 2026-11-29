@@ -138,6 +138,18 @@ describe("表示領域の大きさ", () => {
     await h.until(async () => { const [w, hh] = await size(); return w === 600 && hh === 800; }, "倍率2ぶんの画素数", 15000);
   });
 
+  test("起動の途中で届いた大きさの変更も、取りこぼさない(起動時の大きさで上書きしない)", async () => {
+    const late = await startHost({ width: 600, height: 800 });
+    const opened = late.open();
+    late.send({ type: "resize", width: 500, height: 700, dpr: 1 });
+    await opened;
+
+    await late.until(() => late.eval(`innerWidth === 500 && innerHeight === 700`), "後から届いた大きさ");
+    await late.until(async () => { const image = await late.settledFrame(); return image.width === 500 && image.height === 700; }, "その大きさのコマ");
+    expect(late.messages.filter((m) => m.type === "error")).toEqual([]);
+    expect(await late.stop()).toEqual(CLEAN);
+  });
+
   test("狭くしても、横にはみ出してスクロールが必要になることはない", async () => {
     const tab = await h.tab();
     await h.ask(tab, "scenario:markdown");

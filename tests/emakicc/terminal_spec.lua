@@ -1,0 +1,27 @@
+local terminal = require("emakicc.terminal")
+
+describe("terminal.device_path", function()
+	it("ps が返す端末の名前を、開けるデバイスの場所に直す", function()
+		assert.are.equal("/dev/ttys003", terminal.device_path("ttys003"))
+		assert.are.equal("/dev/pts/3", terminal.device_path("pts/3"))
+		assert.are.equal("/dev/ttys012", terminal.device_path("  ttys012\n"))
+	end)
+
+	it("端末を持たないプロセス(?? や ? と表示される)なら nil を返す", function()
+		assert.is_nil(terminal.device_path("??"))
+		assert.is_nil(terminal.device_path("?"))
+		assert.is_nil(terminal.device_path(""))
+		assert.is_nil(terminal.device_path(nil))
+	end)
+end)
+
+describe("terminal.cell_from_winsize", function()
+	it("端末全体の画素数をマス数で割って、1マスの画素数を求める", function()
+		assert.are.same({ width = 16, height = 34 }, terminal.cell_from_winsize({ col = 160, row = 48, xpixel = 2560, ypixel = 1632 }))
+	end)
+
+	it("画素数を教えない端末(0が返る)では nil を返す", function()
+		assert.is_nil(terminal.cell_from_winsize({ col = 160, row = 48, xpixel = 0, ypixel = 0 }))
+		assert.is_nil(terminal.cell_from_winsize({ col = 0, row = 0, xpixel = 0, ypixel = 0 }))
+	end)
+end)

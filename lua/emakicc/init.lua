@@ -139,6 +139,12 @@ local function on_message(msg)
 		end
 	elseif msg.type == "unconsumed" then
 		state.unconsumed = state.unconsumed + 1
+	elseif msg.type == "chrome" then
+		state.chrome = { pid = msg.pid, profile = msg.profile }
+	elseif msg.type == "fatal" then
+		-- この後ホストは終了する。理由はここで知らせるので、終了の知らせ(on_exit)では重ねて出さない。
+		state.fatal = true
+		vim.notify("emakicc: " .. msg.message, vim.log.levels.ERROR)
 	elseif msg.type == "error" then
 		vim.notify("emakicc host: " .. msg.message, vim.log.levels.ERROR)
 	end
@@ -213,13 +219,35 @@ local WHEEL_KEYS = {
 local MOUSE_KEYS = { "<LeftMouse>", "<2-LeftMouse>", "<LeftDrag>", "<LeftRelease>" }
 local MOUSE_MODES = { "n", "i", "x" }
 
+-- 会話画面の外での操作は、開く前と同じ動きにする。利用者が自分の割り当てを持っていたらそれを、なければ既定の動作を行う。
+local function pass_through(key)
+	local mode = vim.api.nvim_get_mode().mode:sub(1, 1)
+	mode = mode == "i" and "i" or (mode == "v" or mode == "V" or mode == "\22") and "x" or "n"
+	local saved = state and state.saved_mouse_maps[mode .. key]
+	if not saved then
+		return key
+	end
+	if saved.callback then
+		if saved.expr == 1 then
+			return saved.callback() or ""
+		end
+		-- 式として評価している最中はバッファを書き換えられないので、後で実行する
+		vim.schedule(saved.callback)
+		return ""
+	end
+	if saved.expr == 1 then
+		return vim.api.nvim_eval(saved.rhs)
+	end
+	return saved.rhs
+end
+
 local function on_wheel(key, direction)
 	if not win_valid() then
-		return key
+		return pass_through(key)
 	end
 	local p = pointer()
 	if not p.inside then
-		return key
+		return pass_through(key)
 	end
 	local w = state.wheel
 	w.x, w.y = p.x, p.y
@@ -240,12 +268,12 @@ end
 -- クリックとドラッグをページへ渡す。ボタンを押す、図をつかんで動かす、といった操作はページ側が判断する。
 local function on_mouse(key)
 	if not win_valid() then
-		return key
+		return pass_through(key)
 	end
 	local p = pointer()
 	if key == "<LeftMouse>" or key == "<2-LeftMouse>" then
 		if not p.inside then
-			return key
+			return pass_through(key)
 		end
 		state.dragging = true
 		state.click_count = key == "<2-LeftMouse>" and 2 or 1
@@ -261,7 +289,7 @@ local function on_mouse(key)
 	end
 	-- 会話画面の中で押し始めたドラッグだけを扱う。外で始めたドラッグは通常の範囲選択のまま。
 	if not state.dragging then
-		return key
+		return pass_through(key)
 	end
 	if key == "<LeftDrag>" then
 		send({ type = "mouse", action = "mouseMoved", x = p.x, y = p.y })
@@ -279,8 +307,9 @@ local function map_mouse()
 	local function set(key, handler)
 		for _, mode in ipairs(MOUSE_MODES) do
 			local existing = vim.fn.maparg(key, mode, false, true)
-			if not vim.tbl_isempty(existing) then
-				table.insert(state.saved_mouse_maps, existing)
+			-- バッファだけの割り当ては、こちらの(全体の)割り当てより先に効くので触らない
+			if not vim.tbl_isempty(existing) and existing.buffer ~= 1 then
+				state.saved_mouse_maps[mode .. key] = existing
 			end
 		end
 		vim.keymap.set(MOUSE_MODES, key, handler, { expr = true, desc = "emakicc: 会話画面の上ならその中を操作" })
@@ -304,7 +333,7 @@ local function unmap_mouse(closing)
 	for _, key in ipairs(MOUSE_KEYS) do
 		pcall(vim.keymap.del, MOUSE_MODES, key)
 	end
-	for _, saved in ipairs(closing.saved_mouse_maps or {}) do
+	for _, saved in pairs(closing.saved_mouse_maps or {}) do
 		vim.fn.mapset(saved)
 	end
 end
@@ -327,6 +356,9 @@ on_viewer = function(open)
 end
 
 function M.eval(expr, cb)
+	if not state then
+		return
+	end
 	state.eval_id = state.eval_id + 1
 	state.callbacks[state.eval_id] = cb
 	send({ type = "eval", expr = expr, id = cb and state.eval_id or nil })
@@ -380,6 +412,9 @@ end
 
 -- 端末に送った最新のコマを画像ファイルに保存する(見た目の確認用)
 function M.snapshot(path, cb)
+	if not state then
+		return
+	end
 	state.eval_id = state.eval_id + 1
 	state.callbacks[state.eval_id] = cb or function() end
 	send({ type = "snapshot", path = path, id = state.eval_id })
@@ -387,6 +422,9 @@ end
 
 -- Claude Code側とemakicc側でそれぞれどれだけ時間がかかったかを、やり取りごとに返す(計測用)
 function M.metrics(cb)
+	if not state then
+		return
+	end
 	state.eval_id = state.eval_id + 1
 	state.callbacks[state.eval_id] = cb
 	send({ type = "metrics", id = state.eval_id })
@@ -448,6 +486,11 @@ local function submit_input()
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, {})
 end
 
+-- バッファを消している最中に、ほかのバッファやウィンドウを消すことはできない(E937)。消し終わってから全体を閉じる。
+local function close_later()
+	vim.schedule(M.close)
+end
+
 -- 会話画面の下に置く入力欄。普通のバッファなので、編集の操作はNeovimのまま使える。
 local function create_input_buffer()
 	local buf = vim.api.nvim_create_buf(false, true)
@@ -472,7 +515,7 @@ local function create_input_buffer()
 	map("n", "q", M.hide)
 	map("n", "<C-w>f", M.toggle_width)
 	map("n", "<C-w>z", M.toggle_viewer)
-	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = M.close })
+	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = close_later })
 end
 
 local function create_pane_buffer()
@@ -481,7 +524,7 @@ local function create_pane_buffer()
 	vim.bo[buf].filetype = "emakicc"
 	state.buf = buf
 	map_keys(buf)
-	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = M.close })
+	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = close_later })
 end
 
 local function on_resize()
@@ -565,10 +608,18 @@ local function show()
 	render_status()
 end
 
+-- 入力欄で打っている最中にウィンドウを閉じると、移った先のエディタが挿入モードのままになる
+local function leave_insert_in_input()
+	if state.input_win and vim.api.nvim_get_current_win() == state.input_win then
+		vim.cmd("stopinsert")
+	end
+end
+
 function M.hide()
 	if not state then
 		return
 	end
+	leave_insert_in_input()
 	for _, win in ipairs({ state.input_win or -1, state.win or -1 }) do
 		if vim.api.nvim_win_is_valid(win) then
 			-- 最後の1ウィンドウは閉じられない(E444)ので失敗は無視する
@@ -658,6 +709,12 @@ function M.open(opts)
 		)
 		return
 	end
+	-- ウィンドウを作ってから起動に失敗すると、何も映らない会話画面だけが残ってしまう。先に確かめる。
+	local bun = opts.bun or "bun"
+	if vim.fn.executable(bun) ~= 1 then
+		vim.notify("emakicc: bun を実行できません (" .. bun .. ")。bun をインストールするか、設定の bun に場所を指定してください。", vim.log.levels.ERROR)
+		return
+	end
 	local chat = opts.chat ~= false
 	state = {
 		opts = opts,
@@ -686,20 +743,46 @@ function M.open(opts)
 	map_mouse()
 
 	state.theme = current_theme()
-	state.job = vim.fn.jobstart({ opts.bun or "bun", root .. "/host/main.ts" }, {
-		on_stdout = on_stdout,
+	-- 閉じてすぐ開き直すと、前のホストの出力や終了の知らせが、開き直した後に届く。
+	-- それを今の会話画面のものとして扱わないよう、このホストを起動した会話画面かどうかを確かめる。
+	local owner = state
+	state.job = vim.fn.jobstart({ bun, root .. "/host/main.ts" }, {
+		on_stdout = function(job, data)
+			if state == owner then
+				on_stdout(job, data)
+			end
+		end,
 		on_stderr = function(_, data)
 			local text = vim.trim(table.concat(data, "\n"))
-			if text ~= "" then
+			if text ~= "" and state == owner then
 				vim.schedule(function()
 					vim.notify("emakicc host: " .. text, vim.log.levels.WARN)
 				end)
 			end
 		end,
-		on_exit = function()
-			if state then
-				state.job = nil
+		on_exit = function(_, code)
+			if state ~= owner then
+				return
 			end
+			-- 閉じるように頼んでいないのにホストが終わった。何も映らず操作も効かない画面を残さないよう、閉じて知らせる。
+			state.job = nil
+			vim.schedule(function()
+				if state ~= owner then
+					return
+				end
+				local chrome, fatal = owner.chrome, owner.fatal
+				M.close()
+				-- ホストが強制終了されたときは、ホストが起動したChromeを片付ける者がいない
+				if chrome then
+					pcall(vim.uv.kill, chrome.pid, "sigkill")
+					if vim.fs.basename(chrome.profile):match("^emakicc%-chrome%-") then
+						vim.fn.delete(chrome.profile, "rf")
+					end
+				end
+				if not fatal then
+					vim.notify("emakicc: ホストが終了しました (code " .. tostring(code) .. ")。もう一度開いてください。", vim.log.levels.ERROR)
+				end
+			end)
 		end,
 	})
 	send({
@@ -728,6 +811,24 @@ function M.open(opts)
 	vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.close })
 	-- カラースキームを読み込み直すと独自の色は消されるので付け直し、会話画面の色も合わせ直す
 	vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = on_colorscheme })
+	-- 会話画面と入力欄は2つで1組。片方だけを手で閉じられたら、もう片方も隠す(会話は残る)。
+	vim.api.nvim_create_autocmd("WinClosed", {
+		group = group,
+		callback = function(args)
+			local closed = tonumber(args.match)
+			if state and (closed == state.win or closed == state.input_win) then
+				vim.schedule(function()
+					-- 自分で隠して出し直した後に届くこともある。今の組の片方が実際に欠けているときだけ隠す。
+					local function gone(win)
+						return win ~= nil and not vim.api.nvim_win_is_valid(win)
+					end
+					if state and (gone(state.win) or gone(state.input_win)) then
+						M.hide()
+					end
+				end)
+			end
+		end,
+	})
 	-- 最後のエディタを :q で閉じたとき、会話画面だけが残ってNeovimが終了できなくなるのを避ける
 	vim.api.nvim_create_autocmd("QuitPre", { group = group, callback = close_with_last_editor })
 end
@@ -736,9 +837,11 @@ end
 function M.toggle()
 	if not state then
 		M.open()
-	elseif win_valid() then
+	elseif win_valid() and vim.api.nvim_win_get_tabpage(state.win) == vim.api.nvim_get_current_tabpage() then
 		M.hide()
 	else
+		-- 別のタブページに出ているなら、そちらを片付けて今のタブページに出す
+		M.hide()
 		show()
 		if state.input_buf and #state.tabs.items == 0 then
 			add_tab()
@@ -880,6 +983,7 @@ function M.close()
 	if not state then
 		return
 	end
+	leave_insert_in_input()
 	local closing = state
 	state = nil
 	pcall(vim.api.nvim_del_augroup_by_name, "Emakicc")
@@ -918,6 +1022,9 @@ function M.stats()
 end
 
 function M.reset_stats()
+	if not state then
+		return
+	end
 	state.latencies, state.frames, state.pending_keys = {}, 0, {}
 end
 

@@ -187,9 +187,34 @@ Waiting time is dominated by Claude Code itself. In a comparison across five kin
 
 ```sh
 bun install
-make test    # type check, unit tests (Bun and plenary)
+make test    # type check, unit tests (Bun and plenary); a few seconds
+make e2e     # end-to-end tests; about four minutes
 make demo    # Neovim with a minimal config
 make bench   # opens a Ghostty window and measures latency
 ```
 
 `bench/` also has scripts that drive Neovim in a pseudo terminal (`pty-*.py`) and that check a real config for conflicts (`compat_check.lua`).
+
+### End-to-end tests
+
+The e2e tests run the real host, headless Chrome, chat page and Neovim. Only two things are replaced:
+
+- **Claude Code** is replaced by `e2e/fake-claude.ts`, which takes the same arguments and speaks the same stream-json protocol but returns scripted replies. Put `scenario:<name>` in a prompt to pick a reply (a diagram, a slow reply, a tool call, a crash and so on).
+- **The terminal** is replaced by the test itself, which reads each image command, opens the image file, checks its size and deletes it as a real terminal would.
+
+| Command | What it runs | What it covers |
+|---|---|---|
+| `make e2e-host` | `e2e/host/*.test.ts` (Bun) | The host, Chrome and the page. The test plays Neovim and the terminal, and checks the pixels of the frames. |
+| `make e2e-nvim` | `e2e/nvim/*_spec.lua` | Neovim in a pseudo terminal: windows, keys, mouse, colorschemes, resizing, closing and quitting. |
+
+Each spec file ends with a check that no process, frame file or Chrome profile is left behind.
+
+Useful options for the Neovim side:
+
+```sh
+python3 e2e/nvim/run.py -v e2e/nvim/pane_spec.lua   # one file, with every test listed
+python3 e2e/nvim/run.py --filter "拡大ビューア"        # only tests whose name contains the text
+python3 e2e/nvim/run.py --keep                      # keep the temp directory for inspection
+```
+
+The Neovim tests need `python3` (standard library only) and macOS or Linux.

@@ -122,17 +122,43 @@ describe("終了", () => {
 });
 
 describe("起動の失敗", () => {
-  test("Chrome が見つからないときは、理由を知らせる", async () => {
+  test("Chrome が見つからないときは、理由を知らせて終了する", async () => {
     const h = await startHost({ env: { EMAKICC_CHROME: "/nonexistent/chrome" } });
     h.send({ type: "open", url: "file:///dev/null", width: 600, height: 800, dpr: 1 });
 
-    const error = await h.until(() => h.messages.find((m) => m.type === "error"), "エラーの知らせ", 20000);
+    const fatal = await h.until(() => h.messages.find((m) => m.type === "fatal"), "致命的なエラーの知らせ", 20000);
 
-    expect(error.message).toContain("Chrome");
-    expect(error.message).toContain("/nonexistent/chrome");
+    expect(fatal.message).toContain("Chrome");
+    expect(fatal.message).toContain("/nonexistent/chrome");
     expect(h.messages.some((m) => m.type === "ready")).toBe(false);
-    const left = await h.stop("quit");
-    expect({ ...left, code: 0 }).toEqual(CLEAN);
+    await h.until(() => h.exited, "ホストの終了");
+    expect(await h.stop()).toEqual({ ...CLEAN, code: 1 });
+  });
+
+  test("動いている途中で Chrome が落ちたら、理由を知らせて、何も残さず終了する", async () => {
+    const h = await startHost();
+    await h.open();
+    const tab = await h.tab();
+    await h.ask(tab, "こんにちは");
+    const chrome = h.messages.find((m) => m.type === "chrome");
+
+    process.kill(chrome.pid, "SIGKILL");
+
+    const fatal = await h.until(() => h.messages.find((m) => m.type === "fatal"), "致命的なエラーの知らせ");
+    expect(fatal.message).toContain("Chrome が終了しました");
+    await h.until(() => h.exited, "ホストの終了");
+    expect(await h.stop()).toEqual({ ...CLEAN, code: 1 });
+  });
+
+  test("Chrome を起動したら、そのプロセスIDと作業用の場所を知らせる(ホストが強制終了されたときに片付けられるように)", async () => {
+    const h = await startHost();
+    await h.open();
+
+    const chrome = h.messages.find((m) => m.type === "chrome");
+
+    expect(chrome.pid).toBeGreaterThan(0);
+    expect(chrome.profile.startsWith(h.tmp + "/emakicc-chrome-")).toBe(true);
+    expect(await h.stop()).toEqual(CLEAN);
   });
 
   test("claude コマンドが見つからないときは、会話の中に理由を出して待ち状態を解く", async () => {

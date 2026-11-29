@@ -19,6 +19,8 @@ export class CdpHost {
   onNotify: (message: any) => void = () => {};
   // 止めるように頼んでいないのにChromeが終わったとき
   onExit: (reason: string) => void = () => {};
+  // Chromeを起動した直後。ホストが強制終了されたときに呼び出し元(Neovim)が片付けられるよう、プロセスIDと作業用の場所を知らせる。
+  onSpawn: (pid: number, profile: string) => void = () => {};
   private dpr = 1;
   private running = false;
   private stopping = false;
@@ -32,6 +34,7 @@ export class CdpHost {
       "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe"] });
     this.running = true;
+    if (this.proc.pid) this.onSpawn(this.proc.pid, this.profile);
     const port = await new Promise<string>((resolve, reject) => {
       let buf = "";
       const fail = (message: string) => { clearTimeout(timer); reject(new Error(message)); };

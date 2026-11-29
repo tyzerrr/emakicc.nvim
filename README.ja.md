@@ -187,9 +187,34 @@ M4 Pro、Ghostty 1.4.0、Neovim 0.12.6 で測りました。遅れは、操作�
 
 ```sh
 bun install
-make test    # 型チェックと単体テスト（Bun と plenary）
+make test    # 型チェックと単体テスト（Bun と plenary）。数秒で終わる
+make e2e     # e2e テスト。4 分ほどかかる
 make demo    # 最小の設定で Neovim を起動
 make bench   # Ghostty のウィンドウを開いて遅れを測る
 ```
 
 `bench/` には、擬似的な端末の中で Neovim を動かすスクリプト（`pty-*.py`）と、実際の設定との衝突を調べるスクリプト（`compat_check.lua`）もあります。
+
+### e2e テスト
+
+e2e テストは、本物のホスト、画面なしの Chrome、会話画面、Neovim を動かします。差し替えるのは次の 2 つだけです。
+
+- **Claude Code** の代わりに `e2e/fake-claude.ts` を使います。本物と同じ引数と stream-json のやり取りで動き、決まった応答を返します。質問に `scenario:<名前>` と書くと応答を選べます（図、ゆっくりした応答、ツールの実行、異常終了など）。
+- **端末** の役はテスト自身がします。画像を表示する命令を読み取り、画像ファイルを開いて大きさを確かめ、本物の端末と同じようにそのファイルを消します。
+
+| コマンド | 実行するもの | 確かめる範囲 |
+|---|---|---|
+| `make e2e-host` | `e2e/host/*.test.ts`（Bun） | ホスト、Chrome、会話画面。テストが Neovim と端末の役をして、コマの画素まで確かめます。 |
+| `make e2e-nvim` | `e2e/nvim/*_spec.lua` | 擬似端末の中の Neovim。ウィンドウ、キー、マウス、カラースキーム、大きさの変更、閉じる、終了。 |
+
+spec ファイルごとに、最後にプロセス・画像ファイル・Chrome の作業用の場所が残っていないことを確かめます。
+
+Neovim 側でよく使う指定:
+
+```sh
+python3 e2e/nvim/run.py -v e2e/nvim/pane_spec.lua   # 1 ファイルだけ。全テストを一覧で表示
+python3 e2e/nvim/run.py --filter "拡大ビューア"        # 名前にこの文字列を含むテストだけ
+python3 e2e/nvim/run.py --keep                      # 調査用に一時ディレクトリを残す
+```
+
+Neovim 側のテストには `python3`（標準ライブラリのみ）と、macOS か Linux が必要です。
