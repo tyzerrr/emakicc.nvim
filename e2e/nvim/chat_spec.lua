@@ -66,7 +66,7 @@ T.describe("入力欄", function()
 
 	T.it("入力欄の上に、タブ・状態・モデル名を出す", function()
 		T.open()
-		T.contains(T.winbar(), "待機中")
+		T.contains(T.winbar(), "%* 待機中", "状態は、タブ用の地の色ではなく通常の文字色で出す")
 
 		T.keys("scenario:slow<CR>")
 		T.wait(function() return T.winbar():find("応答中", 1, true) end, "応答中の表示")

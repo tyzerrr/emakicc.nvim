@@ -89,7 +89,8 @@ local function render_status()
 	local tab = tabs.active(state.tabs)
 	local status = tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中"
 	local model = state.model and (state.model .. " ") or ""
-	vim.wo[state.input_win].winbar = tabs.label(state.tabs) .. " " .. status .. "%=%#Comment#" .. model .. "%*"
+	-- タブの並びの後は、タブ用の地の色を引きずらない(カラースキームによっては文字が読めない色になる)
+	vim.wo[state.input_win].winbar = tabs.label(state.tabs) .. "%* " .. status .. "%=%#Comment#" .. model .. "%*"
 end
 
 local function on_frame(msg)
@@ -776,7 +777,12 @@ function M.open(opts)
 				if chrome then
 					pcall(vim.uv.kill, chrome.pid, "sigkill")
 					if vim.fs.basename(chrome.profile):match("^emakicc%-chrome%-") then
-						vim.fn.delete(chrome.profile, "rf")
+						-- 強制終了した直後は、Chromeの補助のプロセスがまだ書き込んでいることがある。落ち着いてからもう一度消す。
+						for _, delay in ipairs({ 0, 300, 1500 }) do
+							vim.defer_fn(function()
+								vim.fn.delete(chrome.profile, "rf")
+							end, delay)
+						end
 					end
 				end
 				if not fatal then

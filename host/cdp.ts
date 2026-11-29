@@ -1,6 +1,6 @@
 // 方式 1: インストール済みの Chrome を画面なしで起動し、DevTools の通信路から画面を受け取る。
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -156,7 +156,13 @@ export class CdpHost {
       await exited;
       clearTimeout(timer);
     }
-    rmSync(this.profile, { recursive: true, force: true });
+    // Chromeの本体が終わった後も、補助のプロセスが少しの間動いていて、消した場所を作り直すことがある。
+    // 続けて2回「無い」ことを確かめるまで消し直す(ふつうは0.1秒ほどで済む)。
+    for (let i = 0, absent = 0; i < 40 && absent < 2; i++) {
+      if (existsSync(this.profile)) { rmSync(this.profile, { recursive: true, force: true }); absent = 0; }
+      else absent++;
+      if (absent < 2) await new Promise((r) => setTimeout(r, 50));
+    }
   }
 
   // ホストが異常終了するときの最後の手段(待たずに止める)
