@@ -13,8 +13,8 @@ local DIAGRAM_PROMPT =
 	"図(シーケンス図、フローチャート、構成図など)を示すときは、必ず mermaid のコードブロックで書く。文字で描いた図は使わない。"
 
 local state = nil
--- 定義より前(メッセージの受け取り)から呼ぶので、先に名前だけ用意する
-local on_viewer
+-- 定義より前から呼ぶので、先に名前だけ用意する
+local on_viewer, close_with_last_editor
 
 local function send(msg)
 	if state and state.job then
@@ -39,6 +39,11 @@ local function current_frame()
 		cell_height = cell.height,
 		dpr = state.opts.dpr or geometry.guess_dpr(cell.width),
 	})
+end
+
+-- 端末は「文字色の値」を画像IDとして読む。この色が消えると画像がまるごと出なくなる。
+local function set_image_highlight()
+	vim.api.nvim_set_hl(0, "WebpaneImage", { fg = kitty.id_color(IMAGE_ID), bg = "NONE" })
 end
 
 local function fill_placeholders(frame)
@@ -405,7 +410,18 @@ local function open_input()
 	local win = vim.api.nvim_get_current_win()
 	vim.api.nvim_win_set_buf(win, buf)
 	-- 分割で引き継いだ「文字色=画像ID」の設定を外さないと、入力した文字が読めない色になる
-	for name, value in pairs({ number = false, relativenumber = false, signcolumn = "no", winfixheight = true, wrap = true, linebreak = true, winhighlight = "" }) do
+	for name, value in pairs({
+		number = false,
+		relativenumber = false,
+		signcolumn = "no",
+		winfixheight = true,
+		wrap = true,
+		linebreak = true,
+		winhighlight = "",
+		-- 数行しかない入力欄では、桁の目印やカーソル列の強調は邪魔になるだけ
+		cursorcolumn = false,
+		colorcolumn = "",
+	}) do
 		vim.wo[win][name] = value
 	end
 	state.input_buf, state.input_win = buf, win
@@ -444,6 +460,25 @@ local function on_resize()
 	send({ type = "resize", width = frame.width, height = frame.height, dpr = frame.dpr })
 end
 
+-- これから閉じるウィンドウのほかに、普通のウィンドウ(会話画面・入力欄・フロート・ターミナル以外)が残るかを調べる
+function close_with_last_editor()
+	if not state then
+		return
+	end
+	local closing = vim.api.nvim_get_current_win()
+	if closing == state.win or closing == state.input_win then
+		return
+	end
+	for _, win in ipairs(vim.api.nvim_list_wins()) do
+		local floating = vim.api.nvim_win_get_config(win).relative ~= ""
+		local terminal_buf = vim.bo[vim.api.nvim_win_get_buf(win)].buftype == "terminal"
+		if win ~= closing and win ~= state.win and win ~= state.input_win and not floating and not terminal_buf then
+			return
+		end
+	end
+	M.close()
+end
+
 function M.open(opts)
 	if state then
 		return
@@ -467,6 +502,7 @@ function M.open(opts)
 		list = false,
 		spell = false,
 		cursorline = false,
+		cursorcolumn = false,
 		colorcolumn = "",
 		conceallevel = 0,
 		winfixwidth = true,
@@ -475,7 +511,7 @@ function M.open(opts)
 	}) do
 		vim.wo[win][name] = value
 	end
-	vim.api.nvim_set_hl(0, "WebpaneImage", { fg = kitty.id_color(IMAGE_ID), bg = "NONE" })
+	set_image_highlight()
 
 	state = {
 		opts = opts,
@@ -542,6 +578,10 @@ function M.open(opts)
 	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = on_resize })
 	vim.api.nvim_create_autocmd("BufWipeout", { group = group, buffer = buf, callback = M.close })
 	vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.close })
+	-- カラースキームを読み込み直すと独自の色は消されるので、付け直す
+	vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = set_image_highlight })
+	-- 最後のエディタを :q で閉じたとき、会話画面だけが残ってNeovimが終了できなくなるのを避ける
+	vim.api.nvim_create_autocmd("QuitPre", { group = group, callback = close_with_last_editor })
 end
 
 function M.close()
