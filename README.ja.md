@@ -4,7 +4,9 @@
 
 Neovim の分割ウィンドウの中で、Claude Code を TUI ではなく GUI の見た目で使うためのプラグインです。mermaid の図、表、コードブロックがデスクトップアプリと同じように描かれます。Neovim から出る必要はありません。
 
-![Neovim の分割ウィンドウに描かれた、Claude Code の応答の中のシーケンス図](docs/chat.png)
+![デモ: Neovim から質問し、図が流れながら描かれ、図を拡大し、カラースキームの切り替えに会話画面が追従する様子](docs/demo.gif)
+
+<sub>[高画質の動画](docs/demo.mp4)。このデモは画面の録画ではなく、生成したものです。本物の Neovim を動かして、その画面の内容と端末へ送られた画像を記録し、描き直しています。応答は台本どおりのものです。`make demo-video` で作り直せます。</sub>
 
 名前は「絵巻（emaki）」と Claude Code の「cc」を合わせたものです。絵の入った会話を、巻物のようにスクロールして読み進めます。
 
@@ -191,6 +193,7 @@ make test    # 型チェックと単体テスト（Bun と plenary）。数秒�
 make e2e     # e2e テスト。4 分ほどかかる
 make demo    # 最小の設定で Neovim を起動
 make bench   # Ghostty のウィンドウを開いて遅れを測る
+make demo-video  # docs/demo.gif と docs/demo.mp4 を作り直す（ffmpeg が必要）
 ```
 
 `bench/` には、擬似的な端末の中で Neovim を動かすスクリプト（`pty-*.py`）と、実際の設定との衝突を調べるスクリプト（`compat_check.lua`）もあります。

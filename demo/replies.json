@@ -1,0 +1,7 @@
+[
+  {
+    "match": "session",
+    "delay": 45,
+    "text": "A session is one `claude` process per tab. The host starts it, then streams its events to the page.\n\n```mermaid\nsequenceDiagram\n    participant N as Neovim\n    participant H as Host (Bun)\n    participant C as Claude Code\n    participant P as Page (Chrome)\n    N->>H: session.new\n    H->>C: spawn claude -p\n    N->>H: prompt\n    H->>C: user message\n    loop streaming\n        C-->>H: text delta\n        H->>P: render\n        P-->>N: frame (PNG)\n    end\n    C-->>H: result\n    H-->>N: idle\n```\n\nThe arguments come from `buildArgs`:\n\n- `--session-id` gives a new conversation an ID, so it can be forked later.\n- `--resume` continues a saved one.\n- `--fork-session` branches without touching the original.\n\n```ts\nconst args = buildArgs({ cwd, sessionId: crypto.randomUUID() });\n```\n"
+  }
+]

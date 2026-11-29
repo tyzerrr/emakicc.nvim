@@ -37,8 +37,10 @@ def png_size(path):
 class Terminal:
     """Neovim の出力から画像の命令を取り出して記録する、端末の代役。"""
 
-    def __init__(self, log_path, stats_path, reply):
+    def __init__(self, log_path, stats_path, reply, on_image=None):
         self.reply = reply
+        # 画像を受け取るたびに呼ぶ関数(記録用)。端末が画像ファイルを消す前に呼ぶ。
+        self.on_image = on_image
         self.buf = bytearray()
         self.log = open(log_path, "a")
         self.stats_path = stats_path
@@ -93,10 +95,13 @@ class Terminal:
             record["path"] = path
             record["existed"] = os.path.exists(path)
             record["size"] = png_size(path)
+            if self.on_image and record["existed"]:
+                self.on_image(path, record)
             # 本物の端末も、t=t で渡された一時ファイルは読んだら消す
             if record.get("t") == "t" and "tty-graphics-protocol" in path and record["existed"]:
                 os.unlink(path)
         self.stats["commands"] += 1
+        record["at"] = time.time()
         self.log.write(json.dumps(record) + "\n")
         self.log.flush()
 

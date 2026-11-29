@@ -1,4 +1,4 @@
-.PHONY: test e2e e2e-host e2e-nvim web bench-page demo bench
+.PHONY: test e2e e2e-host e2e-nvim web bench-page demo demo-video bench
 
 # 単体テスト(数秒で終わる)
 test:
@@ -28,6 +28,12 @@ bench-page:
 # 最小設定のNeovimで、Claude Codeと会話できる分割ウィンドウを開く(Ghosttyの中で実行する)
 demo: web
 	nvim -u bench/nvim_init.lua README.md "+EmakiccOpen"
+
+# README に載せているデモ動画(docs/demo.gif と docs/demo.mp4)を作り直す。ffmpeg が必要。
+# 擬似端末の中の本物の Neovim を筋書き(demo/script.lua)どおりに動かして記録し、その記録から描き直す。
+demo-video: web
+	python3 demo/record.py
+	bun demo/render.ts
 
 # 新しいGhosttyウィンドウを開いて速さを計測し、bench/results/nvim.json に書く
 bench: bench-page

@@ -389,6 +389,18 @@ local function run_one(test)
 	end
 end
 
+-- テストとしてではなく、同じ仕組み(待つ間は Neovim に制御を返す)で一連の操作を実行する。デモ動画の撮影で使う。
+function M.start(fn)
+	co = coroutine.create(function()
+		local ok, err = xpcall(fn, debug.traceback)
+		if not ok then
+			vim.fn.writefile(vim.split(tostring(err), "\n"), dir .. "/error.txt")
+			vim.cmd("qa!")
+		end
+	end)
+	coroutine.resume(co)
+end
+
 function M.abort(message)
 	table.insert(results.tests, { name = "(準備)", ok = false, err = message })
 	results.done = true

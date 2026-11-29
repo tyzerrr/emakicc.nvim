@@ -3,7 +3,8 @@
 // 本物はネットワークと課金が絡み、応答も毎回変わるので、テストではこれに差し替える。
 //
 // 応答の内容は、質問に含まれる「scenario:<名前>」で選ぶ(なければ質問をそのまま返す)。
-// 環境変数: FAKE_CLAUDE_LOG (起動時の引数や受け取った質問を1行ずつ書き出す先)、FAKE_CLAUDE_DELAY_MS (出力の間隔)
+// 環境変数: FAKE_CLAUDE_LOG (起動時の引数や受け取った質問を1行ずつ書き出す先)、FAKE_CLAUDE_DELAY_MS (出力の間隔)、
+//          FAKE_CLAUDE_REPLIES (質問に合う応答を並べたJSON。[{ "match": 正規表現, "text": 応答, "delay": 間隔ms }]。デモ動画で使う)
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,7 +12,7 @@ import { dirname, join } from "node:path";
 const argv = process.argv.slice(2);
 const option = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 const DELAY = Number(process.env.FAKE_CLAUDE_DELAY_MS ?? 5);
-const MODEL = "fake-claude-1";
+const MODEL = process.env.FAKE_CLAUDE_MODEL ?? "fake-claude-1";
 
 const log = (entry: Record<string, unknown>) => {
   if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, ...entry }) + "\n");
@@ -65,7 +66,21 @@ const DIAGRAM = [
   "    U->>A: ログイン\n", "    alt 成功\n", "        A-->>U: 200\n", "    else 失敗\n", "        A-->>U: 401\n", "    end\n", "```\n",
 ];
 
+// 用意された応答のうち、質問に合う最初のものを、数語ずつ流す
+function scripted(prompt: string): Reply | null {
+  if (!process.env.FAKE_CLAUDE_REPLIES) return null;
+  const replies: { match: string; text: string; delay?: number }[] = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_REPLIES, "utf8"));
+  const found = replies.find((r) => new RegExp(r.match, "i").test(prompt));
+  if (!found) return null;
+  const words = found.text.split(/(?<=\s)/);
+  const chunks: string[] = [];
+  for (let i = 0; i < words.length; i += 3) chunks.push(words.slice(i, i + 3).join(""));
+  return { messages: [[{ type: "text", chunks, delay: found.delay ?? 40 }]] };
+}
+
 function reply(prompt: string, history: string[]): Reply {
+  const fromFile = scripted(prompt);
+  if (fromFile) return fromFile;
   const scenario = prompt.match(/scenario:([a-z-]+)/)?.[1];
   const text = (...chunks: string[]): Block => ({ type: "text", chunks });
   switch (scenario) {

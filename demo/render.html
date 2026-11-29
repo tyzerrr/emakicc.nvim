@@ -1,0 +1,101 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin:0; background:#000; overflow:hidden; }
+  canvas { display:block; }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<script>
+// 記録した Neovim の画面の内容(マスごとの文字と色)と、端末へ送られた会話画面の画像を、端末と同じ配置で描く。
+const canvas = document.getElementById("screen");
+const ctx = canvas.getContext("2d");
+const images = new Map();
+const hex = (n) => "#" + n.toString(16).padStart(6, "0");
+
+function loadImage(url) {
+  if (!images.has(url)) {
+    images.set(url, new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = url;
+    }));
+  }
+  return images.get(url);
+}
+
+window.draw = async ({ screen, image, caption, cellW, cellH }) => {
+  const W = screen.cols * cellW, H = screen.rows * cellH;
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  // 等幅フォントの1文字の幅が、ちょうど1マスになる文字の大きさ
+  const fontPx = cellW / 0.602;
+  const family = `"Hack Nerd Font Mono", "Hack Nerd Font", Menlo, "Hiragino Sans", monospace`;
+  const baseline = Math.round(cellH * 0.74);
+  ctx.fillStyle = screen.bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = "alphabetic";
+
+  screen.lines.forEach((runs, row) => {
+    let col = 0;
+    for (const run of runs) {
+      const attr = screen.attrs[run.a - 1] ?? {};
+      let fg = attr.fg !== undefined ? hex(attr.fg) : screen.fg;
+      let bg = attr.bg !== undefined ? hex(attr.bg) : null;
+      if (attr.reverse) [fg, bg] = [bg ?? screen.bg, fg];
+      const x = col * cellW, y = row * cellH, n = run.cells.length;
+      if (bg) { ctx.fillStyle = bg; ctx.fillRect(x, y, n * cellW, cellH); }
+      ctx.fillStyle = fg;
+      ctx.font = `${attr.italic ? "italic " : ""}${attr.bold ? "bold " : ""}${fontPx}px ${family}`;
+      run.cells.forEach((ch, i) => {
+        if (ch && ch !== " ") ctx.fillText(ch, x + i * cellW, y + baseline);
+      });
+      if (attr.underline) {
+        ctx.fillStyle = attr.sp !== undefined ? hex(attr.sp) : fg;
+        ctx.fillRect(x, y + cellH - 4, n * cellW, 2);
+      }
+      col += n;
+    }
+  });
+
+  const pane = screen.pane;
+  if (pane && image) {
+    const img = await loadImage(image);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, pane.col * cellW, pane.row * cellH, pane.w * cellW, pane.h * cellH);
+  }
+
+  // カーソル。会話画面の中にいるときは、端末でも画像の下に隠れるので描かない。
+  const [crow, ccol] = screen.cursor;
+  const inPane = pane && crow >= pane.row && crow < pane.row + pane.h && ccol >= pane.col && ccol < pane.col + pane.w;
+  if (!inPane) {
+    ctx.fillStyle = screen.fg;
+    if (screen.mode.startsWith("i") || screen.mode.startsWith("c")) ctx.fillRect(ccol * cellW, crow * cellH, 3, cellH);
+    else { ctx.globalAlpha = 0.55; ctx.fillRect(ccol * cellW, crow * cellH, cellW, cellH); ctx.globalAlpha = 1; }
+  }
+
+  if (caption) {
+    ctx.font = `600 ${Math.round(cellH * 0.82)}px -apple-system, "Helvetica Neue", sans-serif`;
+    const padX = cellW * 1.6, h = cellH * 1.7;
+    const w = ctx.measureText(caption).width + padX * 2;
+    const x = (W - w) / 2, y = H - h - cellH * 2.4;
+    ctx.fillStyle = "rgba(12, 12, 16, 0.86)";
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, h / 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.textBaseline = "middle";
+    ctx.fillText(caption, x + padX, y + h / 2 + 1);
+  }
+  return true;
+};
+window.ready = document.fonts.load(`20px "Hack Nerd Font Mono"`).catch(() => {}).then(() => true);
+</script>
+</body>
+</html>
