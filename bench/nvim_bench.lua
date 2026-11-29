@@ -51,7 +51,11 @@ local function run()
 	local editor = vim.api.nvim_get_current_win()
 	result.loopLagBaselineMs = loop_lag(1000)
 
-	webpane.open({ cell_scale = tonumber(vim.env.WP_CELL_SCALE) })
+	webpane.open({
+		url = "file://" .. vim.fn.getcwd() .. "/bench/page/index.html",
+		chat = false,
+		cell_scale = tonumber(vim.env.WP_CELL_SCALE),
+	})
 	while not webpane.stats().ready do
 		sleep(50)
 	end

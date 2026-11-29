@@ -3,3 +3,4 @@ bench/results/
 *.log
 .DS_Store
 bench/page/dist/
+web/dist/

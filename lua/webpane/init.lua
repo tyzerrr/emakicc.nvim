@@ -8,6 +8,10 @@ local M = {}
 local IMAGE_ID = 0x57500 -- 他のプラグイン(snacks等)が使う小さい番号と衝突しない値
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
 
+-- 図をmermaidで書かせるための追加指示。文字で描いた図は画像にできないため。
+local DIAGRAM_PROMPT =
+	"図(シーケンス図、フローチャート、構成図など)を示すときは、必ず mermaid のコードブロックで書く。文字で描いた図は使わない。"
+
 local state = nil
 
 local function send(msg)
@@ -40,6 +44,15 @@ local function fill_placeholders(frame)
 	vim.bo[state.buf].modifiable = false
 end
 
+local function render_status()
+	if not (state and state.input_win and vim.api.nvim_win_is_valid(state.input_win)) then
+		return
+	end
+	local status = state.busy and "%#DiagnosticWarn#応答中…%*" or "待機中"
+	local model = state.model and ("  " .. state.model) or ""
+	vim.wo[state.input_win].winbar = " Claude Code  " .. status .. "%=%#Comment#" .. model .. "  Enter:送信  C-c:中断 %*"
+end
+
 local function on_frame(msg)
 	if not win_valid() then
 		return
@@ -69,6 +82,9 @@ local function on_message(msg)
 		if cb then
 			cb(msg.value)
 		end
+	elseif msg.type == "state" then
+		state.busy, state.model = msg.busy, msg.model
+		render_status()
 	elseif msg.type == "unconsumed" then
 		state.unconsumed = state.unconsumed + 1
 	elseif msg.type == "error" then
@@ -127,6 +143,91 @@ local function map_keys(buf)
 	map("gg", function() M.eval("wp.scrollTo(0)") end)
 	map("G", function() M.eval("wp.bottom()") end)
 	map("q", M.close)
+	map("f", M.toggle_width)
+	map("i", M.focus_input)
+	map("a", M.focus_input)
+	map("<CR>", M.focus_input)
+	map("<C-c>", M.interrupt)
+end
+
+-- 端末に送った最新のコマを画像ファイルに保存する(見た目の確認用)
+function M.snapshot(path, cb)
+	state.eval_id = state.eval_id + 1
+	state.callbacks[state.eval_id] = cb or function() end
+	send({ type = "snapshot", path = path, id = state.eval_id })
+end
+
+function M.prompt(text)
+	text = vim.trim(text)
+	if state and text ~= "" then
+		send({ type = "prompt", text = text })
+	end
+end
+
+function M.interrupt()
+	send({ type = "interrupt" })
+end
+
+-- 横に長い図は狭い分割ウィンドウだと縮んで読めないので、一時的に全幅へ広げられるようにする
+function M.toggle_width()
+	if not win_valid() then
+		return
+	end
+	if state.saved_width then
+		vim.api.nvim_win_set_width(state.win, state.saved_width)
+		state.saved_width = nil
+	else
+		state.saved_width = vim.api.nvim_win_get_width(state.win)
+		vim.api.nvim_win_set_width(state.win, vim.o.columns)
+	end
+end
+
+function M.focus_input()
+	if state and state.input_win and vim.api.nvim_win_is_valid(state.input_win) then
+		vim.api.nvim_set_current_win(state.input_win)
+		vim.cmd("startinsert!")
+	end
+end
+
+local function submit_input()
+	local buf = state.input_buf
+	M.prompt(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, {})
+end
+
+-- 会話画面の下に置く入力欄。普通のバッファなので、編集の操作はNeovimのまま使える。
+local function open_input()
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.bo[buf].bufhidden = "wipe"
+	vim.bo[buf].filetype = "webpane-input"
+	vim.api.nvim_set_current_win(state.win)
+	vim.cmd("belowright " .. (state.opts.input_height or 5) .. "split")
+	local win = vim.api.nvim_get_current_win()
+	vim.api.nvim_win_set_buf(win, buf)
+	-- 分割で引き継いだ「文字色=画像ID」の設定を外さないと、入力した文字が読めない色になる
+	for name, value in pairs({ number = false, relativenumber = false, signcolumn = "no", winfixheight = true, wrap = true, linebreak = true, winhighlight = "" }) do
+		vim.wo[win][name] = value
+	end
+	state.input_buf, state.input_win = buf, win
+
+	local function map(mode, lhs, fn)
+		vim.keymap.set(mode, lhs, fn, { buffer = buf, nowait = true })
+	end
+	map({ "n", "i" }, "<CR>", submit_input)
+	-- 改行はShift+Enter。Ghosttyの設定でShift+EnterをESC+CR(=Alt+Enter)として送っている場合にも効くよう両方に割り当てる。
+	map("i", "<S-CR>", "<CR>")
+	map("i", "<M-CR>", "<CR>")
+	map("n", "<C-c>", M.interrupt)
+	map("n", "<C-d>", function() M.scroll(state.frame.height / 2) end)
+	map("n", "<C-u>", function() M.scroll(-state.frame.height / 2) end)
+	map("n", "<C-e>", function() M.scroll(60) end)
+	map("n", "<C-y>", function() M.scroll(-60) end)
+	map("n", "<C-f>", function() M.scroll(state.frame.height) end)
+	map("n", "<C-b>", function() M.scroll(-state.frame.height) end)
+	map("n", "q", M.close)
+	map("n", "<C-w>f", M.toggle_width)
+	vim.api.nvim_create_autocmd("BufWipeout", { group = "Webpane", buffer = buf, callback = M.close })
+	render_status()
 end
 
 local function on_resize()
@@ -188,7 +289,13 @@ function M.open(opts)
 		frames = 0,
 		unconsumed = 0,
 		ready = false,
+		busy = false,
 	}
+	local group = vim.api.nvim_create_augroup("Webpane", { clear = true })
+	local chat = opts.chat ~= false
+	if chat then
+		open_input()
+	end
 	state.frame = current_frame()
 	fill_placeholders(state.frame)
 	map_keys(buf)
@@ -211,13 +318,21 @@ function M.open(opts)
 	})
 	send({
 		type = "open",
-		url = opts.url or ("file://" .. root .. "/bench/page/index.html"),
+		url = opts.url or ("file://" .. root .. "/web/index.html"),
 		width = state.frame.width,
 		height = state.frame.height,
 		dpr = state.frame.dpr,
+		chat = chat and {
+			cwd = vim.fn.getcwd(),
+			claude = opts.claude_cmd,
+			resume = opts.resume,
+			appendSystemPrompt = opts.append_system_prompt or DIAGRAM_PROMPT,
+		} or nil,
 	})
+	if chat then
+		M.focus_input()
+	end
 
-	local group = vim.api.nvim_create_augroup("Webpane", { clear = true })
 	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = on_resize })
 	vim.api.nvim_create_autocmd("BufWipeout", { group = group, buffer = buf, callback = M.close })
 	vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.close })
@@ -234,8 +349,10 @@ function M.close()
 		vim.fn.chansend(closing.job, vim.json.encode({ type = "quit" }) .. "\n")
 	end
 	terminal.write(kitty.delete(IMAGE_ID))
-	if vim.api.nvim_win_is_valid(closing.win) then
-		pcall(vim.api.nvim_win_close, closing.win, true)
+	for _, win in ipairs({ closing.input_win or -1, closing.win }) do
+		if vim.api.nvim_win_is_valid(win) then
+			pcall(vim.api.nvim_win_close, win, true)
+		end
 	end
 end
 
@@ -247,6 +364,7 @@ function M.stats()
 		latencies = state.latencies,
 		unconsumed = state.unconsumed,
 		ready = state.ready,
+		busy = state.busy,
 	}
 end
 

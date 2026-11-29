@@ -20,7 +20,7 @@ export class CdpHost {
     this.proc = spawn(CHROME, [
       "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${this.profile}`,
       "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--disable-smooth-scrolling",
-      "--allow-file-access-from-files", "about:blank",
+      "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe"] });
     const port = await new Promise<string>((resolve, reject) => {
       let buf = "";

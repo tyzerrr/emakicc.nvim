@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>webpane</title>
+<style>
+  :root { --bg:#181616; --fg:#c5c9c5; --dim:#7a8382; --card:#201d1d; --line:#2d2a2a; --accent:#8ba4b0; --user:#282727; --ok:#87a987; --err:#c4746e; }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body { margin:0; padding:18px 22px 40px; color:var(--fg); font:14px/1.7 -apple-system,"Hiragino Sans",sans-serif; -webkit-font-smoothing:antialiased; }
+  ::-webkit-scrollbar { display:none; }
+  #empty { color:var(--dim); text-align:center; margin-top:38vh; }
+  .item { margin:0 0 14px; }
+  .user { background:var(--user); border:1px solid var(--line); border-radius:12px; padding:9px 14px; margin:18px 0 18px 15%; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .text h1 { font-size:19px; } .text h2 { font-size:17px; } .text h3 { font-size:15px; }
+  .text h1,.text h2,.text h3,.text h4 { margin:18px 0 8px; color:#e6e9e6; line-height:1.4; }
+  .text p { margin:8px 0; overflow-wrap:anywhere; }
+  .text ul,.text ol { margin:8px 0; padding-left:22px; }
+  .text a { color:var(--accent); }
+  .text blockquote { margin:8px 0; padding:2px 12px; border-left:3px solid var(--line); color:var(--dim); }
+  .text hr { border:none; border-top:1px solid var(--line); margin:16px 0; }
+  code { font:12.5px/1.6 "JetBrains Mono","SF Mono",Menlo,monospace; background:var(--card); padding:1px 5px; border-radius:4px; }
+  pre { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; overflow:auto; margin:10px 0; }
+  pre code { background:none; padding:0; }
+  table { border-collapse:collapse; margin:10px 0; width:100%; }
+  th,td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; }
+  th { background:var(--card); color:#e6e9e6; }
+  .diagram { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; margin:10px 0; text-align:center; overflow:hidden; }
+  .diagram svg { max-width:100%; height:auto; }
+  .diagram.pending, .diagram.failed { text-align:left; }
+  .diagram .note { color:var(--dim); font-size:12px; margin-bottom:6px; }
+  .diagram.failed .note { color:var(--err); }
+  .diagram pre { border:none; padding:0; margin:0; background:none; }
+  .tool { font-size:12.5px; color:var(--dim); border-left:2px solid var(--line); padding:1px 0 1px 10px; }
+  .tool .head { display:flex; gap:8px; align-items:baseline; }
+  .tool .name { color:var(--fg); font-weight:600; }
+  .tool .summary { font-family:"JetBrains Mono","SF Mono",Menlo,monospace; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+  .tool .mark { width:1em; }
+  .tool.done .mark { color:var(--ok); } .tool.error .mark { color:var(--err); }
+  .tool .result { font-family:"JetBrains Mono","SF Mono",Menlo,monospace; font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:5.2em; overflow:hidden; margin-left:1.6em; opacity:.8; }
+  .error { color:var(--err); border:1px solid var(--err); border-radius:8px; padding:8px 12px; white-space:pre-wrap; }
+  #busy { color:var(--dim); font-size:12.5px; display:none; }
+  body.busy #busy { display:block; }
+  .hljs-keyword,.hljs-built_in{color:#8992a7}.hljs-string{color:#87a987}.hljs-comment{color:#737c73;font-style:italic}.hljs-title,.hljs-function{color:#8ba4b0}.hljs-number,.hljs-literal{color:#a292a3}.hljs-attr,.hljs-property{color:#c4b28a}.hljs-type{color:#8ea4a2}
+</style>
+</head>
+<body>
+<div id="empty">下の入力欄から Claude Code に話しかけてください</div>
+<div id="chat"></div>
+<div id="busy">応答中…</div>
+<script src="dist/app.js"></script>
+</body>
+</html>

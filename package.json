@@ -4,6 +4,7 @@
   "type": "module",
   "description": "Experiment: host a Chromium-rendered pane inside a Neovim window via the kitty graphics protocol",
   "devDependencies": {
+    "dompurify": "^3.5.0",
     "highlight.js": "^11.12.0",
     "marked": "^18.3.0",
     "mermaid": "^12.3.0"

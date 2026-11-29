@@ -1,14 +1,22 @@
-.PHONY: test page
+.PHONY: test web bench-page demo bench
+
 test:
+	bun test
 	nvim --headless --noplugin -u tests/minimal_init.lua -c "PlenaryBustedDirectory tests/webpane { minimal_init = 'tests/minimal_init.lua' }"
-page:
+
+# 会話画面(本物のClaude Codeの応答を描くページ)
+web:
+	bun build web/app.ts --outdir web/dist --target browser --minify
+
+# 計測用のダミーの会話画面
+bench-page:
 	bun build bench/page/app.ts --outdir bench/page/dist --target browser --minify
 
-.PHONY: demo bench
-# 最小設定のNeovimで分割ウィンドウに会話画面を出す(Ghosttyの中で実行する)
-demo: page
-	nvim -u bench/nvim_init.lua lua/webpane/init.lua "+WebpaneOpen"
-# 新しいGhosttyウィンドウを開いて計測し、bench/results/nvim.json に書く
-bench: page
+# 最小設定のNeovimで、Claude Codeと会話できる分割ウィンドウを開く(Ghosttyの中で実行する)
+demo: web
+	nvim -u bench/nvim_init.lua README.md "+WebpaneOpen"
+
+# 新しいGhosttyウィンドウを開いて速さを計測し、bench/results/nvim.json に書く
+bench: bench-page
 	WP_TIMEOUT=60 WP_OUT=bench/results/nvim.json bench/run-nvim-bench.sh
 	cat bench/results/nvim.json

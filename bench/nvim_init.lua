@@ -8,6 +8,3 @@ vim.opt.shadafile = "NONE"
 vim.g.mapleader = " "
 vim.cmd("runtime plugin/webpane.lua")
 vim.keymap.set("n", "<leader>w", "<cmd>WebpaneOpen<cr>")
-vim.keymap.set("n", "<leader>s", function()
-	require("webpane").eval("wp.stream(120, " .. math.random(0, 3) .. ")")
-end, { desc = "応答が流れてくる様子を再現" })
