@@ -5,6 +5,7 @@ local terminal = require("emakicc.terminal")
 local tabs = require("emakicc.tabs")
 local mention = require("emakicc.mention")
 local uuid = require("emakicc.uuid")
+local theme = require("emakicc.theme")
 
 local M = {}
 
@@ -47,6 +48,31 @@ end
 -- 端末は「文字色の値」を画像IDとして読む。この色が消えると画像がまるごと出なくなる。
 local function set_image_highlight()
 	vim.api.nvim_set_hl(0, "EmakiccImage", { fg = kitty.id_color(IMAGE_ID), bg = "NONE" })
+end
+
+-- opts.theme: false ならカラースキームに合わせない。表なら、その色をカラースキームの色より優先する。
+local function current_theme()
+	if state.opts.theme == false then
+		return nil
+	end
+	return theme.current(type(state.opts.theme) == "table" and state.opts.theme or nil)
+end
+
+local function sync_theme()
+	if not state then
+		return
+	end
+	local palette = current_theme()
+	if palette and not theme.same(state.theme, palette) then
+		state.theme = palette
+		send({ type = "theme", theme = palette })
+	end
+end
+
+local function on_colorscheme()
+	set_image_highlight()
+	-- カラースキームの読み込み後に色を上書きする設定(背景の透過など)が済んでから読む
+	vim.schedule(sync_theme)
 end
 
 local function fill_placeholders(frame)
@@ -659,6 +685,7 @@ function M.open(opts)
 	show()
 	map_mouse()
 
+	state.theme = current_theme()
 	state.job = vim.fn.jobstart({ opts.bun or "bun", root .. "/host/main.ts" }, {
 		on_stdout = on_stdout,
 		on_stderr = function(_, data)
@@ -681,6 +708,7 @@ function M.open(opts)
 		width = state.frame.width,
 		height = state.frame.height,
 		dpr = state.frame.dpr,
+		theme = state.theme,
 		chat = chat and {
 			cwd = vim.fn.getcwd(),
 			claude = opts.claude_cmd,
@@ -698,8 +726,8 @@ function M.open(opts)
 
 	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = on_resize })
 	vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.close })
-	-- カラースキームを読み込み直すと独自の色は消されるので、付け直す
-	vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = set_image_highlight })
+	-- カラースキームを読み込み直すと独自の色は消されるので付け直し、会話画面の色も合わせ直す
+	vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = on_colorscheme })
 	-- 最後のエディタを :q で閉じたとき、会話画面だけが残ってNeovimが終了できなくなるのを避ける
 	vim.api.nvim_create_autocmd("QuitPre", { group = group, callback = close_with_last_editor })
 end
