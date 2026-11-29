@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <title>emakicc</title>
 <style>
-  :root { --bg:#181616; --fg:#c5c9c5; --dim:#7a8382; --card:#201d1d; --line:#2d2a2a; --accent:#8ba4b0; --user:#282727; --ok:#87a987; --err:#c4746e; }
+  :root {
+    /* Neovimのカラースキームが届くまで(または theme = false のとき)の色 */
+    --bg:#181616; --fg:#c5c9c5; --dim:#7a8382; --card:#201d1d; --line:#2d2a2a; --border:#45413f; --accent:#8ba4b0; --heading:#e6e9e6; --user:#282727; --ok:#87a987; --err:#c4746e; --warn:#e6c384;
+    --syn-keyword:#8992a7; --syn-string:#87a987; --syn-comment:#737c73; --syn-func:#8ba4b0; --syn-number:#a292a3; --syn-attr:#c4b28a; --syn-type:#8ea4a2;
+  }
   * { box-sizing: border-box; }
   html { background: var(--bg); }
   body { margin:0; padding:18px 22px 40px; color:var(--fg); font:14px/1.7 -apple-system,"Hiragino Sans",sans-serif; -webkit-font-smoothing:antialiased; }
@@ -14,7 +18,7 @@
   .item { margin:0 0 14px; }
   .user { background:var(--user); border:1px solid var(--line); border-radius:12px; padding:9px 14px; margin:18px 0 18px 15%; white-space:pre-wrap; overflow-wrap:anywhere; }
   .text h1 { font-size:19px; } .text h2 { font-size:17px; } .text h3 { font-size:15px; }
-  .text h1,.text h2,.text h3,.text h4 { margin:18px 0 8px; color:#e6e9e6; line-height:1.4; }
+  .text h1,.text h2,.text h3,.text h4 { margin:18px 0 8px; color:var(--heading); line-height:1.4; }
   .text p { margin:8px 0; overflow-wrap:anywhere; }
   .text ul,.text ol { margin:8px 0; padding-left:22px; }
   .text a { color:var(--accent); }
@@ -25,7 +29,7 @@
   pre code { background:none; padding:0; }
   table { border-collapse:collapse; margin:10px 0; width:100%; }
   th,td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; }
-  th { background:var(--card); color:#e6e9e6; }
+  th { background:var(--card); color:var(--heading); }
   .diagram { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; margin:10px 0; text-align:center; overflow:hidden; }
   .diagram svg { max-width:100%; height:auto; }
   .diagram.pending, .diagram.failed { text-align:left; }
@@ -33,21 +37,21 @@
   .diagram.failed .note { color:var(--err); }
   .diagram pre { border:none; padding:0; margin:0; background:none; }
   .diagram-box { position:relative; }
-  .expand { display:none; position:absolute; top:8px; right:8px; height:28px; padding:0 10px; font:12px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:#2d2a2a; border:1px solid #45413f; border-radius:6px; cursor:pointer; }
+  .expand { display:none; position:absolute; top:8px; right:8px; height:28px; padding:0 10px; font:12px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--line); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
   .diagram-box.drawn .expand { display:block; }
   #viewer { position:fixed; inset:0; background:var(--bg); z-index:10; }
   #viewer[hidden] { display:none; }
   #viewer .stage { position:absolute; inset:0; overflow:hidden; cursor:grab; }
   #viewer .stage svg { position:absolute; left:0; top:0; transform-origin:0 0; max-width:none; }
-  #viewer .bar { position:absolute; top:10px; right:10px; display:flex; gap:6px; align-items:center; background:#201d1dee; border:1px solid var(--line); border-radius:8px; padding:5px 6px; }
-  #viewer .bar button { min-width:34px; height:30px; padding:0 9px; font:14px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:#2d2a2a; border:1px solid #45413f; border-radius:6px; cursor:pointer; }
+  #viewer .bar { position:absolute; top:10px; right:10px; display:flex; gap:6px; align-items:center; background:color-mix(in srgb, var(--card) 93%, transparent); border:1px solid var(--line); border-radius:8px; padding:5px 6px; }
+  #viewer .bar button { min-width:34px; height:30px; padding:0 9px; font:14px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--line); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
   #viewer .pct { min-width:48px; text-align:center; font-size:12.5px; color:var(--dim); }
   #viewer .hint { position:absolute; left:0; right:0; bottom:8px; text-align:center; font-size:11.5px; color:var(--dim); pointer-events:none; }
-  #viewer .map { position:absolute; left:12px; bottom:34px; background:#201d1dee; border:1px solid #45413f; border-radius:6px; overflow:hidden; cursor:pointer; }
+  #viewer .map { position:absolute; left:12px; bottom:34px; background:color-mix(in srgb, var(--card) 93%, transparent); border:1px solid var(--border); border-radius:6px; overflow:hidden; cursor:pointer; }
   #viewer .map[hidden] { display:none; }
   #viewer .map .thumb { position:absolute; inset:0; opacity:.75; pointer-events:none; }
   #viewer .map .thumb svg { display:block; max-width:none; }
-  #viewer .map .rect { position:absolute; border:1.5px solid #e6c384; background:#e6c38422; pointer-events:none; box-sizing:border-box; min-width:4px; min-height:4px; }
+  #viewer .map .rect { position:absolute; border:1.5px solid var(--warn); background:color-mix(in srgb, var(--warn) 13%, transparent); pointer-events:none; box-sizing:border-box; min-width:4px; min-height:4px; }
   body.viewing { overflow:hidden; }
   .tool { font-size:12.5px; color:var(--dim); border-left:2px solid var(--line); padding:1px 0 1px 10px; }
   .tool .head { display:flex; gap:8px; align-items:baseline; }
@@ -59,7 +63,7 @@
   .error { color:var(--err); border:1px solid var(--err); border-radius:8px; padding:8px 12px; white-space:pre-wrap; }
   #busy { color:var(--dim); font-size:12.5px; display:none; }
   body.busy #busy { display:block; }
-  .hljs-keyword,.hljs-built_in{color:#8992a7}.hljs-string{color:#87a987}.hljs-comment{color:#737c73;font-style:italic}.hljs-title,.hljs-function{color:#8ba4b0}.hljs-number,.hljs-literal{color:#a292a3}.hljs-attr,.hljs-property{color:#c4b28a}.hljs-type{color:#8ea4a2}
+  .hljs-keyword,.hljs-built_in{color:var(--syn-keyword)}.hljs-string{color:var(--syn-string)}.hljs-comment{color:var(--syn-comment);font-style:italic}.hljs-title,.hljs-function{color:var(--syn-func)}.hljs-number,.hljs-literal{color:var(--syn-number)}.hljs-attr,.hljs-property{color:var(--syn-attr)}.hljs-type{color:var(--syn-type)}
 </style>
 </head>
 <body>

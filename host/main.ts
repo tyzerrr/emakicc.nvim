@@ -186,6 +186,9 @@ async function closeSession(tab: string) {
   await host.eval(`emakicc.drop(${JSON.stringify(tab)})`).catch(() => {});
 }
 
+// 配色を受け付けないページ(計測用のダミー画面など)でも止まらないようにする
+const setTheme = (theme: unknown) => host.eval(`window.emakicc?.theme?.(${JSON.stringify(theme)})`).catch((e) => send({ type: "error", message: String(e) }));
+
 const target = (msg: any) => sessions.get(msg.tab ?? active ?? DEFAULT_TAB);
 
 async function metrics() {
@@ -208,8 +211,10 @@ async function handle(msg: any) {
     case "open": {
       const t0 = now();
       await host.start({ url: msg.url, width: msg.width, height: msg.height, dpr: msg.dpr });
-      await host.startScreencast("png");
       await host.eval("window.emakicc && emakicc.ready", true);
+      // 画面を送り始める前に色を合わせる(既定の色の画面が一瞬見えるのを避ける)
+      if (msg.theme) await setTheme(msg.theme);
+      await host.startScreencast("png");
       startup.chromeAndPageMs = Math.round(now() - t0);
       if (msg.chat) {
         chat = msg.chat;
@@ -219,6 +224,9 @@ async function handle(msg: any) {
       send({ type: "ready" });
       break;
     }
+    case "theme":
+      await setTheme(msg.theme);
+      break;
     case "session.new":
       await openSession(msg);
       break;
@@ -286,7 +294,7 @@ async function handle(msg: any) {
 
 // 会話の作成や切り替えは、前のものが終わってから順に行う(ページの準備ができる前に次が走ると表示が食い違う)。
 // スクロールや受領の返事は待たせると体感が悪くなるので、届いたらすぐ処理する。
-const ORDERED = new Set(["open", "session.new", "session.select", "session.close", "sessions.list", "prompt"]);
+const ORDERED = new Set(["open", "theme", "session.new", "session.select", "session.close", "sessions.list", "prompt"]);
 let chain: Promise<void> = Promise.resolve();
 function dispatch(msg: any) {
   const run = () => handle(msg).catch((e) => { send({ type: "error", message: String(e?.stack ?? e) }); });

@@ -5,10 +5,14 @@ import mermaid from "mermaid";
 import DOMPurify from "dompurify";
 import { splitBlocks, type Block } from "./blocks";
 import { createViewer } from "./viewer-ui";
+import { cssVariables, mermaidConfig, type Palette } from "./theme";
 import type { Item } from "../host/conversation";
 
-// モデルの出力をそのままHTMLにするので、スクリプトを実行できる要素は通さない
-mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", fontFamily: "-apple-system, 'Hiragino Sans', sans-serif" });
+function configureMermaid(palette: Palette | null) {
+  // モデルの出力をそのままHTMLにするので、スクリプトを実行できる要素は通さない
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", fontFamily: "-apple-system, 'Hiragino Sans', sans-serif", ...mermaidConfig(palette) });
+}
+configureMermaid(null);
 
 const chat = document.getElementById("chat")!;
 
@@ -48,7 +52,9 @@ const metrics = { loadMs: 0, setMs: [] as number[], mermaid: [] as { chars: numb
 const atBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 40;
 const toBottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
 
-type Diagram = { el: HTMLElement; update(block: Extract<Block, { kind: "mermaid" }>): void };
+type Diagram = { el: HTMLElement; update(block: Extract<Block, { kind: "mermaid" }>): void; redraw(): void };
+// 配色が変わったときに描き直すため、画面にある図を覚えておく
+const diagrams = new Set<Diagram>();
 
 // 図を1つ描く部品。書きかけの間も、書き終わった行までを途中経過として描き直していく。
 // 描き直しは数十msかかるので、溜まった分は捨てて最新の内容だけを描く。
@@ -64,6 +70,7 @@ function diagram(): Diagram {
   let drawn = false;
   let busy = false;
   let next: Extract<Block, { kind: "mermaid" }> | null = null;
+  let last: Extract<Block, { kind: "mermaid" }> | null = null;
 
   const showSource = (cls: string, note: string, code: string) => {
     el.className = `diagram ${cls}`;
@@ -119,7 +126,13 @@ function diagram(): Diagram {
     busy = false;
   };
 
-  return { el: outer, update(block) { next = block; run(); } };
+  const self: Diagram = {
+    el: outer,
+    update(block) { last = next = block; run(); },
+    redraw() { if (last) { next = last; run(); } },
+  };
+  diagrams.add(self);
+  return self;
 }
 
 function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown): HTMLElement {
@@ -262,6 +275,18 @@ const emakicc = {
   drop(id: string) {
     tabs.get(id)?.root.remove();
     tabs.delete(id);
+  },
+  // Neovimのカラースキームに合わせる。図は色を埋め込んだ画像なので、描き直さないと古い色のまま残る。
+  theme(palette: Palette) {
+    const style = document.documentElement.style;
+    for (const [name, value] of Object.entries(cssVariables(palette))) style.setProperty(name, value);
+    configureMermaid(palette);
+    svgCache.clear();
+    // 拡大ビューアは図の複製を持っている。古い色の図を残さないよう閉じる。
+    viewer.close();
+    for (const d of diagrams) {
+      if (d.el.isConnected) d.redraw(); else diagrams.delete(d);
+    }
   },
   // 拡大ビューアを開いている間は、スクロールの操作を図の移動として扱う
   scrollBy(dy: number) { viewer.isOpen() ? viewer.panBy(0, -dy) : window.scrollBy(0, dy); },

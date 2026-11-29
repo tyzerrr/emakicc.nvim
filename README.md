@@ -16,6 +16,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Zoom viewer for diagrams.** Open any diagram in a full-width viewer, then pan and zoom with the trackpad, the mouse or the keyboard. A minimap shows where you are.
 - **Sessions as tabs.** Start a new conversation, resume a past one from a list, or fork the current one into a new tab that keeps its context.
 - **Editor integration.** Send the visual selection to the prompt as `@file#L3-5`.
+- **Your colorscheme.** The pane, the code and the diagrams use the colors of the active Neovim colorscheme, and follow `:colorscheme` while it is open.
 - **Neovim input.** The prompt is an ordinary buffer, so your editing keys work. The pane scrolls with `j`/`k` and with the trackpad.
 
 ## Requirements
@@ -118,8 +119,33 @@ require("emakicc").setup({
   claude_cmd = "claude",
   bun = "bun",
   dpr = nil,                -- pixel density; guessed from the cell size when nil
+  theme = nil,              -- nil follows the colorscheme; see "Colors" below
 })
 ```
+
+### Colors
+
+By default the pane takes its colors from the active colorscheme and updates when the colorscheme changes.
+
+| Part of the pane | Highlight group |
+|---|---|
+| Background and text | `Normal` |
+| Secondary text | `Comment` |
+| Links and diagram borders | `Function` |
+| Headings | `Title` |
+| Tool results and errors | `DiagnosticOk`, `DiagnosticError`, `DiagnosticWarn` |
+| Code | `Keyword`, `String`, `Comment`, `Function`, `Number`, `@property`, `Type` |
+
+Code block backgrounds and borders are mixed from the background and text colors.
+
+If `Normal` has no background (a transparent setup), the pane cannot be transparent, so it uses a built-in dark or light background chosen by `'background'`. Set `bg` to match your terminal:
+
+```lua
+theme = { bg = "#1a1b26" }   -- override individual colors (#rrggbb only)
+theme = false                -- ignore the colorscheme and use the built-in dark palette
+```
+
+The keys you can override are `bg`, `fg`, `dim`, `accent`, `heading`, `ok`, `err`, `warn`, `card`, `user`, `line`, `border`, and `syn_keyword`, `syn_string`, `syn_comment`, `syn_func`, `syn_number`, `syn_attr`, `syn_type`.
 
 ## How it works
 
