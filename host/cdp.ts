@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const CHROME = process.env.WP_CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const CHROME = process.env.EMAKICC_CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
 export type Frame = { data: Buffer; format: "png" | "jpeg"; receivedAt: number };
 
@@ -13,9 +13,9 @@ export class CdpHost {
   private ws!: WebSocket;
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
-  private profile = mkdtempSync(join(tmpdir(), "wp-chrome-"));
+  private profile = mkdtempSync(join(tmpdir(), "emakicc-chrome-"));
   onFrame: (f: Frame) => void = () => {};
-  // ページ側からの知らせ(window.wpNotify(...)で送られたJSON)
+  // ページ側からの知らせ(window.emakiccNotify(...)で送られたJSON)
   onNotify: (message: any) => void = () => {};
   private dpr = 1;
 
@@ -44,7 +44,7 @@ export class CdpHost {
     await this.send("Page.enable");
     this.dpr = opts.dpr;
     await this.send("Runtime.enable");
-    await this.send("Runtime.addBinding", { name: "wpNotify" });
+    await this.send("Runtime.addBinding", { name: "emakiccNotify" });
     await this.setViewport(opts.width, opts.height, opts.dpr);
     const loaded = new Promise<void>((r) => (this.onLoad = r));
     await this.send("Page.navigate", { url: opts.url });
@@ -64,7 +64,7 @@ export class CdpHost {
       // 受け取りを知らせないと次のコマが送られてこない
       this.send("Page.screencastFrameAck", { sessionId: msg.params.sessionId }).catch(() => {});
       this.onFrame({ data: Buffer.from(msg.params.data, "base64"), format: this.format, receivedAt });
-    } else if (msg.method === "Runtime.bindingCalled" && msg.params.name === "wpNotify") {
+    } else if (msg.method === "Runtime.bindingCalled" && msg.params.name === "emakiccNotify") {
       try { this.onNotify(JSON.parse(msg.params.payload)); } catch { /* ページが壊れた値を送っても落とさない */ }
     } else if (msg.method === "Page.loadEventFired") {
       this.onLoad();

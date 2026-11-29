@@ -1,6 +1,6 @@
--- claudecode.nvim が立てているIDE連携サーバーに、画面なしで動かすClaude Code(webpaneが使う形)がつながるかを調べる。
--- 使い方: ユーザーの設定で nvim <ファイル> "+luafile bench/ide_check.lua"   (結果は WP_OUT のJSON)
-local out = vim.env.WP_OUT or "/tmp/wp-ide.json"
+-- claudecode.nvim が立てているIDE連携サーバーに、画面なしで動かすClaude Code(emakiccが使う形)がつながるかを調べる。
+-- 使い方: ユーザーの設定で nvim <ファイル> "+luafile bench/ide_check.lua"   (結果は EMAKICC_OUT のJSON)
+local out = vim.env.EMAKICC_OUT or "/tmp/emakicc-ide.json"
 local result = {}
 
 local co
@@ -22,7 +22,7 @@ co = coroutine.create(function()
 		sleep(500)
 
 		local events, partial = {}, ""
-		local job = vim.fn.jobstart(vim.list_extend({ "claude", "-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose" }, vim.split(vim.env.WP_CLAUDE_ARGS or "", " ", { trimempty = true })), {
+		local job = vim.fn.jobstart(vim.list_extend({ "claude", "-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose" }, vim.split(vim.env.EMAKICC_CLAUDE_ARGS or "", " ", { trimempty = true })), {
 			env = { ENABLE_IDE_INTEGRATION = "true", CLAUDE_CODE_SSE_PORT = tostring(port), FORCE_CODE_TERMINAL = "true" },
 			on_stdout = function(_, data)
 				data[1] = partial .. data[1]

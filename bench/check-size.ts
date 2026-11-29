@@ -8,8 +8,8 @@ await host.start({ url: "file://" + join(import.meta.dir, "page/index.html"), wi
 let got: Buffer | null = null;
 host.onFrame = (f) => { got ??= f.data; };
 await host.startScreencast("png");
-await host.eval("wp.ready", true);
-await host.eval("wp.scrollTo(300)");
+await host.eval("emakicc.ready", true);
+await host.eval("emakicc.scrollTo(300)");
 await new Promise((r) => setTimeout(r, 800));
 if (got) { const b = got as Buffer; console.log("frame", b.readUInt32BE(16), "x", b.readUInt32BE(20), "bytes", b.length); writeFileSync(process.argv[5] ?? "/dev/null", b); }
 const shot = await host.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true });

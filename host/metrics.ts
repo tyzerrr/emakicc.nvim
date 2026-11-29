@@ -1,4 +1,4 @@
-// 「Claude Code の出力にかかった時間」と「webpane が画面に出すのにかかった時間」を分けて記録する。
+// 「Claude Code の出力にかかった時間」と「emakicc が画面に出すのにかかった時間」を分けて記録する。
 // 時刻はすべてミリ秒。純粋なロジックだけを置く。
 
 // visual: 画面の見た目が変わる更新かどうか(未指定は変わるものとして扱う)
@@ -44,7 +44,7 @@ export function summarize(turn: Turn) {
       reportedTtftMs: turn.reported?.ttftMs ?? null,
       reportedApiMs: turn.reported?.apiMs ?? null,
     },
-    webpane: {
+    emakicc: {
       firstTextMs: firstText ? diff(firstText.shownAt, firstText.recvAt) : null,
       afterResultMs: afterResult === null ? null : Math.max(0, afterResult),
       updates: turn.updates.length,

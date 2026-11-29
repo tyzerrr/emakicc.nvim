@@ -1,4 +1,4 @@
-local mention = require("webpane.mention")
+local mention = require("emakicc.mention")
 
 describe("mention.format", function()
 	it("cwdからの相対パスと行範囲を@メンションにする", function()

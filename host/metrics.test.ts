@@ -52,16 +52,16 @@ describe("1回のやり取りの集計", () => {
     expect(s.claude).toEqual({ firstTextMs: 3000, totalMs: 8000, reportedTtftMs: 2900, reportedApiMs: 7800 });
   });
 
-  test("webpane側の時間は、文字が届いてから画面に出るまでで表す", () => {
+  test("emakicc側の時間は、文字が届いてから画面に出るまでで表す", () => {
     const s = summarize(turn);
 
-    expect(s.webpane.firstTextMs).toBe(30);
-    expect(s.webpane.afterResultMs).toBe(40);
-    expect(s.webpane.updates).toBe(4);
-    expect(s.webpane.notShown).toBe(1);
-    expect(s.webpane.lagMs).toMatchObject({ p50: 40, max: 50 });
-    expect(s.webpane.pageUpdateMs.max).toBe(10);
-    expect(s.webpane.captureAndShowMs.max).toBe(40);
+    expect(s.emakicc.firstTextMs).toBe(30);
+    expect(s.emakicc.afterResultMs).toBe(40);
+    expect(s.emakicc.updates).toBe(4);
+    expect(s.emakicc.notShown).toBe(1);
+    expect(s.emakicc.lagMs).toMatchObject({ p50: 40, max: 50 });
+    expect(s.emakicc.pageUpdateMs.max).toBe(10);
+    expect(s.emakicc.captureAndShowMs.max).toBe(40);
   });
 
   test("見た目が変わらない更新は、次のコマまで待たされて見えるだけなので遅れの統計に入れない", () => {
@@ -74,14 +74,14 @@ describe("1回のやり取りの集計", () => {
       ],
     });
 
-    expect(s.webpane.lagMs).toMatchObject({ n: 1, max: 30 });
-    expect(s.webpane.updates).toBe(2);
+    expect(s.emakicc.lagMs).toMatchObject({ n: 1, max: 30 });
+    expect(s.emakicc.updates).toBe(2);
   });
 
   test("画面に出た更新が1つもなくても集計できる", () => {
     const s = summarize({ promptAt: 0, resultAt: 10, updates: [] });
 
-    expect(s.webpane).toMatchObject({ updates: 0, notShown: 0, firstTextMs: null, afterResultMs: null });
+    expect(s.emakicc).toMatchObject({ updates: 0, notShown: 0, firstTextMs: null, afterResultMs: null });
     expect(s.claude.firstTextMs).toBeNull();
   });
 });

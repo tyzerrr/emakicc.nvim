@@ -35,7 +35,7 @@ host.stdout.on("data", async (d) => {
       else if (sawBusy) {
         await new Promise((r) => setTimeout(r, 1500));
         await snapshot("chat-end.png");
-        send({ type: "eval", expr: "wp.scrollTo(0)" });
+        send({ type: "eval", expr: "emakicc.scrollTo(0)" });
         await new Promise((r) => setTimeout(r, 500));
         await snapshot("chat-top.png");
         console.log(JSON.stringify({ frames, seconds: +((performance.now() - t0) / 1000).toFixed(1), model: msg.model }));

@@ -1,7 +1,7 @@
 -- Ghosttyの中の本物のNeovimで、分割ウィンドウに出したときの数字を測る。
--- 使い方: nvim -u bench/nvim_init.lua <ファイル> "+luafile bench/nvim_bench.lua"  (結果の出力先は環境変数 WP_OUT)
-local webpane = require("webpane")
-local out_path = vim.env.WP_OUT or "bench/results/nvim.json"
+-- 使い方: nvim -u bench/nvim_init.lua <ファイル> "+luafile bench/nvim_bench.lua"  (結果の出力先は環境変数 EMAKICC_OUT)
+local emakicc = require("emakicc")
+local out_path = vim.env.EMAKICC_OUT or "bench/results/nvim.json"
 
 local function stats(xs)
 	if #xs == 0 then
@@ -38,7 +38,7 @@ local function loop_lag(duration_ms)
 end
 
 local function chrome_cpu()
-	local lines = vim.fn.systemlist("ps -A -o %cpu=,command= | grep wp-chrome | grep -v grep")
+	local lines = vim.fn.systemlist("ps -A -o %cpu=,command= | grep emakicc-chrome | grep -v grep")
 	local total = 0
 	for _, line in ipairs(lines) do
 		total = total + (tonumber(line:match("^%s*([%d%.]+)")) or 0)
@@ -51,51 +51,51 @@ local function run()
 	local editor = vim.api.nvim_get_current_win()
 	result.loopLagBaselineMs = loop_lag(1000)
 
-	webpane.open({
+	emakicc.open({
 		url = "file://" .. vim.fn.getcwd() .. "/bench/page/index.html",
 		chat = false,
-		cell_scale = tonumber(vim.env.WP_CELL_SCALE),
+		cell_scale = tonumber(vim.env.EMAKICC_CELL_SCALE),
 	})
-	while not webpane.stats().ready do
+	while not emakicc.stats().ready do
 		sleep(50)
 	end
 	sleep(800)
-	result.frame = webpane.stats().frame
+	result.frame = emakicc.stats().frame
 	result.megapixels = result.frame.width * result.frame.height * result.frame.dpr ^ 2 / 1e6
 
 	-- 1) 1回のスクロール操作から、端末へ表示の命令を書くまで
-	webpane.reset_stats()
+	emakicc.reset_stats()
 	local dir = 1
 	for i = 1, 120 do
 		if i % 30 == 0 then
 			dir = -dir
 		end
-		webpane.scroll(57 * dir)
+		emakicc.scroll(57 * dir)
 		sleep(25 + (i % 5) * 7)
 	end
 	sleep(200)
-	result.scrollStepMs = stats(webpane.stats().latencies)
+	result.scrollStepMs = stats(emakicc.stats().latencies)
 
 	-- 2) キー押しっぱなし相当(16msごと)で、1秒あたり何コマ表示できるか
-	webpane.reset_stats()
+	emakicc.reset_stats()
 	local t0 = vim.uv.hrtime()
 	while (vim.uv.hrtime() - t0) / 1e6 < 3000 do
-		webpane.scroll(24)
+		emakicc.scroll(24)
 		sleep(16)
 	end
 	local seconds = (vim.uv.hrtime() - t0) / 1e9
 	result.continuousScroll = {
-		fps = tonumber(string.format("%.1f", webpane.stats().frames / seconds)),
-		latencyMs = stats(webpane.stats().latencies),
+		fps = tonumber(string.format("%.1f", emakicc.stats().frames / seconds)),
+		latencyMs = stats(emakicc.stats().latencies),
 	}
 
 	-- 3) 応答が流れている間、左のエディタ側のループがどれだけ待たされるか
 	vim.api.nvim_set_current_win(editor)
 	sleep(300)
-	webpane.reset_stats()
+	emakicc.reset_stats()
 	local done = false
 	local s0 = vim.uv.hrtime()
-	webpane.eval("wp.stream(120, 0)", function()
+	emakicc.eval("emakicc.stream(120, 0)", function()
 		done = true
 	end)
 	local lags = {}
@@ -107,24 +107,24 @@ local function run()
 	local stream_seconds = (vim.uv.hrtime() - s0) / 1e9
 	result.streaming = {
 		seconds = tonumber(string.format("%.1f", stream_seconds)),
-		fps = tonumber(string.format("%.1f", webpane.stats().frames / stream_seconds)),
+		fps = tonumber(string.format("%.1f", emakicc.stats().frames / stream_seconds)),
 		loopLagMaxMs = stats(lags).max,
 	}
 
 	-- 4) 何も変わらないとき
 	sleep(1000)
-	webpane.reset_stats()
+	emakicc.reset_stats()
 	local cpu = {}
 	for _ = 1, 4 do
 		sleep(500)
 		table.insert(cpu, chrome_cpu())
 	end
-	result.idle = { framesIn2s = webpane.stats().frames, chromeCpuPercent = stats(cpu).p50 }
-	result.unconsumedFiles = webpane.stats().unconsumed
+	result.idle = { framesIn2s = emakicc.stats().frames, chromeCpuPercent = stats(cpu).p50 }
+	result.unconsumedFiles = emakicc.stats().unconsumed
 
 	vim.fn.mkdir(vim.fn.fnamemodify(out_path, ":h"), "p")
 	vim.fn.writefile({ vim.json.encode(result) }, out_path)
-	webpane.close()
+	emakicc.close()
 	sleep(300)
 	vim.cmd("qa!")
 end

@@ -2,14 +2,14 @@
 import fcntl, json, os, pty, select, struct, termios, time
 
 cols, rows = 140, 45
-OUT = "/tmp/wp-wheel.json"
+OUT = "/tmp/emakicc-wheel.json"
 pid, fd = pty.fork()
 if pid == 0:
     os.environ["TERM"] = "xterm-256color"
     os.environ["COLORTERM"] = "truecolor"
     url = "file://" + os.getcwd() + "/bench/page/index.html"
-    os.execvp("nvim", ["nvim", "-u", "bench/nvim_init.lua", "lua/webpane/init.lua",
-                       f"+lua require('webpane').open({{ chat = false, url = '{url}' }})"])
+    os.execvp("nvim", ["nvim", "-u", "bench/nvim_init.lua", "lua/emakicc/init.lua",
+                       f"+lua require('emakicc').open({{ chat = false, url = '{url}' }})"])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * 8, rows * 17))
 
 def pump(seconds):
@@ -31,7 +31,7 @@ def wheel(col, row, n, down=True):
         os.write(fd, f"\x1b[<{65 if down else 64};{col};{row}M".encode())
         pump(0.004)  # 出力を読み続けないと、Neovimが端末への書き込みで待たされてしまう
 
-snapshot = "{ s = require('webpane').stats(), top = vim.fn.line('w0', vim.fn.win_getid(1)), cur = vim.fn.winnr(), y = 0 }"
+snapshot = "{ s = require('emakicc').stats(), top = vim.fn.line('w0', vim.fn.win_getid(1)), cur = vim.fn.winnr(), y = 0 }"
 pump(5)
 os.write(fd, b"\x17h")           # フォーカスを左のエディタへ移す
 pump(0.3)

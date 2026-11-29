@@ -1,5 +1,5 @@
 // Neovim を除いた通し計測: 操作 → Chromium が描く → 画像を一時ファイルへ → Ghostty が読み終える、までの時間。
-// 使い方: Ghostty の中で `bun bench/e2e-ghostty.ts <結果の JSON パス>`（WP_SCALE=2 で Retina 相当の画素数にする）
+// 使い方: Ghostty の中で `bun bench/e2e-ghostty.ts <結果の JSON パス>`（EMAKICC_SCALE=2 で Retina 相当の画素数にする）
 import { writeFileSync, mkdirSync, existsSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { measure } from "./measure";
 import { gfx, b64, placeholderGrid, TtyReader, stats, ESC } from "./kitty";
 
 const out = process.argv[2] ?? "bench/results/e2e.json";
-const result: any = { method: "cdp+tempfile", format: process.env.WP_FORMAT ?? "png" };
+const result: any = { method: "cdp+tempfile", format: process.env.EMAKICC_FORMAT ?? "png" };
 const save = () => { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, JSON.stringify(result, null, 2)); };
 
 async function main() {
@@ -20,7 +20,7 @@ async function main() {
   const cols = process.stdout.columns, rows = process.stdout.rows;
   const cellW = +m[2] / cols, cellH = +m[1] / rows;
   const pc = Math.floor(cols / 2), pr = rows - 1;
-  const dpr = Number(process.env.WP_SCALE ?? 1);
+  const dpr = Number(process.env.EMAKICC_SCALE ?? 1);
   const cssW = Math.round(pc * cellW), cssH = Math.round(pr * cellH);
   result.geometry = { paneCols: pc, paneRows: pr, cellW, cellH, pixelsW: cssW * dpr, pixelsH: cssH * dpr, megapixels: +((cssW * dpr * cssH * dpr) / 1e6).toFixed(2) };
 
@@ -35,7 +35,7 @@ async function main() {
   const show = async (f: Frame) => {
     busy = true;
     const a = performance.now();
-    const p = join(dir, `tty-graphics-protocol-wp-${process.pid}-${seq++}.png`);
+    const p = join(dir, `tty-graphics-protocol-emakicc-${process.pid}-${seq++}.png`);
     writeFileSync(p, f.data);
     const b = performance.now();
     w(gfx({ a: "T", U: 1, i: 1, c: pc, r: pr, f: 100, t: "t", q: 2 }, b64(p)) + `${ESC}[5n`);

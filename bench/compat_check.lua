@@ -1,6 +1,6 @@
--- ユーザーの本物の設定で起動したNeovimに読み込ませ、webpaneと既存の設定・プラグインがぶつからないかを調べる。
--- 使い方: nvim <ファイル> "+luafile bench/compat_check.lua"   (結果は環境変数 WP_OUT のJSON)
-local out = vim.env.WP_OUT or "/tmp/wp-compat.json"
+-- ユーザーの本物の設定で起動したNeovimに読み込ませ、emakiccと既存の設定・プラグインがぶつからないかを調べる。
+-- 使い方: nvim <ファイル> "+luafile bench/compat_check.lua"   (結果は環境変数 EMAKICC_OUT のJSON)
+local out = vim.env.EMAKICC_OUT or "/tmp/emakicc-compat.json"
 local root = vim.fn.getcwd()
 local result = { steps = {} }
 
@@ -51,16 +51,16 @@ co = coroutine.create(function()
 			claudecode = pcall(require, "claudecode"),
 		}
 		vim.opt.runtimepath:prepend(root)
-		vim.cmd("runtime plugin/webpane.lua")
-		local webpane = require("webpane")
-		webpane.open()
+		vim.cmd("runtime plugin/emakicc.lua")
+		local emakicc = require("emakicc")
+		emakicc.open()
 		local waited = 0
-		while not webpane.stats().ready and waited < 15000 do sleep(100); waited = waited + 100 end
+		while not emakicc.stats().ready and waited < 15000 do sleep(100); waited = waited + 100 end
 		sleep(1500)
-		local pane, input = win_of("webpane"), win_of("webpane-input")
+		local pane, input = win_of("emakicc"), win_of("emakicc-input")
 		local pbuf, ibuf = vim.api.nvim_win_get_buf(pane), vim.api.nvim_win_get_buf(input)
-		result.ready = webpane.stats().ready
-		result.frames = webpane.stats().frames
+		result.ready = emakicc.stats().ready
+		result.frames = emakicc.stats().frames
 
 		-- 会話画面のウィンドウ: 画像のマスを別の色や文字で上書きするものがないか
 		local opts = {}
@@ -70,14 +70,14 @@ co = coroutine.create(function()
 		result.pane = {
 			options = opts,
 			extmarks_from_other_plugins = foreign_extmarks(pbuf),
-			hl_before = vim.api.nvim_get_hl(0, { name = "WebpaneImage" }),
+			hl_before = vim.api.nvim_get_hl(0, { name = "EmakiccImage" }),
 			cursor_column_hl = vim.api.nvim_get_hl(0, { name = "CursorColumn", link = false }),
 		}
 
 		-- カラースキームを読み込み直しても画像のIDを載せた色が残るか
 		vim.cmd.colorscheme(vim.g.colors_name or "default")
 		sleep(300)
-		result.pane.hl_after_colorscheme = vim.api.nvim_get_hl(0, { name = "WebpaneImage" })
+		result.pane.hl_after_colorscheme = vim.api.nvim_get_hl(0, { name = "EmakiccImage" })
 
 		-- 入力欄: Enterで送信できるか(挿入モードに入ったときに他のプラグインがEnterを奪わないか)
 		vim.api.nvim_set_current_win(input)
@@ -89,14 +89,14 @@ co = coroutine.create(function()
 			extmarks_from_other_plugins = foreign_extmarks(ibuf),
 			mode = vim.api.nvim_get_mode().mode,
 		}
-		-- 実際にEnterを押したときにwebpaneの送信が呼ばれるか(Claudeは呼ばず、送信関数を差し替えて確かめる)
+		-- 実際にEnterを押したときにemakiccの送信が呼ばれるか(Claudeは呼ばず、送信関数を差し替えて確かめる)
 		local sent = nil
-		local original = webpane.prompt
-		webpane.prompt = function(text) sent = text end
+		local original = emakicc.prompt
+		emakicc.prompt = function(text) sent = text end
 		vim.api.nvim_buf_set_lines(ibuf, 0, -1, false, { "hello (test)" })
 		vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx", false)
 		sleep(300)
-		webpane.prompt = original
+		emakicc.prompt = original
 		result.input.enter_called_send = sent
 		result.input.buffer_after_enter = vim.api.nvim_buf_get_lines(ibuf, 0, -1, false)
 		vim.cmd("stopinsert")
@@ -118,12 +118,12 @@ co = coroutine.create(function()
 				opened = cc_ok, error = not cc_ok and tostring(cc_err) or nil, windows = wins,
 				port = server.state and server.state.port,
 				clients = server.state and vim.tbl_count(server.state.clients or {}),
-				pane_frame_after = webpane.stats().frame,
-				frames_after = webpane.stats().frames,
+				pane_frame_after = emakicc.stats().frame,
+				frames_after = emakicc.stats().frames,
 			}
 		end
 
-		webpane.close()
+		emakicc.close()
 		sleep(500)
 		result.after_close = { wheel = vim.fn.maparg("<ScrollWheelDown>", "n"), left = vim.fn.maparg("<LeftMouse>", "n"), windows = #vim.api.nvim_list_wins() }
 		result.messages = vim.split(vim.fn.execute("messages"), "\n", { trimempty = true })

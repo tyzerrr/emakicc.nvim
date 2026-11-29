@@ -1,4 +1,4 @@
-local kitty = require("webpane.kitty")
+local kitty = require("emakicc.kitty")
 
 describe("kitty.command", function()
 	it("制御キーをキー名の順に並べ、データをセミコロンの後ろに付ける", function()

@@ -1,7 +1,9 @@
-# webpane.nvim（実験）
+# emakicc.nvim
 
-Neovim の分割ウィンドウの中に、Chromium が描いた Claude Code の会話画面を表示する実験です。
-ターミナルの TUI では読みにくい図（mermaid など）を、Neovim から出ずに GUI と同じ見た目で読むことを目指しています。
+Neovim の分割ウィンドウの中で、Claude Code を GUI の見た目で使うためのプラグインです（実験中）。
+ターミナルの TUI では読みにくい図（mermaid など）を、Neovim から出ずに、描画された図として読めます。
+
+名前は「絵巻（emaki）」と Claude Code（cc）から付けました。絵と文章が一緒に流れていく巻物のように、図の入った会話を読み進められることを目指しています。
 
 ![本物の Claude Code の応答に含まれるシーケンス図](docs/chat.png)
 
@@ -50,13 +52,13 @@ claudecode.nvim で使っていた操作を、同じ考え方で使えます。�
 
 | キー（`make demo`） | 関数 / コマンド | 動作 |
 |---|---|---|
-| `<leader>ac` | `toggle()` / `:WebpaneToggle` | 会話画面を出す・隠す |
-| `<leader>an` | `new_session()` / `:WebpaneNew` | 新しい会話をタブで始める |
-| `<leader>ar` | `resume_session()` / `:WebpaneResume` | このディレクトリの過去の会話を一覧から選び、続きから再開する |
-| `<leader>ad` | `fork_session()` / `:WebpaneFork` | 今の会話の文脈を引き継いだ、別の会話を始める（元の会話は残る） |
+| `<leader>ac` | `toggle()` / `:EmakiccToggle` | 会話画面を出す・隠す |
+| `<leader>an` | `new_session()` / `:EmakiccNew` | 新しい会話をタブで始める |
+| `<leader>ar` | `resume_session()` / `:EmakiccResume` | このディレクトリの過去の会話を一覧から選び、続きから再開する |
+| `<leader>ad` | `fork_session()` / `:EmakiccFork` | 今の会話の文脈を引き継いだ、別の会話を始める（元の会話は残る） |
 | `]a` / `[a` | `next_tab()` / `prev_tab()` | 会話のタブを切り替える |
-| `<leader>ax` | `close_tab()` / `:WebpaneCloseTab` | 今の会話のタブを閉じる（確認あり） |
-| ビジュアルモードで `<C-l>` | `send_selection()` / `:WebpaneSend` | 選択範囲を `@ファイル#L3-5` の形で入力欄に入れる |
+| `<leader>ax` | `close_tab()` / `:EmakiccCloseTab` | 今の会話のタブを閉じる（確認あり） |
+| ビジュアルモードで `<C-l>` | `send_selection()` / `:EmakiccSend` | 選択範囲を `@ファイル#L3-5` の形で入力欄に入れる |
 
 タブは入力欄の上に並びます。裏のタブで応答が終わると ✓ が付きます。再開や引き継ぎで開いたタブには、それまでの会話が表示されます。
 
@@ -64,18 +66,18 @@ lazy.nvim での設定例:
 
 ```lua
 {
-  dir = "~/ghq/github.com/tyzerrr/webpane.nvim",
+  dir = "~/ghq/github.com/tyzerrr/emakicc.nvim",
   build = "bun install && make web",
   keys = {
-    { "<leader>ac", function() require("webpane").toggle() end, desc = "会話画面を出す・隠す" },
-    { "<leader>an", function() require("webpane").new_session() end, desc = "新しい会話" },
-    { "<leader>ar", function() require("webpane").resume_session() end, desc = "過去の会話を再開" },
-    { "<leader>ad", function() require("webpane").fork_session() end, desc = "文脈を引き継いで新しい会話" },
-    { "<leader>ax", function() require("webpane").close_tab() end, desc = "会話のタブを閉じる" },
-    { "<leader>af", function() require("webpane").toggle_width() end, desc = "会話画面の幅を切り替える" },
-    { "]a", function() require("webpane").next_tab() end, desc = "次の会話" },
-    { "[a", function() require("webpane").prev_tab() end, desc = "前の会話" },
-    { "<C-l>", function() require("webpane").send_selection() end, mode = "v", desc = "選択範囲を会話に入れる" },
+    { "<leader>ac", function() require("emakicc").toggle() end, desc = "会話画面を出す・隠す" },
+    { "<leader>an", function() require("emakicc").new_session() end, desc = "新しい会話" },
+    { "<leader>ar", function() require("emakicc").resume_session() end, desc = "過去の会話を再開" },
+    { "<leader>ad", function() require("emakicc").fork_session() end, desc = "文脈を引き継いで新しい会話" },
+    { "<leader>ax", function() require("emakicc").close_tab() end, desc = "会話のタブを閉じる" },
+    { "<leader>af", function() require("emakicc").toggle_width() end, desc = "会話画面の幅を切り替える" },
+    { "]a", function() require("emakicc").next_tab() end, desc = "次の会話" },
+    { "[a", function() require("emakicc").prev_tab() end, desc = "前の会話" },
+    { "<C-l>", function() require("emakicc").send_selection() end, mode = "v", desc = "選択範囲を会話に入れる" },
   },
 }
 ```
@@ -119,11 +121,11 @@ Ghostty の中の Neovim で、ダミーの長い会話を分割ウィンドウ�
 - 応答が流れている間、Neovim のメインループが待たされた時間は最大 2 ms 未満でした。エディタ側の入力は遅れません。
 - 書き出した一時ファイルは全部 Ghostty が読み取りました（読み残し 0）。
 
-## 待ち時間の内訳（Claude Code と webpane のどちらが遅いか）
+## 待ち時間の内訳（Claude Code と emakicc のどちらが遅いか）
 
-質問を送ってから画面に出るまでを、「Claude Code が出力するまで」と「届いた出力を webpane が画面に出すまで」に分けて測りました（`bun bench/latency.ts`）。
+質問を送ってから画面に出るまでを、「Claude Code が出力するまで」と「届いた出力を emakicc が画面に出すまで」に分けて測りました（`bun bench/latency.ts`）。
 
-| 質問の種類 | Claude Code: 最初の文字まで | Claude Code: 完了まで | webpane: 届いてから画面に出るまで（中央値 / 95% / 最大） |
+| 質問の種類 | Claude Code: 最初の文字まで | Claude Code: 完了まで | emakicc: 届いてから画面に出るまで（中央値 / 95% / 最大） |
 |---|---|---|---|
 | 短い答え | 4.8 秒 | 4.9 秒 | 24 ms / 24 ms / 24 ms |
 | 長い文章（800 字） | 3.4 秒 | 12.6 秒 | 27 ms / 37 ms / 46 ms |
@@ -131,8 +133,8 @@ Ghostty の中の Neovim で、ダミーの長い会話を分割ウィンドウ�
 | 図 2 つ＋コード＋表 | 17.9 秒 | 65.1 秒 | 30 ms / 56 ms / 198 ms |
 | ファイルを読んで要約 | 11.0 秒 | 11.3 秒 | 41 ms / 44 ms / 44 ms |
 
-- 待ち時間のほとんどは Claude Code 側です。webpane が足しているのは 1 回の更新あたり 0.02〜0.06 秒です。
-- この表は Neovim と端末を介さず、コマの受領を 4 ms 後に返して測っています。Ghostty の中の Neovim で「図 2 つ＋コード＋表」を 1 回測ったときは、Claude Code の最初の文字まで 38.5 秒、webpane は中央値 17 ms / 95% 35 ms / 最大 452 ms でした。
+- 待ち時間のほとんどは Claude Code 側です。emakicc が足しているのは 1 回の更新あたり 0.02〜0.06 秒です。
+- この表は Neovim と端末を介さず、コマの受領を 4 ms 後に返して測っています。Ghostty の中の Neovim で「図 2 つ＋コード＋表」を 1 回測ったときは、Claude Code の最初の文字まで 38.5 秒、emakicc は中央値 17 ms / 95% 35 ms / 最大 452 ms でした。
 - Claude Code の時間は実行のたびに大きく変わります（同じ質問でも 18 秒と 38 秒）。
 - mermaid の図 1 回の描画は中央値 22 ms、最大 91 ms でした。
 

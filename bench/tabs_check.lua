@@ -1,7 +1,7 @@
 -- 選択範囲の送信・表示の切り替え・新規・再開・引き継ぎ・タブの操作を、Claudeに質問せずに確かめる。
--- 使い方: nvim -u bench/nvim_init.lua README.md "+luafile bench/tabs_check.lua"   (結果は WP_OUT のJSON)
-local out = vim.env.WP_OUT or "/tmp/wp-tabs.json"
-local webpane = require("webpane")
+-- 使い方: nvim -u bench/nvim_init.lua README.md "+luafile bench/tabs_check.lua"   (結果は EMAKICC_OUT のJSON)
+local out = vim.env.EMAKICC_OUT or "/tmp/emakicc-tabs.json"
+local emakicc = require("emakicc")
 local result, steps = {}, {}
 result.steps = steps
 
@@ -11,10 +11,10 @@ local function sleep(ms)
 	coroutine.yield()
 end
 local function snap(name, extra)
-	local s = webpane.stats() or {}
+	local s = emakicc.stats() or {}
 	local input
 	for _, b in ipairs(vim.api.nvim_list_bufs()) do
-		if vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "webpane-input" then
+		if vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "emakicc-input" then
 			input = vim.api.nvim_buf_get_lines(b, 0, -1, false)
 		end
 	end
@@ -27,7 +27,7 @@ local function snap(name, extra)
 end
 local function eval(expr)
 	local value, done
-	webpane.eval(expr, function(v) value, done = v, true end)
+	emakicc.eval(expr, function(v) value, done = v, true end)
 	local waited = 0
 	while not done and waited < 3000 do sleep(50); waited = waited + 50 end
 	return value
@@ -43,13 +43,13 @@ co = coroutine.create(function()
 		vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("3GVjj<C-l>", true, false, true), "mx", false)
 		sleep(300)
 		snap("select lines 3-5, <C-l>")
-		while not webpane.stats().ready do sleep(100) end
+		while not emakicc.stats().ready do sleep(100) end
 		sleep(500)
 
 		-- 2) 隠す→出す(入力欄に打ちかけた内容と会話は残る)
 		vim.cmd("stopinsert")
-		webpane.toggle(); sleep(300); snap("toggle (hide)")
-		webpane.toggle(); sleep(600); snap("toggle (show)", { frames = webpane.stats().frames })
+		emakicc.toggle(); sleep(300); snap("toggle (hide)")
+		emakicc.toggle(); sleep(600); snap("toggle (show)", { frames = emakicc.stats().frames })
 
 		-- 3) エディタに戻って、もう1か所を足す
 		vim.cmd("stopinsert")
@@ -59,12 +59,12 @@ co = coroutine.create(function()
 		vim.cmd("stopinsert")
 
 		-- 4) 新しい会話、タブの行き来
-		webpane.new_session(); sleep(500); snap("new_session")
-		webpane.prev_tab(); sleep(300); snap("prev_tab")
-		webpane.next_tab(); sleep(300); snap("next_tab")
+		emakicc.new_session(); sleep(500); snap("new_session")
+		emakicc.prev_tab(); sleep(300); snap("prev_tab")
+		emakicc.next_tab(); sleep(300); snap("next_tab")
 
 		-- 5) まだ何も聞いていない会話は引き継げない
-		webpane.fork_session(); sleep(300); snap("fork without history", { warnings = vim.deepcopy(warnings) })
+		emakicc.fork_session(); sleep(300); snap("fork without history", { warnings = vim.deepcopy(warnings) })
 
 		-- 6) 過去のセッションを選んで再開(一覧の先頭を選ぶ)
 		local picked
@@ -72,11 +72,11 @@ co = coroutine.create(function()
 			picked = { count = #items, first = opts.format_item(items[1]), id = items[1].id }
 			on_choice(items[1])
 		end
-		webpane.resume_session()
+		emakicc.resume_session()
 		local waited = 0
 		while not picked and waited < 5000 do sleep(100); waited = waited + 100 end
 		sleep(1500)
-		local s = webpane.stats()
+		local s = emakicc.stats()
 		local resumed = s.tabs[#s.tabs]
 		snap("resume_session", {
 			picker = picked,
@@ -85,8 +85,8 @@ co = coroutine.create(function()
 		})
 
 		-- 7) 再開した会話(すでにやり取りがある)は引き継げる
-		webpane.fork_session(); sleep(1500)
-		s = webpane.stats()
+		emakicc.fork_session(); sleep(1500)
+		s = emakicc.stats()
 		local forked = s.tabs[#s.tabs]
 		snap("fork resumed session", {
 			new_session_id = forked.session_id ~= resumed.session_id,
@@ -94,7 +94,7 @@ co = coroutine.create(function()
 		})
 
 		-- 8) タブを閉じる
-		webpane.close_tab({ force = true }); sleep(400); snap("close_tab")
+		emakicc.close_tab({ force = true }); sleep(400); snap("close_tab")
 		result.winbar = vim.wo[vim.fn.bufwinid(vim.fn.bufnr("%"))].winbar
 		result.warnings = warnings
 	end, debug.traceback)

@@ -5,9 +5,9 @@ cols, rows, cw, ch = 120, 40, 8, 17
 pid, fd = pty.fork()
 if pid == 0:
     os.environ["TERM"] = "xterm-ghostty" if os.path.exists(os.path.expanduser("~/.terminfo")) or True else "xterm-256color"
-    os.environ["TERM"] = os.environ.get("WP_TERM", "xterm-256color")
+    os.environ["TERM"] = os.environ.get("EMAKICC_TERM", "xterm-256color")
     os.environ["COLORTERM"] = "truecolor"
-    os.execvp("nvim", ["nvim", "-u", "bench/nvim_init.lua", "lua/webpane/init.lua", "+WebpaneOpen"])
+    os.execvp("nvim", ["nvim", "-u", "bench/nvim_init.lua", "lua/emakicc/init.lua", "+EmakiccOpen"])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * cw, rows * ch))
 
 out = bytearray()
@@ -30,7 +30,7 @@ os.write(fd, b"jj")
 pump(1)
 last = re.findall(rb"\x1b_G([^;\x1b]*a=T[^;\x1b]*)", bytes(out))[-1].decode()
 print("after resize to 40 cols:", last)
-os.write(fd, b":lua io.open('/tmp/wp-smoke-stats.json','w'):write(vim.json.encode(require('webpane').stats()))\r")
+os.write(fd, b":lua io.open('/tmp/emakicc-smoke-stats.json','w'):write(vim.json.encode(require('emakicc').stats()))\r")
 pump(0.5)
 os.write(fd, b":qa!\r")
 pump(1.5)
@@ -41,4 +41,4 @@ print("frames before keys:", before, "after 10x j:", after)
 print("sample command:", cmds[0].decode() if cmds else None)
 print("placeholder cells:", data.count("\U0010EEEE".encode()))
 print("id color (38;2;5;117;0) present:", b"38;2;5;117;0" in data or b"38:2:5:117:0" in data or b"38:2::5:117:0" in data)
-print("stats:", open("/tmp/wp-smoke-stats.json").read()[:400] if os.path.exists("/tmp/wp-smoke-stats.json") else None)
+print("stats:", open("/tmp/emakicc-smoke-stats.json").read()[:400] if os.path.exists("/tmp/emakicc-smoke-stats.json") else None)

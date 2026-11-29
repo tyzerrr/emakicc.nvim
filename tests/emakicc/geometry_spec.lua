@@ -1,4 +1,4 @@
-local geometry = require("webpane.geometry")
+local geometry = require("emakicc.geometry")
 
 describe("geometry.frame", function()
 	it("マス数とマスの画素数から、画像の画素数とページの表示領域を求める", function()

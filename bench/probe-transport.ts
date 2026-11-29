@@ -12,9 +12,9 @@ const FRAMES = 60;
 const result: any = { startedAt: new Date().toISOString(), env: { TERM: process.env.TERM, TERM_PROGRAM: process.env.TERM_PROGRAM, ver: process.env.TERM_PROGRAM_VERSION } };
 const save = () => { mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, JSON.stringify(result, null, 2)); };
 
-const shm = dlopen(join(import.meta.dir, "../native/libwpshm.dylib"), {
-  wp_shm_write: { args: [FFIType.cstring, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
-  wp_shm_unlink: { args: [FFIType.cstring], returns: FFIType.i32 },
+const shm = dlopen(join(import.meta.dir, "../native/libemakiccshm.dylib"), {
+  emakicc_shm_write: { args: [FFIType.cstring, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
+  emakicc_shm_unlink: { args: [FFIType.cstring], returns: FFIType.i32 },
 }).symbols;
 const cstr = (s: string) => Buffer.from(s + "\0");
 
@@ -60,7 +60,7 @@ async function main() {
   const cellW = winW / cols, cellH = winH / rows;
   const pc = Math.floor(cols / 2), pr = rows - 1;
   // Retina の広い分割ウィンドウを想定した大きさでも測れるよう、コマの画素数だけ拡大できるようにする
-  const scale = Number(process.env.WP_SCALE ?? 1);
+  const scale = Number(process.env.EMAKICC_SCALE ?? 1);
   const fw = Math.round(pc * cellW * scale), fh = Math.round(pr * cellH * scale);
   result.geometry = { cols, rows, winW, winH, cellW, cellH, paneCols: pc, paneRows: pr, frameW: fw, frameH: fh, megapixels: +(fw * fh / 1e6).toFixed(2) };
   save();
@@ -73,16 +73,16 @@ async function main() {
 
   // 1) 渡し方ごとの対応可否
   const dir = tmpdir();
-  const qfile = join(dir, "wp-query.rgb"); writeFileSync(qfile, Buffer.from([1, 2, 3]));
-  const qtmp = join(dir, "tty-graphics-protocol-wp-query.rgb"); writeFileSync(qtmp, Buffer.from([1, 2, 3]));
-  const qshm = "/wp-query"; shm.wp_shm_unlink(cstr(qshm)); shm.wp_shm_write(cstr(qshm), ptr(Buffer.from([1, 2, 3])), 3);
+  const qfile = join(dir, "emakicc-query.rgb"); writeFileSync(qfile, Buffer.from([1, 2, 3]));
+  const qtmp = join(dir, "tty-graphics-protocol-emakicc-query.rgb"); writeFileSync(qtmp, Buffer.from([1, 2, 3]));
+  const qshm = "/emakicc-query"; shm.emakicc_shm_unlink(cstr(qshm)); shm.emakicc_shm_write(cstr(qshm), ptr(Buffer.from([1, 2, 3])), 3);
   const caps: any = {};
   for (const [name, t, payload] of [["direct", "d", b64(Buffer.from([1, 2, 3]))], ["file", "f", b64(qfile)], ["tempfile", "t", b64(qtmp)], ["shm", "s", b64(qshm)]] as const) {
     w(gfx({ a: "q", i: 31, s: 1, v: 1, f: 24, t }, payload));
     const r = await ack(31);
     caps[name] = r ? r[1] : "timeout";
   }
-  shm.wp_shm_unlink(cstr(qshm));
+  shm.emakicc_shm_unlink(cstr(qshm));
   result.capabilities = caps; save();
 
   const grid = (id: number) => placeholderGrid(id, 1, 1, pc, pr);
@@ -90,13 +90,13 @@ async function main() {
 
   // 2) 1 コマ送ってから読み込み完了の応答が返るまでの時間
   type Mode = { name: string; prep: (i: number, id: number) => string; altIds?: boolean };
-  const fpath = (i: number) => join(dir, `wp-frame-${i % 2}.bin`);
+  const fpath = (i: number) => join(dir, `emakicc-frame-${i % 2}.bin`);
   let shmSeq = 0;
   const base = (id: number) => ({ a: "T", U: 1, i: id, c: pc, r: pr, q: 0 });
   const modes: Mode[] = [
     { name: "raw+file", prep: (i, id) => { writeFileSync(fpath(i), frames[i % 6]); return gfx({ ...base(id), f: 32, s: fw, v: fh, t: "f" }, b64(fpath(i))); } },
-    { name: "raw+tempfile", prep: (i, id) => { const p = join(dir, `tty-graphics-protocol-wp-${i}.bin`); writeFileSync(p, frames[i % 6]); return gfx({ ...base(id), f: 32, s: fw, v: fh, t: "t" }, b64(p)); } },
-    { name: "raw+shm", prep: (i, id) => { const n = `/wp-${process.pid}-${shmSeq++}`; const f = frames[i % 6]; const rc = shm.wp_shm_write(cstr(n), ptr(f), f.length); if (rc !== 0) throw new Error("shm " + rc); return gfx({ ...base(id), f: 32, s: fw, v: fh, t: "s" }, b64(n)); } },
+    { name: "raw+tempfile", prep: (i, id) => { const p = join(dir, `tty-graphics-protocol-emakicc-${i}.bin`); writeFileSync(p, frames[i % 6]); return gfx({ ...base(id), f: 32, s: fw, v: fh, t: "t" }, b64(p)); } },
+    { name: "raw+shm", prep: (i, id) => { const n = `/emakicc-${process.pid}-${shmSeq++}`; const f = frames[i % 6]; const rc = shm.emakicc_shm_write(cstr(n), ptr(f), f.length); if (rc !== 0) throw new Error("shm " + rc); return gfx({ ...base(id), f: 32, s: fw, v: fh, t: "s" }, b64(n)); } },
     { name: "png+file", prep: (i, id) => { writeFileSync(fpath(i), pngs[i % 6]); return gfx({ ...base(id), f: 100, t: "f" }, b64(fpath(i))); } },
     { name: "raw+file+altIds", altIds: true, prep: (i, id) => { writeFileSync(fpath(i), frames[i % 6]); return gfx({ ...base(id), f: 32, s: fw, v: fh, t: "f" }, b64(fpath(i))) + grid(id); } },
     { name: "png+direct", prep: (i, id) => { const d = pngs[i % 6].toString("base64"); let s = ""; for (let o = 0; o < d.length; o += 4096) { const more = o + 4096 < d.length ? 1 : 0; s += gfx(o === 0 ? { ...base(id), f: 100, t: "d", m: more } : { m: more }, d.slice(o, o + 4096)); } return s; } },

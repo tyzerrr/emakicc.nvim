@@ -44,7 +44,7 @@ function emit(f: Frame) {
   awaitingAck = true;
   const n = ++seq;
   // 端末が「読んだら消してよい一時ファイル」と認めるのは、名前にこの文字列を含むものだけ
-  const path = join(dir, `tty-graphics-protocol-wp-${process.pid}-${n}.png`);
+  const path = join(dir, `tty-graphics-protocol-emakicc-${process.pid}-${n}.png`);
   writeFileSync(path, f.data);
   written.set(n, { path, receivedAt: f.receivedAt, writtenAt: now() });
   send({ type: "frame", seq: n, path, key: appliedKey, hostMs: +(now() - f.receivedAt).toFixed(2) });
@@ -108,12 +108,12 @@ async function flush(s: Session) {
     s.pendingRecvAt = undefined;
     s.pendingVisual = false;
     const tab = JSON.stringify(s.tab);
-    const calls = indexes.map((i) => `wp.set(${tab}, ${i}, ${JSON.stringify(c.items[i])})`);
+    const calls = indexes.map((i) => `emakicc.set(${tab}, ${i}, ${JSON.stringify(c.items[i])})`);
     if (s.lastBusy !== c.busy || s.lastActivity !== c.activity) {
       const busyChanged = s.lastBusy !== c.busy;
       s.lastBusy = c.busy;
       s.lastActivity = c.activity;
-      calls.push(`wp.status(${tab}, ${JSON.stringify({ busy: s.lastBusy, activity: s.lastActivity })})`);
+      calls.push(`emakicc.status(${tab}, ${JSON.stringify({ busy: s.lastBusy, activity: s.lastActivity })})`);
       if (busyChanged) send({ type: "state", tab: s.tab, busy: s.lastBusy, sessionId: c.sessionId, model: c.model });
     }
     await host.eval(calls.join(";") + ";0").catch((e) => send({ type: "error", message: String(e) }));
@@ -166,7 +166,7 @@ function newSession(msg: { tab: string; sessionId?: string; resume?: string; for
 async function selectSession(tab: string) {
   if (!sessions.has(tab)) return;
   active = tab;
-  await host.eval(`wp.show(${JSON.stringify(tab)})`).catch(() => {});
+  await host.eval(`emakicc.show(${JSON.stringify(tab)})`).catch(() => {});
 }
 
 async function openSession(msg: any) {
@@ -183,13 +183,13 @@ async function closeSession(tab: string) {
   s.claude.stop();
   sessions.delete(tab);
   if (active === tab) active = null;
-  await host.eval(`wp.drop(${JSON.stringify(tab)})`).catch(() => {});
+  await host.eval(`emakicc.drop(${JSON.stringify(tab)})`).catch(() => {});
 }
 
 const target = (msg: any) => sessions.get(msg.tab ?? active ?? DEFAULT_TAB);
 
 async function metrics() {
-  const page = await host.eval("JSON.stringify(wp.metrics ?? null)").then(JSON.parse).catch(() => null);
+  const page = await host.eval("JSON.stringify(emakicc.metrics ?? null)").then(JSON.parse).catch(() => null);
   return {
     startup,
     page,
@@ -209,7 +209,7 @@ async function handle(msg: any) {
       const t0 = now();
       await host.start({ url: msg.url, width: msg.width, height: msg.height, dpr: msg.dpr });
       await host.startScreencast("png");
-      await host.eval("window.wp && wp.ready", true);
+      await host.eval("window.emakicc && emakicc.ready", true);
       startup.chromeAndPageMs = Math.round(now() - t0);
       if (msg.chat) {
         chat = msg.chat;
@@ -260,11 +260,11 @@ async function handle(msg: any) {
       await host.resize(msg.width, msg.height, msg.dpr);
       break;
     case "scroll":
-      await host.eval(`wp.scrollBy(${Number(msg.dy)})`);
+      await host.eval(`emakicc.scrollBy(${Number(msg.dy)})`);
       appliedKey = msg.key ?? appliedKey;
       break;
     case "wheel":
-      await host.eval(`wp.wheel(${Number(msg.dx)}, ${Number(msg.dy)}, ${Number(msg.x) / host.scale}, ${Number(msg.y) / host.scale}, ${msg.ctrl === true})`);
+      await host.eval(`emakicc.wheel(${Number(msg.dx)}, ${Number(msg.dy)}, ${Number(msg.x) / host.scale}, ${Number(msg.y) / host.scale}, ${msg.ctrl === true})`);
       appliedKey = msg.key ?? appliedKey;
       break;
     case "mouse":

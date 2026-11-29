@@ -18,33 +18,33 @@ export async function measure(d: Driver) {
     waiter = () => { clearTimeout(t); resolve(true); };
   });
 
-  await d.eval("wp.ready", true);
-  await d.eval("wp.scrollTo(0)");
+  await d.eval("emakicc.ready", true);
+  await d.eval("emakicc.scrollTo(0)");
   await sleep(500);
   const out: any = {};
 
   // 1) 1 回のスクロール操作から、その結果のコマが届くまで
   const lat: number[] = [];
   let missed = 0;
-  const max = await d.eval("wp.maxScroll()");
+  const max = await d.eval("emakicc.maxScroll()");
   let y = 0, dir = 1;
   for (let i = 0; i < 120; i++) {
     y += dir * 57;
     if (y > max - 100 || y < 0) { dir = -dir; y += dir * 114; }
     const wait = nextFrame();
     const t0 = performance.now();
-    d.eval(`wp.scrollTo(${y})`);
+    d.eval(`emakicc.scrollTo(${y})`);
     (await wait) ? lat.push(performance.now() - t0) : missed++;
     await sleep(20 + (i % 5) * 7);
   }
   out.scrollStepMs = { ...stats(lat), missed };
 
   // 2) 押しっぱなしのスクロール（16ms ごとに操作）で、1 秒あたり何コマ届くか
-  await d.eval("wp.scrollTo(0)"); await sleep(300);
+  await d.eval("emakicc.scrollTo(0)"); await sleep(300);
   frames = 0; bytes = 0;
   const t0 = performance.now();
   y = 0;
-  while (performance.now() - t0 < 3000) { y = (y + 24) % (max - 50); d.eval(`wp.scrollTo(${y})`); await sleep(16); }
+  while (performance.now() - t0 < 3000) { y = (y + 24) % (max - 50); d.eval(`emakicc.scrollTo(${y})`); await sleep(16); }
   const el = (performance.now() - t0) / 1000;
   out.continuousScroll = { fps: +(frames / el).toFixed(1), avgFrameKB: +(bytes / Math.max(1, frames) / 1024).toFixed(0) };
 
@@ -52,7 +52,7 @@ export async function measure(d: Driver) {
   await sleep(300);
   frames = 0;
   const s0 = performance.now();
-  const updates = await d.eval("wp.stream(120, 0)", true);
+  const updates = await d.eval("emakicc.stream(120, 0)", true);
   const sel = (performance.now() - s0) / 1000;
   out.streaming = { seconds: +sel.toFixed(1), pageUpdates: updates, fps: +(frames / sel).toFixed(1) };
 

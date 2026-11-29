@@ -3,7 +3,7 @@ import fcntl, os, pty, select, struct, termios, time
 pid, fd = pty.fork()
 if pid == 0:
     os.environ["TERM"] = "xterm-256color"
-    os.execvp("nvim", ["nvim", "-u", "bench/nvim_init.lua", "README.md", "+lua require('webpane').open({ chat = false })"])
+    os.execvp("nvim", ["nvim", "-u", "bench/nvim_init.lua", "README.md", "+lua require('emakicc').open({ chat = false })"])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 140, 1120, 765))
 def pump(seconds):
     end = time.time() + seconds

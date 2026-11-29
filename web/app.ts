@@ -1,4 +1,4 @@
-// 会話画面。ホストから発言を1件ずつ受け取り(wp.set)、markdown・コード・mermaidを描く。
+// 会話画面。ホストから発言を1件ずつ受け取り(emakicc.set)、markdown・コード・mermaidを描く。
 import { marked } from "marked";
 import hljs from "highlight.js/lib/common";
 import mermaid from "mermaid";
@@ -79,7 +79,7 @@ function diagram(): Diagram {
     let lastError: unknown;
     for (const source of complete ? [code] : [code, code + "\nend", code + "\nend\nend"]) {
       const t0 = performance.now();
-      const id = `wp-diagram-${diagramSeq++}`;
+      const id = `emakicc-diagram-${diagramSeq++}`;
       try {
         await mermaid.parse(source);
         const { svg } = await mermaid.render(id, source);
@@ -174,7 +174,7 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
 }
 
 // ページからホスト(そしてNeovim)へ知らせる。分割ウィンドウを広げるなど、ページの外の動作に使う。
-const notify = (message: unknown) => (window as any).wpNotify?.(JSON.stringify(message));
+const notify = (message: unknown) => (window as any).emakiccNotify?.(JSON.stringify(message));
 const viewer = createViewer((open) => notify({ event: "viewer", open }));
 
 // 画面の中央にいちばん近い図を返す(キー操作で拡大するときの対象)
@@ -202,14 +202,14 @@ function showBusy() {
   document.getElementById("busy")!.textContent = `${label}… ${Math.floor((performance.now() - t.busySince) / 1000)}秒`;
 }
 
-const wp = {
+const emakicc = {
   ready: Promise.resolve(),
   metrics,
-  // タブを省いた呼び出し(wp.set(0, item))は、表示中の会話に対するものとして扱う
+  // タブを省いた呼び出し(emakicc.set(0, item))は、表示中の会話に対するものとして扱う
   set(a: string | number, b: number | Item, c?: Item) {
     const [id, i, item] = typeof a === "string" ? [a, b as number, c as Item] : [activeTab, a, b as Item];
     const t0 = performance.now();
-    wp.apply(id, i, item);
+    emakicc.apply(id, i, item);
     metrics.setMs.push(Math.round((performance.now() - t0) * 10) / 10);
   },
   apply(id: string, i: number, item: Item) {
@@ -284,5 +284,5 @@ const wp = {
   viewerState: () => viewer.state(),
   maxScroll() { return document.documentElement.scrollHeight - window.innerHeight; },
 };
-(window as any).wp = wp;
+(window as any).emakicc = emakicc;
 metrics.loadMs = Math.round(performance.now());

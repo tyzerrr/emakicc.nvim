@@ -1,10 +1,10 @@
 -- 分割ウィンドウをプレースホルダ文字で埋め、ホストが描いた画面をそこに表示する。
-local kitty = require("webpane.kitty")
-local geometry = require("webpane.geometry")
-local terminal = require("webpane.terminal")
-local tabs = require("webpane.tabs")
-local mention = require("webpane.mention")
-local uuid = require("webpane.uuid")
+local kitty = require("emakicc.kitty")
+local geometry = require("emakicc.geometry")
+local terminal = require("emakicc.terminal")
+local tabs = require("emakicc.tabs")
+local mention = require("emakicc.mention")
+local uuid = require("emakicc.uuid")
 
 local M = {}
 
@@ -46,7 +46,7 @@ end
 
 -- 端末は「文字色の値」を画像IDとして読む。この色が消えると画像がまるごと出なくなる。
 local function set_image_highlight()
-	vim.api.nvim_set_hl(0, "WebpaneImage", { fg = kitty.id_color(IMAGE_ID), bg = "NONE" })
+	vim.api.nvim_set_hl(0, "EmakiccImage", { fg = kitty.id_color(IMAGE_ID), bg = "NONE" })
 end
 
 local function fill_placeholders(frame)
@@ -89,7 +89,7 @@ local function on_message(msg)
 		on_frame(msg)
 	elseif msg.type == "ready" then
 		state.ready = true
-		vim.api.nvim_exec_autocmds("User", { pattern = "WebpaneReady" })
+		vim.api.nvim_exec_autocmds("User", { pattern = "EmakiccReady" })
 	elseif msg.type == "result" then
 		local cb = state.callbacks[msg.id]
 		state.callbacks[msg.id] = nil
@@ -114,7 +114,7 @@ local function on_message(msg)
 	elseif msg.type == "unconsumed" then
 		state.unconsumed = state.unconsumed + 1
 	elseif msg.type == "error" then
-		vim.notify("webpane host: " .. msg.message, vim.log.levels.ERROR)
+		vim.notify("emakicc host: " .. msg.message, vim.log.levels.ERROR)
 	end
 end
 
@@ -257,7 +257,7 @@ local function map_mouse()
 				table.insert(state.saved_mouse_maps, existing)
 			end
 		end
-		vim.keymap.set(MOUSE_MODES, key, handler, { expr = true, desc = "webpane: 会話画面の上ならその中を操作" })
+		vim.keymap.set(MOUSE_MODES, key, handler, { expr = true, desc = "emakicc: 会話画面の上ならその中を操作" })
 	end
 	for key, direction in pairs(WHEEL_KEYS) do
 		set(key, function()
@@ -321,28 +321,28 @@ local function map_keys(buf)
 	map("<C-u>", function() M.scroll(-page() / 2) end)
 	map("<C-f>", function() M.scroll(page()) end)
 	map("<C-b>", function() M.scroll(-page()) end)
-	map("gg", function() M.eval("wp.scrollTo(0)") end)
-	map("G", function() M.eval("wp.bottom()") end)
+	map("gg", function() M.eval("emakicc.scrollTo(0)") end)
+	map("G", function() M.eval("emakicc.bottom()") end)
 	-- 拡大ビューアが開いていればそれを閉じ、開いていなければ会話画面を隠す(会話は続いたまま)
 	map("q", function()
-		M.eval("wp.closeViewer()", function(was_open)
+		M.eval("emakicc.closeViewer()", function(was_open)
 			if not was_open then
 				M.hide()
 			end
 		end)
 	end)
-	map("<Esc>", function() M.eval("wp.closeViewer()") end)
+	map("<Esc>", function() M.eval("emakicc.closeViewer()") end)
 	map("z", M.toggle_viewer)
-	map("h", function() M.eval("wp.panX(-60)") end)
-	map("l", function() M.eval("wp.panX(60)") end)
+	map("h", function() M.eval("emakicc.panX(-60)") end)
+	map("l", function() M.eval("emakicc.panX(60)") end)
 	-- 拡大縮小に + - を使うと、端末側の文字サイズ変更(Cmd/Ctrl と + -)と紛らわしいので文字キーにする
-	map("o", function() M.eval("wp.zoom(0.8)") end)
-	map("r", function() M.eval("wp.fitView()") end)
+	map("o", function() M.eval("emakicc.zoom(0.8)") end)
+	map("r", function() M.eval("emakicc.fitView()") end)
 	map("f", M.toggle_width)
 	-- i は、拡大ビューアを開いている間は拡大(in)、それ以外は入力欄へ移る
 	map("i", function()
 		if state.viewer_open then
-			M.eval("wp.zoom(1.25)")
+			M.eval("emakicc.zoom(1.25)")
 		else
 			M.focus_input()
 		end
@@ -359,7 +359,7 @@ function M.snapshot(path, cb)
 	send({ type = "snapshot", path = path, id = state.eval_id })
 end
 
--- Claude Code側とwebpane側でそれぞれどれだけ時間がかかったかを、やり取りごとに返す(計測用)
+-- Claude Code側とemakicc側でそれぞれどれだけ時間がかかったかを、やり取りごとに返す(計測用)
 function M.metrics(cb)
 	state.eval_id = state.eval_id + 1
 	state.callbacks[state.eval_id] = cb
@@ -406,7 +406,7 @@ function M.toggle_viewer()
 	end
 	vim.cmd("stopinsert")
 	vim.api.nvim_set_current_win(state.win)
-	M.eval("wp.toggleViewer()")
+	M.eval("emakicc.toggleViewer()")
 end
 
 function M.focus_input()
@@ -426,7 +426,7 @@ end
 local function create_input_buffer()
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.bo[buf].bufhidden = "hide"
-	vim.bo[buf].filetype = "webpane-input"
+	vim.bo[buf].filetype = "emakicc-input"
 	state.input_buf = buf
 
 	local function map(mode, lhs, fn)
@@ -446,16 +446,16 @@ local function create_input_buffer()
 	map("n", "q", M.hide)
 	map("n", "<C-w>f", M.toggle_width)
 	map("n", "<C-w>z", M.toggle_viewer)
-	vim.api.nvim_create_autocmd("BufWipeout", { group = "Webpane", buffer = buf, callback = M.close })
+	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = M.close })
 end
 
 local function create_pane_buffer()
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.bo[buf].bufhidden = "hide"
-	vim.bo[buf].filetype = "webpane"
+	vim.bo[buf].filetype = "emakicc"
 	state.buf = buf
 	map_keys(buf)
-	vim.api.nvim_create_autocmd("BufWipeout", { group = "Webpane", buffer = buf, callback = M.close })
+	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = M.close })
 end
 
 local function on_resize()
@@ -495,7 +495,7 @@ local function show()
 		conceallevel = 0,
 		winfixwidth = true,
 		-- 端末は「前景色の値」を画像IDとして読むので、このウィンドウの文字色をIDにする
-		winhighlight = "Normal:WebpaneImage,NormalNC:WebpaneImage,EndOfBuffer:WebpaneImage",
+		winhighlight = "Normal:EmakiccImage,NormalNC:EmakiccImage,EndOfBuffer:EmakiccImage",
 	}) do
 		vim.wo[win][name] = value
 	end
@@ -642,7 +642,7 @@ function M.open(opts)
 		wheel = { dx = 0, dy = 0, zoom = 0, x = 0, y = 0, busy = false },
 		dragging = false,
 	}
-	local group = vim.api.nvim_create_augroup("Webpane", { clear = true })
+	local group = vim.api.nvim_create_augroup("Emakicc", { clear = true })
 	set_image_highlight()
 	create_pane_buffer()
 	if chat then
@@ -657,7 +657,7 @@ function M.open(opts)
 			local text = vim.trim(table.concat(data, "\n"))
 			if text ~= "" then
 				vim.schedule(function()
-					vim.notify("webpane host: " .. text, vim.log.levels.WARN)
+					vim.notify("emakicc host: " .. text, vim.log.levels.WARN)
 				end)
 			end
 		end,
@@ -846,7 +846,7 @@ function M.close()
 	end
 	local closing = state
 	state = nil
-	pcall(vim.api.nvim_del_augroup_by_name, "Webpane")
+	pcall(vim.api.nvim_del_augroup_by_name, "Emakicc")
 	unmap_mouse(closing)
 	if closing.job then
 		vim.fn.chansend(closing.job, vim.json.encode({ type = "quit" }) .. "\n")

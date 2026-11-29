@@ -65,7 +65,7 @@ export class ClaudeSession {
   }
 
   interrupt() {
-    if (this.proc) this.write({ type: "control_request", request_id: `wp-${++this.requestSeq}`, request: { subtype: "interrupt" } });
+    if (this.proc) this.write({ type: "control_request", request_id: `emakicc-${++this.requestSeq}`, request: { subtype: "interrupt" } });
   }
 
   stop() {

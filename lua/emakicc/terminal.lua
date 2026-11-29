@@ -3,7 +3,7 @@ local M = {}
 
 local ffi = require("ffi")
 ffi.cdef([[
-	typedef struct { unsigned short row, col, xpixel, ypixel; } webpane_winsize;
+	typedef struct { unsigned short row, col, xpixel, ypixel; } emakicc_winsize;
 	int ioctl(int, unsigned long, ...);
 	int open(const char *, int, ...);
 	int close(int);
@@ -17,7 +17,7 @@ function M.cell_size()
 	if fd < 0 then
 		return nil
 	end
-	local size = ffi.new("webpane_winsize")
+	local size = ffi.new("emakicc_winsize")
 	local ok = ffi.C.ioctl(fd, TIOCGWINSZ, size) == 0
 	ffi.C.close(fd)
 	if not ok or size.col == 0 or size.xpixel == 0 then

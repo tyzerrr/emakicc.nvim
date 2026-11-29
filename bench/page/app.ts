@@ -49,7 +49,7 @@ function add(role: "user" | "assistant"): HTMLElement {
   return el;
 }
 
-const wp = {
+const emakicc = {
   ready: null as Promise<void> | null,
   scrollBy(dy: number) { window.scrollBy(0, dy); },
   wheel(dx: number, dy: number) { window.scrollBy(dx, dy); },
@@ -72,7 +72,7 @@ const wp = {
         shown = want;
         await renderInto(el, full.slice(0, shown));
         updates++;
-        wp.bottom();
+        emakicc.bottom();
         busy = false;
         if (shown >= full.length) { clearInterval(timer); resolve(updates); }
       };
@@ -80,9 +80,9 @@ const wp = {
     });
   },
 };
-(window as any).wp = wp;
+(window as any).emakicc = emakicc;
 
-wp.ready = (async () => {
+emakicc.ready = (async () => {
   for (let i = 0; i < 16; i++) {
     add("user").textContent = QUESTIONS[i % 4];
     await renderInto(add("assistant"), ANSWERS[i % 4]);

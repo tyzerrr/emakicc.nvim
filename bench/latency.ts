@@ -1,4 +1,4 @@
-// 「Claude Code の出力」と「webpane の描画」のどちらに時間がかかっているかを、質問の種類ごとに測る。
+// 「Claude Code の出力」と「emakicc の描画」のどちらに時間がかかっているかを、質問の種類ごとに測る。
 // Neovimと端末は介さず、コマを受け取ったら少し待って受領を返す(NeovimとGhosttyの処理時間の代わり)。
 // 使い方: bun bench/latency.ts <結果の JSON パス> [prewarm|cold] [質問の名前...]
 import { spawn } from "node:child_process";

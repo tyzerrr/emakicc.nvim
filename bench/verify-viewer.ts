@@ -47,7 +47,7 @@ const ready = new Promise<void>((r) => (onReady = r));
 const W = 700, H = 760;
 send({ type: "open", url: "file://" + join(root, "web/index.html"), width: W, height: H, dpr });
 await ready;
-await evaluate(`wp.set(0, ${JSON.stringify({ kind: "text", text, streaming: false })})`);
+await evaluate(`emakicc.set(0, ${JSON.stringify({ kind: "text", text, streaming: false })})`);
 await sleep(1500);
 await snapshot("viewer-0-chat.png");
 
@@ -59,7 +59,7 @@ const click = async (x: number, y: number) => {
   await sleep(400);
 };
 await click(b.x, b.y);
-const opened = await evaluate("wp.viewerState()");
+const opened = await evaluate("emakicc.viewerState()");
 await snapshot("viewer-1-open.png");
 
 // 図の中ほどにあるメッセージの文字を中心に、Ctrl+スクロールで拡大
@@ -67,7 +67,7 @@ const target = await evaluate<{ x: number; y: number }>(`(() => { const t = [...
 // Neovimは1イベントを 0.03 として送る。トラックパッドのひと振り(40イベント)ぶん。
 for (let i = 0; i < 40; i++) send({ type: "wheel", dx: 0, dy: -0.03, x: target.x * dpr, y: target.y * dpr, ctrl: true });
 await sleep(500);
-const zoomed = await evaluate("wp.viewerState()");
+const zoomed = await evaluate("emakicc.viewerState()");
 await snapshot("viewer-2-zoomed.png");
 
 // ドラッグで左上へ引っ張る(図の右下の方を見る)
@@ -75,24 +75,24 @@ send({ type: "mouse", action: "mousePressed", x: 500 * dpr, y: 500 * dpr, count:
 for (let i = 1; i <= 10; i++) send({ type: "mouse", action: "mouseMoved", x: (500 - i * 30) * dpr, y: (500 - i * 20) * dpr });
 send({ type: "mouse", action: "mouseReleased", x: 200 * dpr, y: 300 * dpr, count: 1 });
 await sleep(500);
-const dragged = await evaluate("wp.viewerState()");
+const dragged = await evaluate("emakicc.viewerState()");
 await snapshot("viewer-3-dragged.png");
 
 // 全体図(左下)の右下寄りをクリックして、そこへ飛ぶ
 const mini = await evaluate<{ x: number; y: number; w: number; h: number }>(`(() => { const r = document.querySelector("#viewer .map").getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
 await click(mini.x + mini.w * 0.8, mini.y + mini.h * 0.8);
-const jumped = await evaluate("wp.viewerState()");
+const jumped = await evaluate("emakicc.viewerState()");
 await snapshot("viewer-4-jumped.png");
 
 // 2本指スクロール(移動)と、ツールバーの「全体」「✕」
 send({ type: "wheel", dx: 120, dy: 60, x: 300 * dpr, y: 300 * dpr, ctrl: false });
 await sleep(300);
-const scrolled = await evaluate("wp.viewerState()");
+const scrolled = await evaluate("emakicc.viewerState()");
 const bar = await evaluate<Record<string, { x: number; y: number }>>(`Object.fromEntries([...document.querySelectorAll("#viewer .bar button")].map((b) => { const r = b.getBoundingClientRect(); return [b.dataset.act, { x: r.left + r.width / 2, y: r.top + r.height / 2 }]; }))`);
 await click(bar.fit.x, bar.fit.y);
-const fitted = await evaluate("wp.viewerState()");
+const fitted = await evaluate("emakicc.viewerState()");
 await click(bar.close.x, bar.close.y);
-const closed = await evaluate("wp.viewerState()");
+const closed = await evaluate("emakicc.viewerState()");
 
 const brief = (s: any) => ({ open: s.open, scale: +s.scale.toFixed(3), x: Math.round(s.x), y: Math.round(s.y) });
 console.log(JSON.stringify({ dpr, opened: brief(opened), zoomed: brief(zoomed), dragged: brief(dragged), jumped: { ...brief(jumped), centerFractionX: +((jumped.stage.w / 2 - jumped.x) / (jumped.content.w * jumped.scale)).toFixed(2), centerFractionY: +((jumped.stage.h / 2 - jumped.y) / (jumped.content.h * jumped.scale)).toFixed(2) }, scrolled: brief(scrolled), fitted: brief(fitted), closed: closed.open, content: opened.content, stage: opened.stage, notes }, null, 1));

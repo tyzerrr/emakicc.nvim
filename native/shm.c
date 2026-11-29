@@ -4,7 +4,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-int wp_shm_write(const char *name, const void *data, size_t len) {
+int emakicc_shm_write(const char *name, const void *data, size_t len) {
   int fd = shm_open(name, O_CREAT | O_RDWR | O_EXCL, 0600);
   if (fd < 0) return -1;
   if (ftruncate(fd, (off_t)len) != 0) { close(fd); shm_unlink(name); return -2; }
@@ -16,4 +16,4 @@ int wp_shm_write(const char *name, const void *data, size_t len) {
   return 0;
 }
 
-int wp_shm_unlink(const char *name) { return shm_unlink(name); }
+int emakicc_shm_unlink(const char *name) { return shm_unlink(name); }

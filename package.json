@@ -1,5 +1,5 @@
 {
-  "name": "webpane.nvim",
+  "name": "emakicc.nvim",
   "private": true,
   "type": "module",
   "description": "Experiment: host a Chromium-rendered pane inside a Neovim window via the kitty graphics protocol",

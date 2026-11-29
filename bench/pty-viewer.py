@@ -2,12 +2,12 @@
 import fcntl, json, os, pty, select, struct, termios, time
 
 cols, rows, cw, ch = 140, 45, 8, 17
-OUT = "/tmp/wp-viewer.json"
+OUT = "/tmp/emakicc-viewer.json"
 pid, fd = pty.fork()
 if pid == 0:
     os.environ["TERM"] = "xterm-256color"
     os.environ["COLORTERM"] = "truecolor"
-    os.execvp("nvim", ["nvim", "-u", "bench/nvim_init.lua", "README.md", "+lua require('webpane').open({ chat = false })", "+luafile bench/pty_helpers.lua"])
+    os.execvp("nvim", ["nvim", "-u", "bench/nvim_init.lua", "README.md", "+lua require('emakicc').open({ chat = false })", "+luafile bench/pty_helpers.lua"])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * cw, rows * ch))
 
 def pump(seconds):
@@ -32,7 +32,7 @@ def read_out():
     return json.load(open(OUT))
 
 def state():
-    lua("WpState('%s')" % OUT)
+    lua("EmakiccState('%s')" % OUT)
     return read_out()
 
 def mouse(code, col, row, release=False):
@@ -43,12 +43,12 @@ def brief(s):
     return {"open": v["open"], "scale": round(v["scale"], 3), "x": round(v["x"]), "y": round(v["y"]), "paneWidth": s["pane"], "focus": s["cur"]}
 
 pump(5)
-lua("WpSetDiagram()", 1.5)
+lua("EmakiccSetDiagram()", 1.5)
 keys("\x17h")  # フォーカスを左のエディタへ
 results = {"start": brief(state())}
 
 # 拡大ボタンのマスを求めてクリックする(会話画面は71桁目から始まる)
-lua("WpExpandButton('%s')" % OUT)
+lua("EmakiccExpandButton('%s')" % OUT)
 bx, by = read_out()
 origin = 71
 col, row = origin + int(bx // cw), 1 + int(by // ch)

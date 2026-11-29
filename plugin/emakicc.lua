@@ -1,0 +1,18 @@
+local function command(name, fn, opts)
+	vim.api.nvim_create_user_command(name, function()
+		require("emakicc")[fn]()
+	end, opts or {})
+end
+
+command("EmakiccOpen", "open")
+command("EmakiccClose", "close")
+command("EmakiccToggle", "toggle")
+command("EmakiccNew", "new_session")
+command("EmakiccResume", "resume_session")
+command("EmakiccFork", "fork_session")
+command("EmakiccNext", "next_tab")
+command("EmakiccPrev", "prev_tab")
+command("EmakiccCloseTab", "close_tab")
+command("EmakiccSend", "send_selection", { range = true })
+command("EmakiccToggleWidth", "toggle_width")
+command("EmakiccZoom", "toggle_viewer")

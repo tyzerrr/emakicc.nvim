@@ -1,4 +1,4 @@
-local uuid = require("webpane.uuid")
+local uuid = require("emakicc.uuid")
 
 describe("uuid", function()
 	it("Claude CLIが受け付けるv4形式で、呼ぶたびに異なる", function()

@@ -1,4 +1,4 @@
-local tabs = require("webpane.tabs")
+local tabs = require("emakicc.tabs")
 
 describe("tabs", function()
 	it("追加したタブがアクティブになる", function()
