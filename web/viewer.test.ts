@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fit, pan, zoomAt, zoomLimits } from "./viewer";
+import { centerOn, fit, pan, visibleRect, wheelZoomFactor, zoomAt, zoomLimits } from "./viewer";
 
 const stage = { w: 1000, h: 600 };
 
@@ -50,12 +50,57 @@ describe("拡大縮小", () => {
     expect(zoomAt(v, 2, 400, 300, limits)).toEqual(v);
   });
 
-  test("拡大の上限は、全体表示より十分大きく、下限は全体表示より小さい", () => {
+  test("拡大の上限は等倍の3倍。それ以上は図の何もない部分を映しやすく、見失うだけなので", () => {
     const l = zoomLimits({ w: 2000, h: 400 }, stage);
-    const fitted = fit({ w: 2000, h: 400 }, stage).scale;
 
-    expect(l.max).toBeGreaterThanOrEqual(fitted * 8);
-    expect(l.min).toBeLessThan(fitted);
+    expect(l.max).toBe(3);
+    expect(l.min).toBeCloseTo(fit({ w: 2000, h: 400 }, stage).scale / 2);
+  });
+
+  test("全体表示がすでに3倍を超える小さな図は、全体表示までしか拡大しない", () => {
+    const l = zoomLimits({ w: 100, h: 100 }, stage);
+
+    expect(l.max).toBeCloseTo(fit({ w: 100, h: 100 }, stage).scale);
+  });
+});
+
+describe("スクロールでの拡大縮小", () => {
+  test("上方向(負の量)で拡大、下方向で縮小し、同じ量なら元に戻る", () => {
+    expect(wheelZoomFactor(-0.03)).toBeGreaterThan(1);
+    expect(wheelZoomFactor(0.03)).toBeLessThan(1);
+    expect(wheelZoomFactor(-0.03) * wheelZoomFactor(0.03)).toBeCloseTo(1);
+  });
+
+  test("トラックパッドが一度に大量の量を送ってきても、1回の変化は2倍(半分)までに抑える", () => {
+    expect(wheelZoomFactor(-50)).toBe(2);
+    expect(wheelZoomFactor(50)).toBe(0.5);
+  });
+});
+
+describe("全体図(ミニマップ)", () => {
+  const content = { w: 2000, h: 1000 };
+
+  test("今見えている範囲を、図全体に対する割合で返す", () => {
+    // 2倍に拡大し、図の (500, 250) が表示領域の左上に来ている
+    const r = visibleRect({ scale: 2, x: -1000, y: -500 }, content, stage);
+
+    expect(r.x).toBeCloseTo(0.25);
+    expect(r.y).toBeCloseTo(0.25);
+    expect(r.w).toBeCloseTo(0.25);
+    expect(r.h).toBeCloseTo(0.3);
+  });
+
+  test("図の外にはみ出た分は切り詰める", () => {
+    const r = visibleRect({ scale: 0.25, x: 250, y: 175 }, content, stage);
+
+    expect(r).toEqual({ x: 0, y: 0, w: 1, h: 1 });
+  });
+
+  test("全体図でクリックした位置が、表示領域の中央に来る", () => {
+    const v = centerOn({ scale: 2, x: 0, y: 0 }, content, stage, 0.5, 0.5);
+
+    // 図の中央 (1000, 500) が、表示領域の中央 (500, 300) に来る
+    expect(v).toEqual({ scale: 2, x: 500 - 1000 * 2, y: 300 - 500 * 2 });
   });
 });
 

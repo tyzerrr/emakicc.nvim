@@ -55,8 +55,8 @@ col, row = origin + int(bx // cw), 1 + int(by // ch)
 mouse(0, col, row); mouse(0, col, row, release=True); pump(1.2)
 results["click expand button"] = brief(state())
 
-for _ in range(6): mouse(80, origin + 30, 15)       # Ctrl+ホイール上 = 拡大
-pump(0.6); results["ctrl+wheel up x6"] = brief(state())
+for _ in range(30): mouse(80, 40, 15)                # Ctrl+ホイール上 = 拡大(トラックパッドのひと振りぶん)
+pump(0.8); results["ctrl+wheel up x30"] = brief(state())
 
 mouse(0, origin + 60, 20)                            # ドラッグで左上へ
 for i in range(1, 9): mouse(32, origin + 60 - i * 4, 20 - i)
@@ -68,10 +68,13 @@ for _ in range(2): mouse(65, origin + 30, 15)        # 縦ホイール(下)
 pump(0.6); results["wheel right x3, down x2"] = brief(state())
 
 keys("l"); keys("l"); keys("j"); results["keys l l j"] = brief(state())
-keys("+"); results["key +"] = brief(state())
-keys("0"); results["key 0 (fit)"] = brief(state())
+keys("i"); results["key i (zoom in)"] = brief(state())
+keys("o"); results["key o (zoom out)"] = brief(state())
+keys("r"); results["key r (fit)"] = brief(state())
 keys("q", 1.0); results["key q (close viewer)"] = brief(state())
 keys("z", 1.0); results["key z (open)"] = brief(state())
 keys("\x1b", 1.0); results["key Esc (close)"] = brief(state())
+keys("i", 0.6); results["key i (viewer closed -> input)"] = brief(state())
+keys("\x1b", 0.3)
 keys(":qa!\r", 1)
 for k, v in results.items(): print(f"{k:28} {json.dumps(v, ensure_ascii=False)}")

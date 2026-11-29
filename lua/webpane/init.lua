@@ -179,7 +179,8 @@ local function on_wheel(key, direction)
 	local w = state.wheel
 	w.x, w.y = p.x, p.y
 	if direction[3] then
-		w.zoom = w.zoom + direction[2] * state.wheel_step
+		-- 拡大縮小は1イベントあたり約3%。トラックパッドは1回の操作で数十イベント送ってくるので、小さくしておく。
+		w.zoom = w.zoom + direction[2] * (state.opts.wheel_zoom or 0.03)
 	else
 		w.dx = w.dx + direction[1] * state.wheel_step
 		w.dy = w.dy + direction[2] * state.wheel_step
@@ -315,12 +316,18 @@ local function map_keys(buf)
 	map("z", M.toggle_viewer)
 	map("h", function() M.eval("wp.panX(-60)") end)
 	map("l", function() M.eval("wp.panX(60)") end)
-	map("+", function() M.eval("wp.zoom(1.25)") end)
-	map("=", function() M.eval("wp.zoom(1.25)") end)
-	map("-", function() M.eval("wp.zoom(0.8)") end)
-	map("0", function() M.eval("wp.fitView()") end)
+	-- 拡大縮小に + - を使うと、端末側の文字サイズ変更(Cmd/Ctrl と + -)と紛らわしいので文字キーにする
+	map("o", function() M.eval("wp.zoom(0.8)") end)
+	map("r", function() M.eval("wp.fitView()") end)
 	map("f", M.toggle_width)
-	map("i", M.focus_input)
+	-- i は、拡大ビューアを開いている間は拡大(in)、それ以外は入力欄へ移る
+	map("i", function()
+		if state.viewer_open then
+			M.eval("wp.zoom(1.25)")
+		else
+			M.focus_input()
+		end
+	end)
 	map("a", M.focus_input)
 	map("<CR>", M.focus_input)
 	map("<C-c>", M.interrupt)

@@ -35,7 +35,9 @@ let awaitingAck = false;
 let latest: Frame | null = null;
 let lastFrame: Frame | null = null;
 let appliedKey = 0;
-const written = new Map<number, { path: string; receivedAt: number }>();
+const written = new Map<number, { path: string; receivedAt: number; writtenAt: number }>();
+// 端末が読むのを待つ時間。端末の処理が遅れているときに、読まれる前のファイルを消してしまうと画像が出なくなる。
+const UNREAD_GRACE_MS = 5000;
 
 function emit(f: Frame) {
   awaitingAck = true;
@@ -43,7 +45,7 @@ function emit(f: Frame) {
   // 端末が「読んだら消してよい一時ファイル」と認めるのは、名前にこの文字列を含むものだけ
   const path = join(dir, `tty-graphics-protocol-wp-${process.pid}-${n}.png`);
   writeFileSync(path, f.data);
-  written.set(n, { path, receivedAt: f.receivedAt });
+  written.set(n, { path, receivedAt: f.receivedAt, writtenAt: now() });
   send({ type: "frame", seq: n, path, key: appliedKey, hostMs: +(now() - f.receivedAt).toFixed(2) });
 }
 
@@ -59,9 +61,9 @@ function onShown(n: number) {
   awaitingAck = false;
   const shown = written.get(n);
   if (shown) for (const t of turns.slice(-2)) markShown(t.updates, shown.receivedAt, now());
-  // 端末が読み終えたファイルは端末自身が消す。数コマ前のものが残っていたら読まれなかったので片付ける。
+  // 端末が読み終えたファイルは端末自身が消す。十分待っても残っていたら読まれなかったので片付ける。
   for (const [k, w] of written) {
-    if (k > n - 3) continue;
+    if (k >= n || now() - w.writtenAt < UNREAD_GRACE_MS) continue;
     written.delete(k);
     if (existsSync(w.path)) { unlinkSync(w.path); send({ type: "unconsumed", seq: k }); }
   }

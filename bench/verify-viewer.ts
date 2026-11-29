@@ -64,7 +64,8 @@ await snapshot("viewer-1-open.png");
 
 // 図の中ほどにあるメッセージの文字を中心に、Ctrl+スクロールで拡大
 const target = await evaluate<{ x: number; y: number }>(`(() => { const t = [...document.querySelectorAll("#viewer .messageText")]; const r = t[Math.floor(t.length / 2)].getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-for (let i = 0; i < 8; i++) send({ type: "wheel", dx: 0, dy: -51, x: target.x * dpr, y: target.y * dpr, ctrl: true });
+// Neovimは1イベントを 0.03 として送る。トラックパッドのひと振り(40イベント)ぶん。
+for (let i = 0; i < 40; i++) send({ type: "wheel", dx: 0, dy: -0.03, x: target.x * dpr, y: target.y * dpr, ctrl: true });
 await sleep(500);
 const zoomed = await evaluate("wp.viewerState()");
 await snapshot("viewer-2-zoomed.png");
@@ -77,6 +78,12 @@ await sleep(500);
 const dragged = await evaluate("wp.viewerState()");
 await snapshot("viewer-3-dragged.png");
 
+// 全体図(左下)の右下寄りをクリックして、そこへ飛ぶ
+const mini = await evaluate<{ x: number; y: number; w: number; h: number }>(`(() => { const r = document.querySelector("#viewer .map").getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+await click(mini.x + mini.w * 0.8, mini.y + mini.h * 0.8);
+const jumped = await evaluate("wp.viewerState()");
+await snapshot("viewer-4-jumped.png");
+
 // 2本指スクロール(移動)と、ツールバーの「全体」「✕」
 send({ type: "wheel", dx: 120, dy: 60, x: 300 * dpr, y: 300 * dpr, ctrl: false });
 await sleep(300);
@@ -88,6 +95,6 @@ await click(bar.close.x, bar.close.y);
 const closed = await evaluate("wp.viewerState()");
 
 const brief = (s: any) => ({ open: s.open, scale: +s.scale.toFixed(3), x: Math.round(s.x), y: Math.round(s.y) });
-console.log(JSON.stringify({ dpr, opened: brief(opened), zoomed: brief(zoomed), dragged: brief(dragged), scrolled: brief(scrolled), fitted: brief(fitted), closed: closed.open, content: opened.content, stage: opened.stage, notes }, null, 1));
+console.log(JSON.stringify({ dpr, opened: brief(opened), zoomed: brief(zoomed), dragged: brief(dragged), jumped: { ...brief(jumped), centerFractionX: +((jumped.stage.w / 2 - jumped.x) / (jumped.content.w * jumped.scale)).toFixed(2), centerFractionY: +((jumped.stage.h / 2 - jumped.y) / (jumped.content.h * jumped.scale)).toFixed(2) }, scrolled: brief(scrolled), fitted: brief(fitted), closed: closed.open, content: opened.content, stage: opened.stage, notes }, null, 1));
 send({ type: "quit" });
 host.on("exit", () => process.exit(0));
