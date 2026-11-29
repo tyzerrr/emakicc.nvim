@@ -4,6 +4,7 @@ import hljs from "highlight.js/lib/common";
 import mermaid from "mermaid";
 import DOMPurify from "dompurify";
 import { splitBlocks, type Block } from "./blocks";
+import { createViewer } from "./viewer-ui";
 import type { Item } from "../host/conversation";
 
 // モデルの出力をそのままHTMLにするので、スクリプトを実行できる要素は通さない
@@ -26,8 +27,14 @@ type Diagram = { el: HTMLElement; update(block: Extract<Block, { kind: "mermaid"
 // 図を1つ描く部品。書きかけの間も、書き終わった行までを途中経過として描き直していく。
 // 描き直しは数十msかかるので、溜まった分は捨てて最新の内容だけを描く。
 function diagram(): Diagram {
-  const el = document.createElement("div");
-  el.className = "diagram pending";
+  // 図そのものは描き直しのたびに入れ替わるので、拡大ボタンは入れ替わらない外側に置く
+  const outer = document.createElement("div");
+  outer.className = "diagram-box";
+  outer.innerHTML = `<div class="diagram pending"></div><button class="expand" title="拡大して見る">⤢ 拡大</button>`;
+  const el = outer.querySelector<HTMLElement>(".diagram")!;
+  const openViewer = () => { const svg = el.querySelector("svg"); if (svg) viewer.open(svg); };
+  outer.querySelector(".expand")!.addEventListener("click", openViewer);
+  el.addEventListener("dblclick", openViewer);
   let drawn = false;
   let busy = false;
   let next: Extract<Block, { kind: "mermaid" }> | null = null;
@@ -75,6 +82,7 @@ function diagram(): Diagram {
         el.className = "diagram";
         el.innerHTML = svg;
         drawn = true;
+        outer.classList.add("drawn");
         if (stick) toBottom();
       } catch (e: any) {
         // 途中経過が描けないのは普通のこと(行の途中など)。直前の図を残し、完成版が描けないときだけ知らせる。
@@ -85,7 +93,7 @@ function diagram(): Diagram {
     busy = false;
   };
 
-  return { el, update(block) { next = block; run(); } };
+  return { el: outer, update(block) { next = block; run(); } };
 }
 
 function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown): HTMLElement {
@@ -139,6 +147,22 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   }
 }
 
+// ページからホスト(そしてNeovim)へ知らせる。分割ウィンドウを広げるなど、ページの外の動作に使う。
+const notify = (message: unknown) => (window as any).wpNotify?.(JSON.stringify(message));
+const viewer = createViewer((open) => notify({ event: "viewer", open }));
+
+// 画面の中央にいちばん近い図を返す(キー操作で拡大するときの対象)
+function nearestDiagram(): SVGSVGElement | null {
+  const mid = window.innerHeight / 2;
+  let best: SVGSVGElement | null = null, bestDistance = Infinity;
+  document.querySelectorAll<SVGSVGElement>(".diagram-box.drawn .diagram > svg").forEach((svg) => {
+    const r = svg.getBoundingClientRect();
+    const distance = r.top <= mid && r.bottom >= mid ? 0 : Math.min(Math.abs(r.top - mid), Math.abs(r.bottom - mid));
+    if (distance < bestDistance) { best = svg; bestDistance = distance; }
+  });
+  return best;
+}
+
 let busyTimer: any;
 let busySince = 0;
 let activity: string | null = null;
@@ -186,9 +210,25 @@ const wp = {
     }
     if (stick) toBottom();
   },
-  scrollBy(dy: number) { window.scrollBy(0, dy); },
-  scrollTo(y: number) { window.scrollTo(0, y); },
-  bottom: toBottom,
+  // 拡大ビューアを開いている間は、スクロールの操作を図の移動として扱う
+  scrollBy(dy: number) { viewer.isOpen() ? viewer.panBy(0, -dy) : window.scrollBy(0, dy); },
+  panX(dx: number) { viewer.isOpen() ? viewer.panBy(-dx, 0) : window.scrollBy(dx, 0); },
+  scrollTo(y: number) { if (!viewer.isOpen()) window.scrollTo(0, y); },
+  bottom() { if (!viewer.isOpen()) toBottom(); },
+  wheel(dx: number, dy: number, x: number, y: number, ctrl: boolean) {
+    if (viewer.isOpen()) viewer.wheel(dx, dy, x, y, ctrl);
+    else if (!ctrl) window.scrollBy(dx, dy);
+  },
+  zoom(factor: number) { if (viewer.isOpen()) viewer.zoom(factor); },
+  fitView() { if (viewer.isOpen()) viewer.fit(); },
+  toggleViewer() {
+    if (viewer.close()) return false;
+    const svg = nearestDiagram();
+    if (svg) viewer.open(svg);
+    return viewer.isOpen();
+  },
+  closeViewer: () => viewer.close(),
+  viewerState: () => viewer.state(),
   maxScroll() { return document.documentElement.scrollHeight - window.innerHeight; },
 };
 (window as any).wp = wp;

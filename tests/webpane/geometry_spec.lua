@@ -20,3 +20,26 @@ describe("geometry.guess_dpr", function()
 		assert.are.equal(2, geometry.guess_dpr(16))
 	end)
 end)
+
+describe("geometry.pointer", function()
+	local win = { row = 1, col = 71, cols = 70, rows = 37 }
+	local cell = { width = 8, height = 17 }
+
+	it("マウスのあるマスの中心を、画像の画素での位置として返す", function()
+		local p = geometry.pointer({ screenrow = 1, screencol = 71 }, win, cell)
+
+		assert.are.same({ x = 4, y = 8.5, inside = true }, p)
+	end)
+
+	it("ウィンドウの右下のマスも中に入る", function()
+		local p = geometry.pointer({ screenrow = 37, screencol = 140 }, win, cell)
+
+		assert.are.same({ x = 69.5 * 8, y = 36.5 * 17, inside = true }, p)
+	end)
+
+	it("ウィンドウの外にあるときは、端に寄せた位置を返す(ドラッグ中に外へ出ても続けられるように)", function()
+		local p = geometry.pointer({ screenrow = 40, screencol = 10 }, win, cell)
+
+		assert.are.same({ x = 4, y = 36.5 * 17, inside = false }, p)
+	end)
+end)

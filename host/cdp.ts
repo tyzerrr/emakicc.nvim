@@ -15,11 +15,16 @@ export class CdpHost {
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
   private profile = mkdtempSync(join(tmpdir(), "wp-chrome-"));
   onFrame: (f: Frame) => void = () => {};
+  // ページ側からの知らせ(window.wpNotify(...)で送られたJSON)
+  onNotify: (message: any) => void = () => {};
+  private dpr = 1;
 
   async start(opts: { url: string; width: number; height: number; dpr: number }) {
     this.proc = spawn(CHROME, [
       "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${this.profile}`,
       "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--disable-smooth-scrolling",
+      // 画面の連続取り出しは、この起動時の倍率でしか高精細にならない(後から倍率だけ変えても等倍の画素数で届く)
+      `--force-device-scale-factor=${opts.dpr}`,
       "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe"] });
     const port = await new Promise<string>((resolve, reject) => {
@@ -37,10 +42,10 @@ export class CdpHost {
     await new Promise((r, j) => { this.ws.onopen = r; this.ws.onerror = j; });
     this.ws.onmessage = (ev) => this.onMessage(JSON.parse(ev.data as string));
     await this.send("Page.enable");
-    // 画面の連続取り出しは倍率を無視して等倍の画素数で届く。Retina でにじまないよう、
-    // 表示領域を実際の画素数で確保し、ページ側を拡大して同じ見た目にする。
-    await this.send("Emulation.setDeviceMetricsOverride", { width: Math.round(opts.width * opts.dpr), height: Math.round(opts.height * opts.dpr), deviceScaleFactor: 1, mobile: false });
-    await this.send("Page.addScriptToEvaluateOnNewDocument", { source: `addEventListener("DOMContentLoaded", () => { document.documentElement.style.zoom = "${opts.dpr}"; });` });
+    this.dpr = opts.dpr;
+    await this.send("Runtime.enable");
+    await this.send("Runtime.addBinding", { name: "wpNotify" });
+    await this.setViewport(opts.width, opts.height, opts.dpr);
     const loaded = new Promise<void>((r) => (this.onLoad = r));
     await this.send("Page.navigate", { url: opts.url });
     await loaded;
@@ -59,6 +64,8 @@ export class CdpHost {
       // 受け取りを知らせないと次のコマが送られてこない
       this.send("Page.screencastFrameAck", { sessionId: msg.params.sessionId }).catch(() => {});
       this.onFrame({ data: Buffer.from(msg.params.data, "base64"), format: this.format, receivedAt });
+    } else if (msg.method === "Runtime.bindingCalled" && msg.params.name === "wpNotify") {
+      try { this.onNotify(JSON.parse(msg.params.payload)); } catch { /* ページが壊れた値を送っても落とさない */ }
     } else if (msg.method === "Page.loadEventFired") {
       this.onLoad();
     }
@@ -72,12 +79,26 @@ export class CdpHost {
     });
   }
 
-  resize(width: number, height: number, dpr: number) {
-    return Promise.all([
-      this.send("Emulation.setDeviceMetricsOverride", { width: Math.round(width * dpr), height: Math.round(height * dpr), deviceScaleFactor: 1, mobile: false }),
-      this.eval(`document.documentElement.style.zoom = "${dpr}"`),
-    ]);
+  // width, height は倍率 dpr の画面での見た目の大きさ。起動時と倍率が違う画面へ移ったときは、同じ画素数になるよう換算する。
+  private setViewport(width: number, height: number, dpr: number) {
+    const k = dpr / this.dpr;
+    return this.send("Emulation.setDeviceMetricsOverride", { width: Math.round(width * k), height: Math.round(height * k), deviceScaleFactor: 0, mobile: false });
   }
+
+  resize(width: number, height: number, dpr: number) {
+    return this.setViewport(width, height, dpr);
+  }
+
+  // x, y は画像の画素での位置。ページには見た目の大きさでの位置として渡す。
+  mouse(type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number, clickCount = 1) {
+    const pressed = type !== "mouseReleased";
+    return this.send("Input.dispatchMouseEvent", {
+      type, x: x / this.dpr, y: y / this.dpr, button: type === "mouseMoved" ? "none" : "left",
+      buttons: pressed ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : clickCount,
+    });
+  }
+
+  get scale() { return this.dpr; }
 
   private format: "png" | "jpeg" = "png";
   async startScreencast(format: "png" | "jpeg", quality = 80) {

@@ -13,6 +13,8 @@ local DIAGRAM_PROMPT =
 	"図(シーケンス図、フローチャート、構成図など)を示すときは、必ず mermaid のコードブロックで書く。文字で描いた図は使わない。"
 
 local state = nil
+-- 定義より前(メッセージの受け取り)から呼ぶので、先に名前だけ用意する
+local on_viewer
 
 local function send(msg)
 	if state and state.job then
@@ -29,6 +31,7 @@ local function current_frame()
 	-- 計測用: 手元にない高精細な画面の画素数を再現する
 	local scale = state.opts.cell_scale or 1
 	cell = { width = cell.width * scale, height = cell.height * scale }
+	state.cell = cell
 	return geometry.frame({
 		cols = vim.api.nvim_win_get_width(state.win),
 		rows = vim.api.nvim_win_get_height(state.win),
@@ -85,6 +88,10 @@ local function on_message(msg)
 	elseif msg.type == "state" then
 		state.busy, state.model = msg.busy, msg.model
 		render_status()
+	elseif msg.type == "page" then
+		if msg.event == "viewer" then
+			on_viewer(msg.open)
+		end
 	elseif msg.type == "unconsumed" then
 		state.unconsumed = state.unconsumed + 1
 	elseif msg.type == "error" then
@@ -119,58 +126,157 @@ function M.scroll(dy)
 	send({ type = "scroll", dy = dy, key = state.key })
 end
 
+-- マウスが会話画面のどこを指しているかを、画像の画素での位置で返す
+local function pointer()
+	local origin = vim.fn.win_screenpos(state.win)
+	return geometry.pointer(
+		vim.fn.getmousepos(),
+		{ row = origin[1], col = origin[2], cols = state.frame.cols, rows = state.frame.rows },
+		state.cell
+	)
+end
+
 -- トラックパッドは1回の操作で多数のイベントを送ってくる。1つずつ送ると処理が詰まるので、数msぶんをまとめて送る。
 local function flush_wheel()
-	if not state or state.wheel_dy == 0 then
-		if state then
-			state.wheel_busy = false
+	local w = state and state.wheel
+	if not w or (w.dx == 0 and w.dy == 0 and w.zoom == 0) then
+		if w then
+			w.busy = false
 		end
 		return
 	end
-	local dy = state.wheel_dy
-	state.wheel_dy = 0
-	M.scroll(dy)
+	for _, part in ipairs({ { w.dx, w.dy, false }, { 0, w.zoom, true } }) do
+		if part[1] ~= 0 or part[2] ~= 0 then
+			state.key = state.key + 1
+			state.pending_keys[state.key] = vim.uv.hrtime()
+			send({ type = "wheel", dx = part[1], dy = part[2], x = w.x, y = w.y, ctrl = part[3], key = state.key })
+		end
+	end
+	w.dx, w.dy, w.zoom = 0, 0, 0
 	vim.defer_fn(flush_wheel, 8)
 end
 
-local function wheel_scroll(dy)
-	state.wheel_dy = state.wheel_dy + dy
-	if not state.wheel_busy then
-		state.wheel_busy = true
+-- 縦横は移動、Ctrlを押しながらは拡大縮小(拡大ビューアを開いているときだけ効く)
+local WHEEL_KEYS = {
+	["<ScrollWheelDown>"] = { 0, 1 },
+	["<ScrollWheelUp>"] = { 0, -1 },
+	["<ScrollWheelRight>"] = { 1, 0 },
+	["<ScrollWheelLeft>"] = { -1, 0 },
+	["<C-ScrollWheelDown>"] = { 0, 1, true },
+	["<C-ScrollWheelUp>"] = { 0, -1, true },
+}
+local MOUSE_KEYS = { "<LeftMouse>", "<2-LeftMouse>", "<LeftDrag>", "<LeftRelease>" }
+local MOUSE_MODES = { "n", "i", "x" }
+
+local function on_wheel(key, direction)
+	if not win_valid() then
+		return key
+	end
+	local p = pointer()
+	if not p.inside then
+		return key
+	end
+	local w = state.wheel
+	w.x, w.y = p.x, p.y
+	if direction[3] then
+		w.zoom = w.zoom + direction[2] * state.wheel_step
+	else
+		w.dx = w.dx + direction[1] * state.wheel_step
+		w.dy = w.dy + direction[2] * state.wheel_step
+	end
+	if not w.busy then
+		w.busy = true
 		flush_wheel()
 	end
+	return ""
 end
 
-local WHEEL_KEYS = { ["<ScrollWheelDown>"] = 1, ["<ScrollWheelUp>"] = -1 }
-local WHEEL_MODES = { "n", "i", "x" }
+-- クリックとドラッグをページへ渡す。ボタンを押す、図をつかんで動かす、といった操作はページ側が判断する。
+local function on_mouse(key)
+	if not win_valid() then
+		return key
+	end
+	local p = pointer()
+	if key == "<LeftMouse>" or key == "<2-LeftMouse>" then
+		if not p.inside then
+			return key
+		end
+		state.dragging = true
+		state.click_count = key == "<2-LeftMouse>" and 2 or 1
+		send({ type = "mouse", action = "mousePressed", x = p.x, y = p.y, count = state.click_count })
+		-- 普通のウィンドウと同じく、クリックしたらそこへフォーカスを移す(以降のキー操作を会話画面に効かせるため)
+		vim.schedule(function()
+			if win_valid() and vim.api.nvim_get_current_win() ~= state.win then
+				vim.cmd("stopinsert")
+				vim.api.nvim_set_current_win(state.win)
+			end
+		end)
+		return ""
+	end
+	-- 会話画面の中で押し始めたドラッグだけを扱う。外で始めたドラッグは通常の範囲選択のまま。
+	if not state.dragging then
+		return key
+	end
+	if key == "<LeftDrag>" then
+		send({ type = "mouse", action = "mouseMoved", x = p.x, y = p.y })
+	else
+		state.dragging = false
+		send({ type = "mouse", action = "mouseReleased", x = p.x, y = p.y, count = state.click_count })
+	end
+	return ""
+end
 
--- ホイールのイベントは「今いるウィンドウ」ではなく「マウスの下のウィンドウ」に効くべきなので、
+-- マウスのイベントは「今いるウィンドウ」ではなく「マウスの下のウィンドウ」に効くべきなので、
 -- バッファ内ではなく全体のマッピングで受け、会話画面の上でなければ元の動作に流す。
-local function map_wheel()
-	state.saved_wheel_maps = {}
-	for key, direction in pairs(WHEEL_KEYS) do
-		for _, mode in ipairs(WHEEL_MODES) do
+local function map_mouse()
+	state.saved_mouse_maps = {}
+	local function set(key, handler)
+		for _, mode in ipairs(MOUSE_MODES) do
 			local existing = vim.fn.maparg(key, mode, false, true)
 			if not vim.tbl_isempty(existing) then
-				table.insert(state.saved_wheel_maps, existing)
+				table.insert(state.saved_mouse_maps, existing)
 			end
 		end
-		vim.keymap.set(WHEEL_MODES, key, function()
-			if win_valid() and vim.fn.getmousepos().winid == state.win then
-				wheel_scroll(direction * state.wheel_step)
-				return ""
-			end
-			return key
-		end, { expr = true, desc = "webpane: 会話画面の上ならその中をスクロール" })
+		vim.keymap.set(MOUSE_MODES, key, handler, { expr = true, desc = "webpane: 会話画面の上ならその中を操作" })
+	end
+	for key, direction in pairs(WHEEL_KEYS) do
+		set(key, function()
+			return on_wheel(key, direction)
+		end)
+	end
+	for _, key in ipairs(MOUSE_KEYS) do
+		set(key, function()
+			return on_mouse(key)
+		end)
 	end
 end
 
-local function unmap_wheel(closing)
+local function unmap_mouse(closing)
 	for key in pairs(WHEEL_KEYS) do
-		pcall(vim.keymap.del, WHEEL_MODES, key)
+		pcall(vim.keymap.del, MOUSE_MODES, key)
 	end
-	for _, saved in ipairs(closing.saved_wheel_maps or {}) do
+	for _, key in ipairs(MOUSE_KEYS) do
+		pcall(vim.keymap.del, MOUSE_MODES, key)
+	end
+	for _, saved in ipairs(closing.saved_mouse_maps or {}) do
 		vim.fn.mapset(saved)
+	end
+end
+
+-- 拡大ビューアを開いている間は分割ウィンドウを全幅にして、図を見る場所を確保する
+on_viewer = function(open)
+	state.viewer_open = open
+	if state.opts.viewer_fullwidth == false or not win_valid() then
+		return
+	end
+	if open and not state.saved_width then
+		state.viewer_widened = true
+		M.toggle_width()
+	elseif not open and state.viewer_widened then
+		state.viewer_widened = false
+		if state.saved_width then
+			M.toggle_width()
+		end
 	end
 end
 
@@ -197,7 +303,22 @@ local function map_keys(buf)
 	map("<C-b>", function() M.scroll(-page()) end)
 	map("gg", function() M.eval("wp.scrollTo(0)") end)
 	map("G", function() M.eval("wp.bottom()") end)
-	map("q", M.close)
+	-- 拡大ビューアが開いていればそれを閉じ、開いていなければ会話画面を閉じる
+	map("q", function()
+		M.eval("wp.closeViewer()", function(was_open)
+			if not was_open then
+				M.close()
+			end
+		end)
+	end)
+	map("<Esc>", function() M.eval("wp.closeViewer()") end)
+	map("z", M.toggle_viewer)
+	map("h", function() M.eval("wp.panX(-60)") end)
+	map("l", function() M.eval("wp.panX(60)") end)
+	map("+", function() M.eval("wp.zoom(1.25)") end)
+	map("=", function() M.eval("wp.zoom(1.25)") end)
+	map("-", function() M.eval("wp.zoom(0.8)") end)
+	map("0", function() M.eval("wp.fitView()") end)
 	map("f", M.toggle_width)
 	map("i", M.focus_input)
 	map("a", M.focus_input)
@@ -244,6 +365,16 @@ function M.toggle_width()
 	end
 end
 
+-- 画面の中央にいちばん近い図を拡大ビューアで開く(開いていれば閉じる)
+function M.toggle_viewer()
+	if not win_valid() then
+		return
+	end
+	vim.cmd("stopinsert")
+	vim.api.nvim_set_current_win(state.win)
+	M.eval("wp.toggleViewer()")
+end
+
 function M.focus_input()
 	if state and state.input_win and vim.api.nvim_win_is_valid(state.input_win) then
 		vim.api.nvim_set_current_win(state.input_win)
@@ -288,6 +419,7 @@ local function open_input()
 	map("n", "<C-b>", function() M.scroll(-state.frame.height) end)
 	map("n", "q", M.close)
 	map("n", "<C-w>f", M.toggle_width)
+	map("n", "<C-w>z", M.toggle_viewer)
 	vim.api.nvim_create_autocmd("BufWipeout", { group = "Webpane", buffer = buf, callback = M.close })
 	render_status()
 end
@@ -352,8 +484,8 @@ function M.open(opts)
 		unconsumed = 0,
 		ready = false,
 		busy = false,
-		wheel_dy = 0,
-		wheel_busy = false,
+		wheel = { dx = 0, dy = 0, zoom = 0, x = 0, y = 0, busy = false },
+		dragging = false,
 	}
 	local group = vim.api.nvim_create_augroup("Webpane", { clear = true })
 	local chat = opts.chat ~= false
@@ -365,7 +497,7 @@ function M.open(opts)
 	state.wheel_step = opts.wheel_step or math.floor(3 * state.frame.height / state.frame.rows)
 	fill_placeholders(state.frame)
 	map_keys(buf)
-	map_wheel()
+	map_mouse()
 
 	state.job = vim.fn.jobstart({ opts.bun or "bun", root .. "/host/main.ts" }, {
 		on_stdout = on_stdout,
@@ -412,7 +544,7 @@ function M.close()
 	local closing = state
 	state = nil
 	pcall(vim.api.nvim_del_augroup_by_name, "Webpane")
-	unmap_wheel(closing)
+	unmap_mouse(closing)
 	if closing.job then
 		vim.fn.chansend(closing.job, vim.json.encode({ type = "quit" }) .. "\n")
 	end

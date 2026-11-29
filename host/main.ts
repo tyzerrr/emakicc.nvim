@@ -68,6 +68,9 @@ function onShown(n: number) {
   if (latest) { const f = latest; latest = null; emit(f); }
 }
 
+// ページからの知らせ(拡大ビューアの開閉など)はNeovimへそのまま渡す
+host.onNotify = (message) => send({ type: "page", ...message });
+
 // ---- 会話 ----
 const conversation = create();
 let claude: ClaudeSession | null = null;
@@ -189,6 +192,13 @@ async function handle(msg: any) {
     case "scroll":
       await host.eval(`wp.scrollBy(${Number(msg.dy)})`);
       appliedKey = msg.key ?? appliedKey;
+      break;
+    case "wheel":
+      await host.eval(`wp.wheel(${Number(msg.dx)}, ${Number(msg.dy)}, ${Number(msg.x) / host.scale}, ${Number(msg.y) / host.scale}, ${msg.ctrl === true})`);
+      appliedKey = msg.key ?? appliedKey;
+      break;
+    case "mouse":
+      await host.mouse(msg.action, Number(msg.x), Number(msg.y), msg.count ?? 1);
       break;
     case "eval": {
       const value = await host.eval(msg.expr, true).catch((e) => ({ error: String(e) }));

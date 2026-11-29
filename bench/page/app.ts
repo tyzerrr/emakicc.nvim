@@ -52,6 +52,7 @@ function add(role: "user" | "assistant"): HTMLElement {
 const wp = {
   ready: null as Promise<void> | null,
   scrollBy(dy: number) { window.scrollBy(0, dy); },
+  wheel(dx: number, dy: number) { window.scrollBy(dx, dy); },
   scrollTo(y: number) { window.scrollTo(0, y); },
   bottom() { window.scrollTo(0, document.documentElement.scrollHeight); },
   maxScroll() { return document.documentElement.scrollHeight - window.innerHeight; },
