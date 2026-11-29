@@ -624,6 +624,14 @@ function M.open(opts)
 		return
 	end
 	opts = vim.tbl_extend("force", defaults, opts or {})
+	-- 会話画面は事前にまとめたファイルを読み込む。無いまま開くと、理由の分からない真っ黒な画面になる。
+	if not opts.url and not vim.uv.fs_stat(root .. "/web/dist/app.js") then
+		vim.notify(
+			"emakicc: 会話画面がまだビルドされていません。次を実行してください:\n  cd " .. root .. " && bun install && make web",
+			vim.log.levels.ERROR
+		)
+		return
+	end
 	local chat = opts.chat ~= false
 	state = {
 		opts = opts,

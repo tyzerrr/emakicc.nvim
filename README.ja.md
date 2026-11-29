@@ -1,0 +1,169 @@
+# emakicc.nvim
+
+[English](README.md)
+
+Neovim の分割ウィンドウの中で、Claude Code を TUI ではなく GUI の見た目で使うためのプラグインです。mermaid の図、表、コードブロックがデスクトップアプリと同じように描かれます。Neovim から出る必要はありません。
+
+![Neovim の分割ウィンドウに描かれた、Claude Code の応答の中のシーケンス図](docs/chat.png)
+
+名前は「絵巻（emaki）」と Claude Code の「cc」を合わせたものです。絵の入った会話を、巻物のようにスクロールして読み進めます。
+
+> 実験中のプロジェクトです。macOS の Ghostty と Rex で試しています。
+
+## できること
+
+- **応答の描画**: markdown、ハイライトされたコード、表、mermaid の図を描きます。図は受信している途中から描かれ、行が届くたびに育ちます。
+- **図の拡大ビューア**: 図を全幅のビューアで開き、トラックパッド、マウス、キーで移動と拡大縮小ができます。今どこを見ているかは全体図で分かります。
+- **タブで扱うセッション**: 新しい会話を始める、過去の会話を一覧から選んで再開する、今の会話の文脈を引き継いだ別の会話を始める、ができます。
+- **エディタとの連携**: ビジュアルモードの選択範囲を、`@ファイル#L3-5` の形で入力欄に入れられます。
+- **Neovim のままの入力**: 入力欄は普通のバッファなので、編集のキーがそのまま使えます。会話は `j` / `k` やトラックパッドでスクロールできます。
+
+## 必要なもの
+
+- Neovim 0.12 以降
+- kitty graphics protocol と unicode プレースホルダに対応した端末。Ghostty と Rex を対象にしています。tmux の中では試していません。
+- [Bun](https://bun.sh)
+- Google Chrome。既定のパスは macOS のものです。別の実行ファイルを使うときは `EMAKICC_CHROME` で指定します。
+- ログイン済みの [Claude Code](https://claude.com/claude-code) の CLI（`claude`）
+
+## インストール
+
+lazy.nvim の場合:
+
+```lua
+{
+  "tyzerrr/emakicc.nvim",
+  build = "bun install && make web",
+  opts = {},
+  keys = {
+    { "<leader>ac", function() require("emakicc").toggle() end, desc = "Claude Code を出す・隠す" },
+    { "<leader>an", function() require("emakicc").new_session() end, desc = "新しい会話" },
+    { "<leader>ar", function() require("emakicc").resume_session() end, desc = "過去の会話を再開" },
+    { "<leader>ad", function() require("emakicc").fork_session() end, desc = "文脈を引き継いで新しい会話" },
+    { "<leader>ax", function() require("emakicc").close_tab() end, desc = "会話のタブを閉じる" },
+    { "<leader>af", function() require("emakicc").toggle_width() end, desc = "会話画面の幅を切り替える" },
+    { "]a", function() require("emakicc").next_tab() end, desc = "次の会話" },
+    { "[a", function() require("emakicc").prev_tab() end, desc = "前の会話" },
+    { "<C-l>", function() require("emakicc").send_selection() end, mode = "v", desc = "選択範囲を会話に入れる" },
+  },
+}
+```
+
+リポジトリは今のところ private です。ローカルに clone したものを使うときは、1 行目を `dir = "~/path/to/emakicc.nvim"` に置き換え、`:Lazy build emakicc.nvim` を 1 回実行してください。
+
+`build` は、会話画面を `web/dist` にまとめる処理です。まとめる前に会話画面を開くと、実行すべきコマンドがエラーとして表示されます。
+
+自分の設定を変えずに試すには、リポジトリを clone して、対応している端末の中で `make demo` を実行します。上と同じキーを割り当てた最小の設定で Neovim が起動します。
+
+## 使い方
+
+### セッション
+
+| 関数 | コマンド | 動作 |
+|---|---|---|
+| `toggle()` | `:EmakiccToggle` | 会話画面を出す・隠す。隠しても会話は動き続けます。 |
+| `new_session()` | `:EmakiccNew` | 新しい会話を、新しいタブで始めます。 |
+| `resume_session()` | `:EmakiccResume` | このディレクトリの過去の会話を選んで、続きから再開します。 |
+| `fork_session()` | `:EmakiccFork` | 今の会話の文脈を引き継いだ、別の会話を始めます。元の会話はそのまま残ります。 |
+| `next_tab()` / `prev_tab()` | `:EmakiccNext` / `:EmakiccPrev` | タブを切り替えます。 |
+| `close_tab()` | `:EmakiccCloseTab` | 今のタブを閉じます（確認あり）。 |
+| `send_selection()` | `:EmakiccSend` | 選択範囲を `@ファイル#L3-5` の形で入力欄に入れます。 |
+| `close()` | `:EmakiccClose` | すべて終了します（全部の会話、Chrome、会話画面）。 |
+
+タブは入力欄の上に並びます。裏のタブで応答が終わると ✓ が付きます。再開や引き継ぎで開いたタブには、それまでの会話が表示されます。
+
+一覧に出る過去の会話は、Claude Code が今の作業ディレクトリに対して保存しているものです。
+
+### 入力欄と会話画面
+
+| 場所 | キー | 動作 |
+|---|---|---|
+| 入力欄 | `Enter` | 送信 |
+| 入力欄（挿入） | `Shift+Enter` | 改行 |
+| 入力欄（ノーマル） | `<C-d>` `<C-u>` `<C-e>` `<C-y>` | 会話をスクロール |
+| 入力欄（ノーマル） | `<C-c>` | 応答を中断 |
+| 会話画面 | `j` `k` `<C-d>` `<C-u>` `gg` `G` | スクロール |
+| 会話画面 | `i` / `Enter` | 入力欄へ移る |
+| 会話画面 | `f` | 全幅と元の幅を切り替える |
+| 会話画面の上にマウスがあるとき | トラックパッド / ホイール | スクロール（フォーカスがどこにあっても効く） |
+| どちらも | `q` | 会話画面を隠す |
+
+### 図の拡大ビューア
+
+| 操作 | 動作 |
+|---|---|
+| 図の **⤢** をクリック / 図をダブルクリック / `z` | ビューアを開く。`z` は画面の中央にいちばん近い図を開きます。 |
+| ドラッグ / 2 本指スクロール / `h` `j` `k` `l` | 移動 |
+| `Ctrl` + スクロール / `i` `o` / ツールバーのボタン | 拡大・縮小。スクロールはポインタの位置を中心に拡大します。 |
+| 全体図をクリック | 図のその位置へ移動 |
+| `r` / ツールバーのボタン | 全体を表示 |
+| `q` / `Esc` / ✕ | ビューアを閉じる |
+
+ビューアを開いている間は会話画面が全幅に広がり、閉じると元の幅に戻ります。拡大は本来の大きさの 3 倍までです。
+
+![全体図の付いた拡大ビューア](docs/viewer-zoomed.png)
+
+## 設定
+
+`setup()`（lazy.nvim では `opts`）に渡します。書いてある値が既定です。
+
+```lua
+require("emakicc").setup({
+  width_percentage = 0.5,   -- 会話画面の幅（画面全体に対する割合）
+  input_height = 5,         -- 入力欄の高さ（行数）
+  wheel_step = nil,         -- ホイール 1 回で進む量（ピクセル）。既定は 3 行ぶん
+  wheel_zoom = 0.03,        -- Ctrl+スクロール 1 回の拡大率の変化（約 3%）
+  viewer_fullwidth = true,  -- 拡大ビューアを開いている間、会話画面を全幅にする
+  append_system_prompt = nil, -- Claude への追加の指示。既定は「図は mermaid で書く」
+  claude_cmd = "claude",
+  bun = "bun",
+  dpr = nil,                -- 画面の倍率。nil ならマスの大きさから推し量る
+})
+```
+
+## 仕組み
+
+```
+Neovim（Lua）                              ホスト（Bun で動く TypeScript）
+ 入力した文章を送る ─────────────────────▶ `claude -p` を動かし、流れてくるイベントを読む
+ キー・ホイール・マウスの操作を送る ──────▶ 画面なしの Chrome の会話画面を更新・操作する
+ 端末に「この画像を出せ」と書く ◀────────── 変化した画面を 1 コマずつ PNG ファイルに書く
+```
+
+- Claude Code は画面なしで動かします（`claude -p --output-format stream-json --include-partial-messages`）。TUI は使いません。
+- 会話画面は、unicode プレースホルダのマスで埋めたバッファです。端末はそのマスの位置に画像を描くので、Neovim の再描画や分割に画像が追従します。
+- 画像の本体は端末に流しません。ホストが一時ファイルに書き、Neovim はその場所だけを送ります（kitty graphics protocol の `t=t`）。
+- 端末に書き込むのは Neovim だけです（`nvim_ui_send`）。
+
+## 速さ
+
+M4 Pro、Ghostty 1.4.0、Neovim 0.12.6 で測りました。遅れは、操作してから Neovim が画像の命令を書くまでの時間です。
+
+| 画像の大きさ | スクロールの遅れ（中央値 / 95%） | 押しっぱなしのスクロール |
+|---|---|---|
+| 448×969 | 16 ms / 31 ms | 毎秒 58 コマ |
+| 896×1938 | 24 ms / 36 ms | 毎秒 56 コマ |
+| 1164×2518 | 34 ms / 48 ms | 毎秒 60 コマ |
+
+端末が 1 コマを読み込むのに、さらに 1〜3 ms かかります。画面が変わらない間は何も描き直しません。
+
+待ち時間のほとんどは Claude Code 自身のものです。5 種類の質問で比べたところ、Claude Code が最初の文字を出すまでに 2〜18 秒かかったのに対し、会話画面は更新が届いてから 0.02〜0.06 秒で表示していました。
+
+## 制約
+
+- **許可を尋ねる画面がありません。** ツールは、あなたの Claude Code の権限設定のまま実行されます。編集やコマンドを実行前に承認する画面はありません。
+- **会話は画像です。** その文章を Neovim でヤンクしたり検索したりはできません。
+- **マウスの精度は 1 マスです。** 端末はポインタの位置をマス単位で伝えるので、ドラッグでの移動は 1 マスずつになります。
+- **狭い会話画面では、横に長い図が小さくなります。** `f` か拡大ビューアを使ってください。
+- **Linux と tmux の中では試していません。**
+
+## 開発
+
+```sh
+bun install
+make test    # 型チェックと単体テスト（Bun と plenary）
+make demo    # 最小の設定で Neovim を起動
+make bench   # Ghostty のウィンドウを開いて遅れを測る
+```
+
+`bench/` には、擬似的な端末の中で Neovim を動かすスクリプト（`pty-*.py`）と、実際の設定との衝突を調べるスクリプト（`compat_check.lua`）もあります。
