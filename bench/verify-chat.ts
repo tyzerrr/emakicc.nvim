@@ -9,7 +9,7 @@ const root = join(import.meta.dir, "..");
 const host = spawn("bun", [join(root, "host/main.ts")], { stdio: ["pipe", "pipe", "inherit"] });
 const send = (m: any) => host.stdin.write(JSON.stringify(m) + "\n");
 
-let frames = 0, id = 0, sawBusy = false, midTaken = false;
+let frames = 0, id = 0, sawBusy = false, mids = 0;
 const waiters = new Map<number, () => void>();
 const snapshot = (name: string) => new Promise<void>((r) => { waiters.set(++id, r); send({ type: "snapshot", id, path: join(outDir, name) }); });
 const t0 = performance.now();
@@ -25,7 +25,7 @@ host.stdout.on("data", async (d) => {
       frames++;
       send({ type: "shown", seq: msg.seq });
       // 図を受信している途中の見た目も残す
-      if (sawBusy && !midTaken && frames > 25) { midTaken = true; snapshot("chat-mid.png"); }
+      if (sawBusy && mids < 6 && frames >= 30 + mids * 22) snapshot(`chat-mid${++mids}.png`);
     } else if (msg.type === "ready") {
       send({ type: "prompt", text: question });
     } else if (msg.type === "result") {

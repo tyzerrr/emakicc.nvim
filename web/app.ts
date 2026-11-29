@@ -11,40 +11,81 @@ mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict",
 
 const chat = document.getElementById("chat")!;
 const els: HTMLElement[] = [];
-const rendered = new Map<number, { key: string; el: HTMLElement }[]>();
+const rendered = new Map<number, Rendered[]>();
 const svgCache = new Map<string, string>();
 let diagramSeq = 0;
+
+// 計測用: ページの中でかかった時間
+const metrics = { loadMs: 0, setMs: [] as number[], mermaid: [] as { chars: number; ms: number; complete: boolean }[] };
 
 const atBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 40;
 const toBottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
 
-function diagramEl(block: Extract<Block, { kind: "mermaid" }>): HTMLElement {
+type Diagram = { el: HTMLElement; update(block: Extract<Block, { kind: "mermaid" }>): void };
+
+// 図を1つ描く部品。書きかけの間も、書き終わった行までを途中経過として描き直していく。
+// 描き直しは数十msかかるので、溜まった分は捨てて最新の内容だけを描く。
+function diagram(): Diagram {
   const el = document.createElement("div");
-  el.className = "diagram";
-  const showSource = (cls: string, note: string) => {
+  el.className = "diagram pending";
+  let drawn = false;
+  let busy = false;
+  let next: Extract<Block, { kind: "mermaid" }> | null = null;
+
+  const showSource = (cls: string, note: string, code: string) => {
     el.className = `diagram ${cls}`;
     el.innerHTML = `<div class="note"></div><pre><code></code></pre>`;
     el.querySelector(".note")!.textContent = note;
-    el.querySelector("code")!.textContent = block.code;
+    el.querySelector("code")!.textContent = code;
   };
-  if (!block.complete) { showSource("pending", "図を受信中…"); return el; }
-  const cached = svgCache.get(block.code);
-  if (cached) { el.innerHTML = cached; return el; }
-  showSource("pending", "図を描画中…");
-  (async () => {
-    const stick = atBottom();
-    try {
-      await mermaid.parse(block.code);
-      const { svg } = await mermaid.render(`wp-diagram-${diagramSeq++}`, block.code);
-      svgCache.set(block.code, svg);
-      el.className = "diagram";
-      el.innerHTML = svg;
-    } catch (e: any) {
-      showSource("failed", "図を描けませんでした: " + String(e?.message ?? e).split("\n")[0]);
+
+  // alt や loop などは end が届くまで文法エラーになる。途中経過では閉じたことにして描く。
+  const render = async (code: string, complete: boolean): Promise<string> => {
+    const cached = svgCache.get(code);
+    if (cached) return cached;
+    let lastError: unknown;
+    for (const source of complete ? [code] : [code, code + "\nend", code + "\nend\nend"]) {
+      const t0 = performance.now();
+      const id = `wp-diagram-${diagramSeq++}`;
+      try {
+        await mermaid.parse(source);
+        const { svg } = await mermaid.render(id, source);
+        metrics.mermaid.push({ chars: source.length, ms: Math.round(performance.now() - t0), complete });
+        svgCache.set(code, svg);
+        return svg;
+      } catch (e) {
+        lastError = e;
+        document.getElementById("d" + id)?.remove();
+      }
     }
-    if (stick) toBottom();
-  })();
-  return el;
+    throw lastError;
+  };
+
+  const run = async () => {
+    if (busy) return;
+    busy = true;
+    while (next) {
+      const block = next;
+      next = null;
+      const code = block.complete ? block.code : block.drawable;
+      if (!code) { if (!drawn) showSource("pending", "図を受信中…", block.code); continue; }
+      try {
+        const svg = await render(code, block.complete);
+        const stick = atBottom();
+        el.className = "diagram";
+        el.innerHTML = svg;
+        drawn = true;
+        if (stick) toBottom();
+      } catch (e: any) {
+        // 途中経過が描けないのは普通のこと(行の途中など)。直前の図を残し、完成版が描けないときだけ知らせる。
+        if (block.complete) showSource("failed", "図を描けませんでした: " + String(e?.message ?? e).split("\n")[0], block.code);
+        else if (!drawn) showSource("pending", "図を受信中…", block.code);
+      }
+    }
+    busy = false;
+  };
+
+  return { el, update(block) { next = block; run(); } };
 }
 
 function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown): HTMLElement {
@@ -55,16 +96,24 @@ function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown)
   return el;
 }
 
+type Rendered = { key: string; el: HTMLElement; diagram?: Diagram };
+
 function renderText(i: number, el: HTMLElement, item: Extract<Item, { kind: "text" }>) {
   const blocks = splitBlocks(item.text, item.streaming);
   const prev = rendered.get(i) ?? [];
-  const next: { key: string; el: HTMLElement }[] = [];
+  const next: Rendered[] = [];
   blocks.forEach((block, j) => {
-    const key = block.kind + ":" + (block.kind === "mermaid" ? block.complete : "") + ":" + block.raw;
-    if (prev[j]?.key === key) { next.push(prev[j]); return; }
-    const child = block.kind === "mermaid" ? diagramEl(block) : markdownEl(block, blocks.links);
-    if (prev[j]) prev[j].el.replaceWith(child); else el.appendChild(child);
-    next.push({ key, el: child });
+    // 図は書きかけから完成まで同じ部品を使い続ける(作り直すと、描けていた途中経過が一瞬消える)
+    const key = block.kind === "mermaid" ? "mermaid" : "markdown:" + block.raw;
+    let entry = prev[j];
+    if (entry?.key !== key) {
+      const d = block.kind === "mermaid" ? diagram() : undefined;
+      const child = d ? d.el : markdownEl(block as Extract<Block, { kind: "markdown" }>, blocks.links);
+      if (entry) entry.el.replaceWith(child); else el.appendChild(child);
+      entry = { key, el: child, diagram: d };
+    }
+    if (block.kind === "mermaid") entry.diagram!.update(block);
+    next.push(entry);
   });
   for (let j = blocks.length; j < prev.length; j++) prev[j].el.remove();
   rendered.set(i, next);
@@ -90,9 +139,17 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   }
 }
 
+let busyTimer: any;
+
 const wp = {
   ready: Promise.resolve(),
+  metrics,
   set(i: number, item: Item) {
+    const t0 = performance.now();
+    wp.apply(i, item);
+    metrics.setMs.push(Math.round((performance.now() - t0) * 10) / 10);
+  },
+  apply(i: number, item: Item) {
     const stick = atBottom();
     document.getElementById("empty")?.remove();
     while (els.length <= i) {
@@ -111,6 +168,15 @@ const wp = {
   status(s: { busy: boolean }) {
     const stick = atBottom();
     document.body.classList.toggle("busy", s.busy);
+    // 最初の文字が届くまで数秒かかることがある。止まって見えないよう経過秒数を出す(1秒に1回だけ描き直す)。
+    clearInterval(busyTimer);
+    if (s.busy) {
+      const t0 = performance.now();
+      const label = document.getElementById("busy")!;
+      const tick = () => { label.textContent = `応答中… ${Math.floor((performance.now() - t0) / 1000)}秒`; };
+      tick();
+      busyTimer = setInterval(tick, 1000);
+    }
     if (stick) toBottom();
   },
   scrollBy(dy: number) { window.scrollBy(0, dy); },
@@ -119,3 +185,4 @@ const wp = {
   maxScroll() { return document.documentElement.scrollHeight - window.innerHeight; },
 };
 (window as any).wp = wp;
+metrics.loadMs = Math.round(performance.now());

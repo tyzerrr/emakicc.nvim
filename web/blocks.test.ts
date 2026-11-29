@@ -24,6 +24,24 @@ describe("発言をブロックに分ける", () => {
     expect(blocks[0]).toMatchObject({ kind: "mermaid", complete: false });
   });
 
+  test("書きかけのmermaidは、書き終わった行までを途中経過として描ける", () => {
+    const blocks = splitBlocks("```mermaid\nsequenceDiagram\n  A->>B: hi\n  B-->>A: he", true);
+
+    expect(blocks[0]).toMatchObject({ drawable: "sequenceDiagram\n  A->>B: hi" });
+  });
+
+  test("最後の行が改行で終わっていれば、その行も途中経過に含める", () => {
+    const blocks = splitBlocks("```mermaid\nsequenceDiagram\n  A->>B: hi\n", true);
+
+    expect(blocks[0]).toMatchObject({ drawable: "sequenceDiagram\n  A->>B: hi" });
+  });
+
+  test("図の種類の行しか届いていない間は、描けるものがない", () => {
+    expect(splitBlocks("```mermaid\nsequenceDia", true)[0]).toMatchObject({ drawable: null });
+    expect(splitBlocks("```mermaid\nsequenceDiagram\n", true)[0]).toMatchObject({ drawable: null });
+    expect(splitBlocks("```mermaid\nsequenceDiagram\n  A->>B", true)[0]).toMatchObject({ drawable: null });
+  });
+
   test("応答が終わっていれば、閉じていないmermaidも完成として扱う", () => {
     const blocks = splitBlocks("```mermaid\nflowchart LR\n  A-->B", false);
 

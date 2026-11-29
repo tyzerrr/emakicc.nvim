@@ -9,6 +9,7 @@ export class ClaudeSession {
   private requestSeq = 0;
   onEvent: (event: any) => void = () => {};
   onExit: (code: number | null, stderr: string) => void = () => {};
+  onSpawn: () => void = () => {};
 
   constructor(private opts: ClaudeOptions) {}
 
@@ -32,7 +33,12 @@ export class ClaudeSession {
     });
     proc.on("exit", (code) => { if (this.proc === proc) this.proc = null; this.onExit(code, stderr); });
     this.proc = proc;
+    this.onSpawn();
     return proc;
+  }
+
+  start() {
+    this.ensure();
   }
 
   private write(msg: any) {
