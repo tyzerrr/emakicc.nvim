@@ -5,7 +5,7 @@ import mermaid from "mermaid";
 import DOMPurify from "dompurify";
 import { splitBlocks, type Block } from "./blocks";
 import { createViewer } from "./viewer-ui";
-import { cssVariables, mermaidConfig, type Palette } from "./theme";
+import { cssVariables, DEFAULT_PALETTE, mergePalette, mermaidConfig, type Palette } from "./theme";
 import type { Item } from "../host/conversation";
 
 function configureMermaid(palette: Palette | null) {
@@ -13,6 +13,11 @@ function configureMermaid(palette: Palette | null) {
   mermaid.initialize({ startOnLoad: false, securityLevel: "strict", fontFamily: "-apple-system, 'Hiragino Sans', sans-serif", ...mermaidConfig(palette) });
 }
 configureMermaid(null);
+let palette = DEFAULT_PALETTE;
+
+// mermaid は図を描くとき、大きさを測るための下書きをページに置く。会話の流れの中に置かれると
+// ページが伸びて表示位置がずれ、下書きが一瞬見えてしまうので、流れの外の見えない場所を渡す。
+const sketch = document.getElementById("sketch")!;
 
 const chat = document.getElementById("chat")!;
 
@@ -89,13 +94,13 @@ function diagram(): Diagram {
       const id = `emakicc-diagram-${diagramSeq++}`;
       try {
         await mermaid.parse(source);
-        const { svg } = await mermaid.render(id, source);
+        const { svg } = await mermaid.render(id, source, sketch);
         metrics.mermaid.push({ chars: source.length, ms: Math.round(performance.now() - t0), complete });
         svgCache.set(code, svg);
         return svg;
       } catch (e) {
         lastError = e;
-        document.getElementById("d" + id)?.remove();
+        sketch.replaceChildren();
       }
     }
     throw lastError;
@@ -190,11 +195,11 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
 const notify = (message: unknown) => (window as any).emakiccNotify?.(JSON.stringify(message));
 const viewer = createViewer((open) => notify({ event: "viewer", open }));
 
-// 画面の中央にいちばん近い図を返す(キー操作で拡大するときの対象)
+// 画面の中央にいちばん近い図を返す(キー操作で拡大するときの対象)。裏に隠れている会話の図は対象にしない。
 function nearestDiagram(): SVGSVGElement | null {
   const mid = window.innerHeight / 2;
   let best: SVGSVGElement | null = null, bestDistance = Infinity;
-  document.querySelectorAll<SVGSVGElement>(".diagram-box.drawn .diagram > svg").forEach((svg) => {
+  tabOf(activeTab).root.querySelectorAll<SVGSVGElement>(".diagram-box.drawn .diagram > svg").forEach((svg) => {
     const r = svg.getBoundingClientRect();
     const distance = r.top <= mid && r.bottom >= mid ? 0 : Math.min(Math.abs(r.top - mid), Math.abs(r.bottom - mid));
     if (distance < bestDistance) { best = svg; bestDistance = distance; }
@@ -277,7 +282,10 @@ const emakicc = {
     tabs.delete(id);
   },
   // Neovimのカラースキームに合わせる。図は色を埋め込んだ画像なので、描き直さないと古い色のまま残る。
-  theme(palette: Palette) {
+  theme(input: unknown) {
+    const next = mergePalette(palette, input);
+    if (!next) return;
+    palette = next;
     const style = document.documentElement.style;
     for (const [name, value] of Object.entries(cssVariables(palette))) style.setProperty(name, value);
     configureMermaid(palette);

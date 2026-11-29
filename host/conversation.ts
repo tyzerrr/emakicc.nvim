@@ -10,6 +10,8 @@ export type Item =
 export type Conversation = {
   items: Item[];
   busy: boolean;
+  // まだ答えが返っていない質問の数。応答を待たずに続けて質問されることがある。
+  pending: number;
   // 待っている間に見せる状態。waiting: 次の出力待ち / thinking: 考え中 / writing: 出力中 / tool:<名前>: ツール実行中
   activity: string | null;
   sessionId?: string;
@@ -20,11 +22,12 @@ export type Conversation = {
 };
 
 export function create(): Conversation {
-  return { items: [], busy: false, activity: null, blocks: new Map(), streamedMessages: new Set() };
+  return { items: [], busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set() };
 }
 
 export function addUser(c: Conversation, text: string): number[] {
   c.items.push({ kind: "user", text });
+  c.pending++;
   c.busy = true;
   c.activity = "waiting";
   return [c.items.length - 1];
@@ -85,6 +88,12 @@ function onStream(c: Conversation, ev: any): number[] {
   return [];
 }
 
+// Claude Code が落ちたとき。待っている質問にはもう答えが返らないので、まとめて打ち切る。
+export function fail(c: Conversation, text: string): number[] {
+  c.pending = 1;
+  return apply(c, { type: "result", is_error: true, result: text });
+}
+
 export function apply(c: Conversation, msg: any): number[] {
   if (msg.type === "system" && msg.subtype === "init") {
     c.sessionId = msg.session_id;
@@ -93,8 +102,9 @@ export function apply(c: Conversation, msg: any): number[] {
   }
   if (msg.type === "result") {
     const changed: number[] = [];
-    c.busy = false;
-    c.activity = null;
+    c.pending = Math.max(0, c.pending - 1);
+    c.busy = c.pending > 0;
+    c.activity = c.busy ? "waiting" : null;
     c.items.forEach((item, i) => {
       if (item.kind === "text" && item.streaming) { item.streaming = false; changed.push(i); }
     });

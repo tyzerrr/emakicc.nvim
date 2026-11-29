@@ -32,6 +32,7 @@ export function loadTranscript(lines: string[]): Conversation {
     else apply(c, { type: e.type, parent_tool_use_id: null, message: e.message });
   }
   c.busy = false;
+  c.pending = 0;
   c.activity = null;
   return c;
 }

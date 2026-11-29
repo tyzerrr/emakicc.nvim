@@ -1,0 +1,234 @@
+#!/usr/bin/env bun
+// e2eテスト用の、Claude Code の代役。本物と同じ引数と入出力(1行1イベントのJSON)で動き、決まった応答を返す。
+// 本物はネットワークと課金が絡み、応答も毎回変わるので、テストではこれに差し替える。
+//
+// 応答の内容は、質問に含まれる「scenario:<名前>」で選ぶ(なければ質問をそのまま返す)。
+// 環境変数: FAKE_CLAUDE_LOG (起動時の引数や受け取った質問を1行ずつ書き出す先)、FAKE_CLAUDE_DELAY_MS (出力の間隔)、
+//          FAKE_CLAUDE_REPLIES (質問に合う応答を並べたJSON。[{ "match": 正規表現, "text": 応答, "delay": 間隔ms }]。デモ動画で使う)
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
+const argv = process.argv.slice(2);
+const option = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
+const DELAY = Number(process.env.FAKE_CLAUDE_DELAY_MS ?? 5);
+const MODEL = process.env.FAKE_CLAUDE_MODEL ?? "fake-claude-1";
+
+const log = (entry: Record<string, unknown>) => {
+  if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, ...entry }) + "\n");
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const emit = (event: Record<string, unknown>) => process.stdout.write(JSON.stringify(event) + "\n");
+
+// ---- セッションと会話の記録 ----
+const resume = option("--resume");
+const fork = argv.includes("--fork-session");
+const sessionId = resume && !fork ? resume : option("--session-id") ?? crypto.randomUUID();
+const transcript = (id: string) => join(homedir(), ".claude", "projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"), `${id}.jsonl`);
+
+log({ event: "start", argv, cwd: process.cwd(), sessionId });
+if (resume && !existsSync(transcript(resume))) {
+  process.stderr.write(`No conversation found with session ID: ${resume}\n`);
+  log({ event: "exit", code: 1 });
+  process.exit(1);
+}
+// 本物も、すでに記録のあるIDで新しく始めようとすると断る(続けるには --resume を使う)
+if (!resume && option("--session-id") && existsSync(transcript(sessionId))) {
+  process.stderr.write(`Error: Session ID ${sessionId} is already in use.\n`);
+  log({ event: "exit", code: 1 });
+  process.exit(1);
+}
+if (resume && fork) {
+  mkdirSync(dirname(transcript(sessionId)), { recursive: true });
+  copyFileSync(transcript(resume), transcript(sessionId));
+}
+
+function record(entry: Record<string, unknown>) {
+  mkdirSync(dirname(transcript(sessionId)), { recursive: true });
+  appendFileSync(transcript(sessionId), JSON.stringify({ isSidechain: false, sessionId, ...entry }) + "\n");
+}
+
+function pastPrompts(): string[] {
+  if (!existsSync(transcript(sessionId))) return [];
+  return readFileSync(transcript(sessionId), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
+    .filter((e) => e.type === "user" && typeof e.message?.content === "string").map((e) => e.message.content);
+}
+
+// ---- 応答の組み立て ----
+type Block =
+  | { type: "text"; chunks: string[]; delay?: number }
+  | { type: "thinking"; text: string }
+  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean };
+type Reply = { messages: Block[][]; error?: string; crash?: boolean; streamed?: boolean };
+
+const DIAGRAM = [
+  "```mermaid\n", "sequenceDiagram\n", "    participant U as ユーザー\n", "    participant A as API\n",
+  "    U->>A: ログイン\n", "    alt 成功\n", "        A-->>U: 200\n", "    else 失敗\n", "        A-->>U: 401\n", "    end\n", "```\n",
+];
+
+// 用意された応答のうち、質問に合う最初のものを、数語ずつ流す
+function scripted(prompt: string): Reply | null {
+  if (!process.env.FAKE_CLAUDE_REPLIES) return null;
+  const replies: { match: string; text: string; delay?: number }[] = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_REPLIES, "utf8"));
+  const found = replies.find((r) => new RegExp(r.match, "i").test(prompt));
+  if (!found) return null;
+  const words = found.text.split(/(?<=\s)/);
+  const chunks: string[] = [];
+  for (let i = 0; i < words.length; i += 3) chunks.push(words.slice(i, i + 3).join(""));
+  return { messages: [[{ type: "text", chunks, delay: found.delay ?? 40 }]] };
+}
+
+function reply(prompt: string, history: string[]): Reply {
+  const fromFile = scripted(prompt);
+  if (fromFile) return fromFile;
+  const scenario = prompt.match(/scenario:([a-z-]+)/)?.[1];
+  const text = (...chunks: string[]): Block => ({ type: "text", chunks });
+  switch (scenario) {
+    case "diagram":
+      return { messages: [[{ type: "text", chunks: ["認証の流れです。\n\n", ...DIAGRAM, "\n以上です。\n"], delay: Number(prompt.match(/delay:(\d+)/)?.[1] ?? DELAY) }]] };
+    case "flowchart":
+      return { messages: [[text("```mermaid\nflowchart LR\n  A[受付] --> B[検証]\n  B --> C[発行]\n```\n")]] };
+    case "wide": {
+      const lines = Array.from({ length: 14 }, (_, i) => `  N${i}[サービス${i}] --> N${i + 1}[サービス${i + 1}]\n`);
+      return { messages: [[text("```mermaid\nflowchart LR\n", ...lines, "```\n")]] };
+    }
+    case "broken-diagram":
+      return { messages: [[text("```mermaid\nsequenceDiagram\n    これは図ではない ->>> ???\n```\n")]] };
+    case "slow":
+      return { messages: [[{ type: "text", chunks: Array.from({ length: 50 }, (_, i) => `ゆっくり${i} `), delay: 100 }]] };
+    case "long":
+      return { messages: [[text(...Array.from({ length: 80 }, (_, i) => `段落 ${i + 1}。これは長い応答の一部です。\n\n`))]] };
+    case "code":
+      return { messages: [[text("```ts\n// 足し算\nexport function add(a: number, b: number): number {\n  return a + b;\n}\n```\n")]] };
+    case "table":
+      return { messages: [[text("| 名前 | 値 |\n|---|---|\n| a | 1 |\n| b | 2 |\n")]] };
+    case "markdown":
+      return { messages: [[text("# 見出し1\n\n## 見出し2\n\n本文と `コード` と [リンク](https://example.com)。\n\n- 項目A\n- 項目B\n\n> 引用\n")]] };
+    case "xss":
+      return { messages: [[text('前<script>window.__pwned = "script"</script><img src="x" onerror="window.__pwned = \'img\'"><a href="javascript:window.__pwned=1">link</a>後\n')]] };
+    case "thinking":
+      return { messages: [[{ type: "thinking", text: "考えています" }, text("考えた結果です。")]] };
+    case "tool":
+      return { messages: [
+        [text("ファイルを読みます。"), { type: "tool_use", name: "Read", input: { file_path: "src/auth.ts" }, result: "export const a = 1" }],
+        [{ type: "tool_use", name: "Bash", input: { command: "bun test" }, result: "1 fail", isError: true }],
+        [text("読み終わりました。")],
+      ] };
+    case "nostream":
+      return { messages: [[text("ストリームなしの応答です。")]], streamed: false };
+    case "fail":
+      return { messages: [[text("途中まで")]], error: "API Error: 529 Overloaded" };
+    case "crash":
+      return { messages: [[text("落ちる直前")]], crash: true };
+    case "history":
+      return { messages: [[text(`これまでの質問: ${history.join(" / ")}`)]] };
+    case "empty":
+      return { messages: [[]] };
+    default:
+      return { messages: [[text("こたえ: ", prompt.slice(0, Math.ceil(prompt.length / 2)), prompt.slice(Math.ceil(prompt.length / 2)))]] };
+  }
+}
+
+// ---- 1回のやり取り ----
+let interrupted = false;
+let messageSeq = 0;
+let initialized = false;
+
+const stream = (event: Record<string, unknown>) => emit({ type: "stream_event", event, session_id: sessionId, parent_tool_use_id: null });
+
+async function turn(prompt: string) {
+  log({ event: "prompt", text: prompt, sessionId });
+  const history = pastPrompts();
+  record({ type: "user", message: { role: "user", content: prompt } });
+  interrupted = false;
+  if (!initialized) {
+    initialized = true;
+    emit({ type: "system", subtype: "init", session_id: sessionId, model: MODEL, cwd: process.cwd() });
+  }
+  const r = reply(prompt, history);
+  let last = "";
+  for (const blocks of r.messages) {
+    if (interrupted) break;
+    const id = `msg_fake_${process.pid}_${++messageSeq}`;
+    const content: any[] = [];
+    if (r.streamed !== false) stream({ type: "message_start", message: { id, role: "assistant", model: MODEL, content: [] } });
+    for (const [index, block] of blocks.entries()) {
+      if (interrupted) break;
+      if (block.type === "text") {
+        let sent = "";
+        if (r.streamed !== false) stream({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
+        for (const chunk of block.chunks) {
+          if (interrupted) break;
+          await sleep(block.delay ?? DELAY);
+          sent += chunk;
+          if (r.streamed !== false) stream({ type: "content_block_delta", index, delta: { type: "text_delta", text: chunk } });
+        }
+        if (r.streamed !== false) stream({ type: "content_block_stop", index });
+        content.push({ type: "text", text: sent });
+        last = sent;
+      } else if (block.type === "thinking") {
+        stream({ type: "content_block_start", index, content_block: { type: "thinking", thinking: "" } });
+        await sleep(DELAY);
+        stream({ type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: block.text } });
+        stream({ type: "content_block_stop", index });
+        content.push({ type: "thinking", thinking: block.text });
+      } else {
+        const toolId = `toolu_fake_${process.pid}_${messageSeq}_${index}`;
+        const json = JSON.stringify(block.input);
+        stream({ type: "content_block_start", index, content_block: { type: "tool_use", id: toolId, name: block.name, input: {} } });
+        await sleep(DELAY);
+        // 本物も引数を細切れに送ってくる
+        stream({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: json.slice(0, 5) } });
+        stream({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: json.slice(5) } });
+        stream({ type: "content_block_stop", index });
+        content.push({ type: "tool_use", id: toolId, name: block.name, input: block.input });
+      }
+    }
+    if (r.crash) {
+      process.stderr.write("fake-claude: crashed on purpose\n");
+      log({ event: "exit", code: 3 });
+      process.exit(3);
+    }
+    if (r.streamed !== false) stream({ type: "message_stop" });
+    const message = { id, type: "message", role: "assistant", model: MODEL, content };
+    emit({ type: "assistant", message, session_id: sessionId, parent_tool_use_id: null });
+    record({ type: "assistant", message });
+    for (const [index, block] of blocks.entries()) {
+      if (block.type !== "tool_use" || interrupted) continue;
+      await sleep(DELAY);
+      const result = { role: "user", content: [{ type: "tool_result", tool_use_id: content[index].id, content: block.result, is_error: block.isError === true }] };
+      emit({ type: "user", message: result, session_id: sessionId, parent_tool_use_id: null });
+      record({ type: "user", message: result });
+    }
+  }
+  if (interrupted) log({ event: "interrupted", sessionId });
+  const failed = r.error !== undefined && !interrupted;
+  emit({
+    type: "result", subtype: failed || interrupted ? "error_during_execution" : "success", is_error: failed,
+    result: failed ? r.error : last, session_id: sessionId, duration_api_ms: 1, ttft_ms: 1,
+  });
+}
+
+// 質問は届いた順に1つずつ処理する。中断の要求だけは、処理の途中でも受け付ける。
+let queue: Promise<void> = Promise.resolve();
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d.toString();
+  let i;
+  while ((i = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
+      log({ event: "interrupt", sessionId });
+      interrupted = true;
+      emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id } });
+    } else if (msg.type === "user") {
+      const content = msg.message?.content;
+      queue = queue.then(() => turn(typeof content === "string" ? content : JSON.stringify(content)));
+    }
+  }
+});
+process.stdin.on("end", () => { log({ event: "exit", code: 0 }); process.exit(0); });
+process.on("SIGTERM", () => { log({ event: "exit", signal: "SIGTERM" }); process.exit(143); });

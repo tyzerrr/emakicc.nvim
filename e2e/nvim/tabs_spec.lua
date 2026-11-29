@@ -1,0 +1,333 @@
+-- 会話のタブ: 新規・切り替え・閉じる・引き継ぎ・再開
+local T = require("e2e")
+local emakicc = require("emakicc")
+
+local function tab_ids()
+	return vim.tbl_map(function(t)
+		return t.id
+	end, T.stats().tabs)
+end
+
+local function starts()
+	return vim.tbl_filter(function(e)
+		return e.event == "start"
+	end, T.claude_log())
+end
+
+-- 過去のセッションの記録を、Claude Code が保存する場所に置く
+local function write_transcript(id, prompts, age_seconds)
+	local dir = vim.env.HOME .. "/.claude/projects/" .. vim.fn.getcwd():gsub("[^a-zA-Z0-9]", "-")
+	vim.fn.mkdir(dir, "p")
+	local lines = {}
+	for i, prompt in ipairs(prompts) do
+		table.insert(lines, vim.json.encode({ type = "user", isSidechain = false, message = { role = "user", content = prompt } }))
+		table.insert(lines, vim.json.encode({ type = "assistant", isSidechain = false, message = { id = id .. i, role = "assistant", content = { { type = "text", text = "過去の答え" .. i } } } }))
+	end
+	local path = dir .. "/" .. id .. ".jsonl"
+	vim.fn.writefile(lines, path)
+	local at = os.time() - (age_seconds or 0)
+	vim.uv.fs_utime(path, at, at)
+	return path
+end
+
+T.describe("タブ", function()
+	T.it("<leader>an で新しい会話を始め、タブが増えて入力欄に移る", function()
+		T.open()
+		T.ask("一つ目の会話")
+		T.normal()
+
+		T.keys(" an")
+
+		T.eq({ "1", "2" }, tab_ids(), "タブ")
+		T.eq("2", T.stats().active_tab, "新しいタブを表示")
+		T.wait(function() return #T.items() == 0 end, "空の会話")
+		T.eq("i", vim.api.nvim_get_mode().mode, "入力欄で打ち始められる")
+		T.eq(T.wins().input, vim.api.nvim_get_current_win(), "入力欄にいる")
+	end)
+
+	T.it("]a と [a でタブを行き来し、会話画面もその会話に切り替わる", function()
+		T.open()
+		T.ask("Aの会話")
+		emakicc.new_session()
+		T.ask("Bの会話")
+		T.normal()
+
+		T.keys("[a")
+		T.wait(function() return T.texts()[1] == "Aの会話" end, "Aを表示")
+		T.eq("1", T.stats().active_tab, "表示中のタブ")
+		T.keys("]a")
+		T.wait(function() return T.texts()[1] == "Bの会話" end, "Bを表示")
+		T.keys("]a")
+		T.wait(function() return T.texts()[1] == "Aの会話" end, "端まで行ったら先頭へ戻る")
+	end)
+
+	T.it("タブが1つしかないときは、行き来のキーは何もしない", function()
+		T.open()
+		T.ask("唯一の会話")
+		T.normal()
+
+		T.keys("]a")
+		T.keys("[a")
+
+		T.eq("1", T.stats().active_tab, "表示中のタブ")
+		T.eq({ "唯一の会話", "こたえ: 唯一の会話" }, T.texts(), "会話")
+	end)
+
+	T.it("タブの見出しに、番号と最初の質問を出し、表示中のタブを強調する", function()
+		T.open()
+		T.ask("最初の質問")
+		emakicc.new_session()
+		local long = "とても長い質問でタブの見出しに収まらないくらい長い質問"
+		T.ask(long)
+
+		local bar = T.winbar()
+		T.contains(bar, "%#TabLine# 1 最初の質問 ")
+		T.contains(bar, "%#TabLineSel# 2 " .. vim.fn.strcharpart(long, 0, 20) .. "… ", "20文字で切って…を付ける")
+	end)
+
+	T.it("質問は、表示中のタブの会話にだけ届く", function()
+		T.open()
+		T.ask("Aへの質問")
+		emakicc.new_session()
+		T.ask("Bへの質問")
+
+		emakicc.prev_tab()
+		T.wait(function() return T.texts()[1] == "Aへの質問" end, "Aを表示")
+		T.ask("Aへの続き")
+
+		T.eq({ "Aへの質問", "こたえ: Aへの質問", "Aへの続き", "こたえ: Aへの続き" }, T.texts(), "Aの会話")
+		emakicc.next_tab()
+		T.wait(function() return T.texts()[1] == "Bへの質問" end, "Bを表示")
+		T.eq({ "Bへの質問", "こたえ: Bへの質問" }, T.texts(), "Bの会話")
+	end)
+
+	T.it("裏のタブで応答が終わったら✓を付け、そのタブを見たら消す", function()
+		T.open()
+		emakicc.prompt("scenario:slow")
+		emakicc.new_session()
+		T.wait(function() return T.stats().tabs[1].busy == true end, "裏のタブは応答中")
+		T.contains(T.winbar(), "待機中", "表示中のタブは待機中")
+
+		emakicc.prev_tab()
+		emakicc.interrupt()
+		emakicc.next_tab()
+		T.wait(function() return T.stats().tabs[1].status == "done" end, "裏での完了")
+		T.contains(T.winbar(), "✓")
+
+		emakicc.prev_tab()
+		T.wait(function() return not T.winbar():find("✓", 1, true) end, "見たら消える")
+	end)
+
+	T.it("表示中のタブが応答中なら「応答中」、切り替えた先が待機中なら「待機中」を出す", function()
+		T.open()
+		emakicc.prompt("scenario:slow")
+		T.wait(function() return T.winbar():find("応答中", 1, true) end, "応答中")
+
+		emakicc.new_session()
+		T.contains(T.winbar(), "待機中")
+		emakicc.prev_tab()
+		T.contains(T.winbar(), "応答中")
+
+		emakicc.interrupt()
+		T.idle()
+	end)
+
+	T.it("<leader>ax で確認のうえタブを閉じ、隣のタブを表示する", function()
+		T.open()
+		T.ask("残す会話")
+		emakicc.new_session()
+		T.ask("閉じる会話")
+		T.normal()
+
+		T.keys(" ax", 200)
+		T.keys("y", 300)
+
+		T.eq({ "1" }, tab_ids(), "タブ")
+		T.wait(function() return T.texts()[1] == "残す会話" end, "残ったタブを表示")
+		T.ok(T.wins().pane, "会話画面は出たまま")
+	end)
+
+	T.it("確認で「いいえ」を選んだら閉じない", function()
+		T.open()
+		T.ask("閉じない会話")
+		T.normal()
+
+		T.keys(" ax", 200)
+		T.keys("n", 300)
+
+		T.eq({ "1" }, tab_ids(), "タブ")
+		T.eq({ "閉じない会話", "こたえ: 閉じない会話" }, T.texts(), "会話")
+	end)
+
+	T.it("タブを閉じると、その会話の Claude Code を終了する", function()
+		T.open()
+		emakicc.new_session()
+		T.ask("閉じる会話")
+		local closing
+		for _, e in ipairs(T.claude_log()) do
+			if e.event == "prompt" and e.text == "閉じる会話" then
+				closing = e.pid
+			end
+		end
+
+		emakicc.close_tab({ force = true })
+
+		T.wait(function() return vim.uv.kill(closing, 0) ~= 0 end, "Claude Code の終了")
+	end)
+
+	T.it("最後のタブを閉じると会話画面を隠し、次に出したときは新しい会話から始まる", function()
+		T.open()
+		T.ask("最後の会話")
+
+		emakicc.close_tab({ force = true })
+		T.eq(nil, T.wins().pane, "会話画面")
+		T.eq({}, tab_ids(), "タブ")
+
+		emakicc.toggle()
+		T.wait(function() return T.wins().pane and #T.stats().tabs == 1 end, "新しいタブ")
+		T.wait(function() return #T.items() == 0 end, "空の会話")
+		T.ask("新しい会話")
+		T.eq({ "新しい会話", "こたえ: 新しい会話" }, T.texts(), "会話")
+	end)
+
+	T.it("会話画面を開いていないときの <leader>an は、開いて最初の会話を始める", function()
+		T.keys(" an")
+		T.wait(function() return T.stats() and T.stats().ready end, "準備", 20000)
+
+		T.eq({ "1" }, tab_ids(), "タブ")
+	end)
+end)
+
+T.describe("会話の引き継ぎ", function()
+	T.it("<leader>ad で、今の会話の中身を引き継いだ別のタブを作る", function()
+		T.open()
+		T.ask("合言葉はみかん42")
+		T.normal()
+
+		T.keys(" ad")
+		T.wait(function() return #T.stats().tabs == 2 and #T.items() == 2 end, "引き継いだ会話の表示")
+
+		T.eq({ "合言葉はみかん42", "こたえ: 合言葉はみかん42" }, T.texts(), "元の会話が見える")
+		T.contains(T.winbar(), "2⑂ 合言葉はみかん42", "引き継いだ印と、元の見出し")
+		T.ask("scenario:history")
+		T.eq("これまでの質問: 合言葉はみかん42", T.texts()[4], "Claude も元の会話を覚えている")
+	end)
+
+	T.it("引き継いだ側で質問しても、元の会話は変わらない", function()
+		T.open()
+		T.ask("元の質問")
+		emakicc.fork_session()
+		T.wait(function() return #T.items() == 2 end, "引き継いだ会話の表示")
+		T.ask("引き継いだ側だけの質問")
+
+		emakicc.prev_tab()
+		T.wait(function() return #T.items() == 2 end, "元の会話")
+		T.ask("scenario:history")
+
+		T.eq("これまでの質問: 元の質問", T.texts()[4], "元の会話は、引き継いだ側の質問を知らない")
+	end)
+
+	T.it("Claude Code を、元のセッションから分岐する引数で起動する", function()
+		T.open()
+		T.ask("分岐の確認")
+		local source = T.stats().tabs[1].session_id
+		local before = #starts()
+
+		emakicc.fork_session()
+		T.wait(function() return #starts() == before + 1 end, "Claude Code の起動")
+
+		local argv = starts()[before + 1].argv
+		local forked = T.stats().tabs[2].session_id
+		T.ok(forked ~= source, "別のセッションID")
+		T.eq({ "--resume", source, "--fork-session", "--session-id", forked }, vim.list_slice(argv, 8, 12), "分岐の引数")
+	end)
+
+	T.it("まだ何も質問していない会話は引き継げない", function()
+		T.open()
+		T.normal()
+
+		T.keys(" ad")
+
+		T.notified("引き継ぎ元の会話がまだありません")
+		T.eq({ "1" }, tab_ids(), "タブ")
+	end)
+
+	T.it("会話画面を開いていないときは、引き継げないことを知らせる", function()
+		T.keys(" ad")
+
+		T.notified("引き継ぎ元の会話がまだありません")
+		T.eq(nil, T.stats(), "会話画面は開かない")
+	end)
+end)
+
+T.describe("過去のセッションの再開", function()
+	-- 一覧に、ほかのテストで作られた会話の記録が混ざらないようにする
+	T.before_each(function()
+		for _, path in ipairs(vim.fn.glob(vim.env.HOME .. "/.claude/projects/*/*.jsonl", false, true)) do
+			vim.fn.delete(path)
+		end
+	end)
+
+	T.it("<leader>ar で一覧から選ぶと、その会話を表示した新しいタブができる", function()
+		write_transcript("aaaaaaaa-0000-0000-0000-000000000001", { "古い質問" }, 7200)
+		write_transcript("aaaaaaaa-0000-0000-0000-000000000002", { "新しい質問", "二つ目" }, 60)
+		T.open()
+		T.normal()
+
+		T.keys(" ar", 600)
+		-- 一覧は新しい順。2番目(古いほう)を選ぶ
+		T.keys("2<CR>", 300)
+		T.wait(function() return #T.stats().tabs == 2 and #T.items() == 2 end, "再開した会話の表示")
+
+		T.eq({ "古い質問", "過去の答え1" }, T.texts(), "過去の会話")
+		T.contains(T.winbar(), "2 古い質問")
+		T.eq("aaaaaaaa-0000-0000-0000-000000000001", T.stats().tabs[2].session_id, "同じセッションを続ける")
+	end)
+
+	T.it("再開した会話で質問すると、Claude は過去のやり取りを覚えている", function()
+		write_transcript("bbbbbbbb-0000-0000-0000-000000000001", { "前回の質問" }, 60)
+		T.open()
+		T.normal()
+		local before = #starts()
+
+		T.keys(" ar", 600)
+		T.keys("1<CR>", 300)
+		T.wait(function() return #T.stats().tabs == 2 and #T.items() == 2 end, "再開した会話の表示")
+		T.ask("scenario:history")
+
+		T.eq("これまでの質問: 前回の質問", T.texts()[4], "過去の質問を覚えている")
+		local argv = starts()[before + 1].argv
+		T.eq({ "--resume", "bbbbbbbb-0000-0000-0000-000000000001" }, vim.list_slice(argv, 8, 9), "再開の引数")
+		T.ok(not vim.tbl_contains(argv, "--session-id"), "新しいIDは付けない")
+	end)
+
+	T.it("会話画面を開いていないときは、空のタブを作らずに、選んだ会話だけを開く", function()
+		write_transcript("cccccccc-0000-0000-0000-000000000001", { "閉じた状態からの再開" }, 60)
+
+		T.keys(" ar", 1500)
+		T.keys("1<CR>", 300)
+		T.wait(function() return T.stats() and #T.stats().tabs == 1 and #T.items() == 2 end, "再開した会話の表示", 20000)
+
+		T.eq({ "閉じた状態からの再開", "過去の答え1" }, T.texts(), "過去の会話")
+	end)
+
+	T.it("一覧で何も選ばなければ、タブは増えない", function()
+		write_transcript("dddddddd-0000-0000-0000-000000000001", { "選ばれない会話" }, 60)
+		T.open()
+		T.normal()
+
+		T.keys(" ar", 600)
+		T.keys("<Esc>", 300)
+
+		T.eq({ "1" }, tab_ids(), "タブ")
+	end)
+
+	T.it("再開できるセッションがなければ、そのことを知らせる", function()
+		T.open()
+
+		emakicc.resume_session()
+
+		T.notified("再開できるセッションがありません")
+		T.eq({ "1" }, tab_ids(), "タブ")
+	end)
+end)

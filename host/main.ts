@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { ClaudeSession } from "./claude";
-import { addUser, apply, create, type Conversation } from "./conversation";
+import { addUser, apply, create, fail, type Conversation } from "./conversation";
 import { listSessions, loadTranscript, readTranscript } from "./transcript";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 
@@ -73,6 +73,19 @@ function onShown(n: number) {
 
 // ページからの知らせ(拡大ビューアの開閉など)はNeovimへそのまま渡す
 host.onNotify = (message) => send({ type: "page", ...message });
+host.onSpawn = (pid, profile) => send({ type: "chrome", pid, profile });
+// Chromeがなければ何も描けない。壊れた画面を残さないよう、理由を知らせて終了する(Neovim側が会話画面を閉じる)。
+function fatal(message: string) {
+  send({ type: "fatal", message });
+  shutdown(1);
+}
+host.onExit = (reason) => fatal(`${reason}。もう一度開いてください。`);
+
+// 想定していない失敗でホストが黙って落ちると、会話画面が固まったまま理由が分からない。知らせて動き続ける。
+process.on("uncaughtException", (e) => send({ type: "error", message: String(e?.stack ?? e) }));
+process.on("unhandledRejection", (e: any) => send({ type: "error", message: String(e?.stack ?? e) }));
+// どんな終わり方でもChromeを残さない
+process.on("exit", () => host.killNow());
 
 // ---- 会話(タブごとに1つ) ----
 type Session = {
@@ -86,6 +99,8 @@ type Session = {
   pendingRecvAt?: number;
   pendingVisual: boolean;
   turn: TurnRecord | null;
+  // 閉じた後にも、止めたClaudeの最後の出力が届くことがある。それを画面に出すと、消した会話の表示が復活してしまう。
+  closed: boolean;
 };
 const sessions = new Map<string, Session>();
 let chat: { cwd: string; claude?: string; appendSystemPrompt?: string; prewarm?: boolean } | null = null;
@@ -97,7 +112,7 @@ async function flush(s: Session) {
   if (s.flushing) return;
   s.flushing = true;
   const c = s.conversation;
-  while (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity) {
+  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity)) {
     const indexes = [...s.dirty].sort((a, b) => a - b);
     s.dirty.clear();
     let update: Update | null = null;
@@ -123,6 +138,7 @@ async function flush(s: Session) {
 }
 
 function mark(s: Session, indexes: number[], visual = true) {
+  if (s.closed) return;
   if (indexes.length) { s.pendingRecvAt ??= now(); s.pendingVisual ||= visual; }
   for (const i of indexes) s.dirty.add(i);
   flush(s);
@@ -149,14 +165,15 @@ function newSession(msg: { tab: string; sessionId?: string; resume?: string; for
   if (!chat || sessions.has(msg.tab)) return;
   const conversation = msg.loadFrom ? loadTranscript(readTranscript(chat.cwd, msg.loadFrom)) : create();
   const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt });
-  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, pendingVisual: false, turn: null };
+  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, pendingVisual: false, turn: null, closed: false };
   sessions.set(msg.tab, s);
   claude.onSpawn = () => { startup.claudeSpawnAt ??= now(); };
   claude.onEvent = (event) => onClaudeEvent(s, event);
   claude.onExit = (code, stderr) => {
     if (!conversation.busy) return;
     // 応答の途中でプロセスが落ちたら、待ち続けないように理由を出して終わらせる
-    onClaudeEvent(s, { type: "result", is_error: true, result: `claude が終了しました (code ${code})\n${stderr}`.trim() });
+    if (s.turn && !s.turn.resultAt) s.turn.resultAt = now();
+    mark(s, fail(conversation, (code === null ? stderr : `claude が終了しました (code ${code})\n${stderr}`).trim()));
   };
   // 起動(設定の読み込みやフックの実行)に数秒かかるので、最初の質問を待たずに始めておく
   if (chat.prewarm !== false) claude.start();
@@ -180,6 +197,7 @@ async function openSession(msg: any) {
 async function closeSession(tab: string) {
   const s = sessions.get(tab);
   if (!s) return;
+  s.closed = true;
   s.claude.stop();
   sessions.delete(tab);
   if (active === tab) active = null;
@@ -210,7 +228,12 @@ async function handle(msg: any) {
   switch (msg.type) {
     case "open": {
       const t0 = now();
-      await host.start({ url: msg.url, width: msg.width, height: msg.height, dpr: msg.dpr });
+      try {
+        await host.start({ url: msg.url, width: msg.width, height: msg.height, dpr: msg.dpr });
+      } catch (e: any) {
+        fatal(String(e?.message ?? e));
+        break;
+      }
       await host.eval("window.emakicc && emakicc.ready", true);
       // 画面を送り始める前に色を合わせる(既定の色の画面が一瞬見えるのを避ける)
       if (msg.theme) await setTheme(msg.theme);
@@ -293,8 +316,9 @@ async function handle(msg: any) {
 }
 
 // 会話の作成や切り替えは、前のものが終わってから順に行う(ページの準備ができる前に次が走ると表示が食い違う)。
+// 大きさの変更も順に行う。起動の途中で届いたものをすぐ処理すると、起動時の大きさで上書きされて失われる。
 // スクロールや受領の返事は待たせると体感が悪くなるので、届いたらすぐ処理する。
-const ORDERED = new Set(["open", "theme", "session.new", "session.select", "session.close", "sessions.list", "prompt"]);
+const ORDERED = new Set(["open", "theme", "resize", "session.new", "session.select", "session.close", "sessions.list", "prompt"]);
 let chain: Promise<void> = Promise.resolve();
 function dispatch(msg: any) {
   const run = () => handle(msg).catch((e) => { send({ type: "error", message: String(e?.stack ?? e) }); });
@@ -302,11 +326,14 @@ function dispatch(msg: any) {
   else run();
 }
 
-async function shutdown() {
+let shuttingDown = false;
+async function shutdown(code = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   for (const s of sessions.values()) s.claude.stop();
   await host.stop().catch(() => {});
   for (const w of written.values()) if (existsSync(w.path)) unlinkSync(w.path);
-  process.exit(0);
+  process.exit(code);
 }
 
 let buf = "";
@@ -316,9 +343,12 @@ process.stdin.on("data", (d) => {
   while ((i = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, i);
     buf = buf.slice(i + 1);
-    if (line.trim()) dispatch(JSON.parse(line));
+    if (!line.trim()) continue;
+    let msg: any;
+    try { msg = JSON.parse(line); } catch { send({ type: "error", message: `読めないメッセージを受け取りました: ${line.slice(0, 80)}` }); continue; }
+    dispatch(msg);
   }
 });
 // Neovimが落ちたときにChromeを残さない
-process.stdin.on("end", shutdown);
-process.on("SIGTERM", shutdown);
+process.stdin.on("end", () => shutdown());
+process.on("SIGTERM", () => shutdown());

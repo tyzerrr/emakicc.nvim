@@ -4,3 +4,5 @@ bench/results/
 .DS_Store
 bench/page/dist/
 web/dist/
+demo/out/
+__pycache__/
