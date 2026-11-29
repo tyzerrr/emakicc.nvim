@@ -36,8 +36,11 @@ co = coroutine.create(function()
 		local saved = nil
 		webpane.snapshot(shot, function(v) saved = v end)
 		while saved == nil do sleep(50) end
+		local metrics = nil
+		webpane.metrics(function(v) metrics = v end)
+		while metrics == nil do sleep(50) end
 		local s = webpane.stats()
-		finish({ layout = layout, inputFocused = input_focused, becameBusy = became_busy, seconds = seconds, frames = s.frames, unconsumed = s.unconsumed, frame = s.frame, snapshot = saved })
+		finish({ metrics = metrics, layout = layout, inputFocused = input_focused, becameBusy = became_busy, seconds = seconds, frames = s.frames, unconsumed = s.unconsumed, frame = s.frame, snapshot = saved })
 	end, debug.traceback)
 	if not ok then finish({ error = err }) end
 end)

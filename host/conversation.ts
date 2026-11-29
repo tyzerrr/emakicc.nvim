@@ -10,6 +10,8 @@ export type Item =
 export type Conversation = {
   items: Item[];
   busy: boolean;
+  // 待っている間に見せる状態。waiting: 次の出力待ち / thinking: 考え中 / writing: 出力中 / tool:<名前>: ツール実行中
+  activity: string | null;
   sessionId?: string;
   model?: string;
   // ブロック番号は応答メッセージごとに0から振り直されるので、今のメッセージの分だけを覚える
@@ -18,12 +20,13 @@ export type Conversation = {
 };
 
 export function create(): Conversation {
-  return { items: [], busy: false, blocks: new Map(), streamedMessages: new Set() };
+  return { items: [], busy: false, activity: null, blocks: new Map(), streamedMessages: new Set() };
 }
 
 export function addUser(c: Conversation, text: string): number[] {
   c.items.push({ kind: "user", text });
   c.busy = true;
+  c.activity = "waiting";
   return [c.items.length - 1];
 }
 
@@ -40,7 +43,9 @@ function onStream(c: Conversation, ev: any): number[] {
       c.streamedMessages.add(ev.message.id);
       return [];
     case "content_block_start": {
+      if (ev.content_block.type === "thinking") c.activity = "thinking";
       if (ev.content_block.type !== "tool_use") return [];
+      c.activity = "tool:" + ev.content_block.name;
       c.items.push({ kind: "tool", id: ev.content_block.id, name: ev.content_block.name, input: {}, status: "running" });
       c.blocks.set(ev.index, { item: c.items.length - 1, json: "" });
       return [c.items.length - 1];
@@ -49,6 +54,7 @@ function onStream(c: Conversation, ev: any): number[] {
       const delta = ev.delta;
       if (delta.type === "text_delta") {
         if (!delta.text) return [];
+        c.activity = "writing";
         let block = c.blocks.get(ev.index);
         if (!block) {
           // 中身が届くまで発言を作らない(空の吹き出しを出さないため)
@@ -88,6 +94,7 @@ export function apply(c: Conversation, msg: any): number[] {
   if (msg.type === "result") {
     const changed: number[] = [];
     c.busy = false;
+    c.activity = null;
     c.items.forEach((item, i) => {
       if (item.kind === "text" && item.streaming) { item.streaming = false; changed.push(i); }
     });
@@ -117,6 +124,7 @@ export function apply(c: Conversation, msg: any): number[] {
       const i = c.items.findIndex((item) => item.kind === "tool" && item.id === block.tool_use_id);
       if (i < 0) continue;
       const item = c.items[i] as Extract<Item, { kind: "tool" }>;
+      c.activity = "waiting";
       item.status = block.is_error ? "error" : "done";
       item.result = resultText(block.content);
       changed.push(i);

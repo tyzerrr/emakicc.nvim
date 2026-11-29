@@ -119,6 +119,61 @@ function M.scroll(dy)
 	send({ type = "scroll", dy = dy, key = state.key })
 end
 
+-- トラックパッドは1回の操作で多数のイベントを送ってくる。1つずつ送ると処理が詰まるので、数msぶんをまとめて送る。
+local function flush_wheel()
+	if not state or state.wheel_dy == 0 then
+		if state then
+			state.wheel_busy = false
+		end
+		return
+	end
+	local dy = state.wheel_dy
+	state.wheel_dy = 0
+	M.scroll(dy)
+	vim.defer_fn(flush_wheel, 8)
+end
+
+local function wheel_scroll(dy)
+	state.wheel_dy = state.wheel_dy + dy
+	if not state.wheel_busy then
+		state.wheel_busy = true
+		flush_wheel()
+	end
+end
+
+local WHEEL_KEYS = { ["<ScrollWheelDown>"] = 1, ["<ScrollWheelUp>"] = -1 }
+local WHEEL_MODES = { "n", "i", "x" }
+
+-- ホイールのイベントは「今いるウィンドウ」ではなく「マウスの下のウィンドウ」に効くべきなので、
+-- バッファ内ではなく全体のマッピングで受け、会話画面の上でなければ元の動作に流す。
+local function map_wheel()
+	state.saved_wheel_maps = {}
+	for key, direction in pairs(WHEEL_KEYS) do
+		for _, mode in ipairs(WHEEL_MODES) do
+			local existing = vim.fn.maparg(key, mode, false, true)
+			if not vim.tbl_isempty(existing) then
+				table.insert(state.saved_wheel_maps, existing)
+			end
+		end
+		vim.keymap.set(WHEEL_MODES, key, function()
+			if win_valid() and vim.fn.getmousepos().winid == state.win then
+				wheel_scroll(direction * state.wheel_step)
+				return ""
+			end
+			return key
+		end, { expr = true, desc = "webpane: 会話画面の上ならその中をスクロール" })
+	end
+end
+
+local function unmap_wheel(closing)
+	for key in pairs(WHEEL_KEYS) do
+		pcall(vim.keymap.del, WHEEL_MODES, key)
+	end
+	for _, saved in ipairs(closing.saved_wheel_maps or {}) do
+		vim.fn.mapset(saved)
+	end
+end
+
 function M.eval(expr, cb)
 	state.eval_id = state.eval_id + 1
 	state.callbacks[state.eval_id] = cb
@@ -155,6 +210,13 @@ function M.snapshot(path, cb)
 	state.eval_id = state.eval_id + 1
 	state.callbacks[state.eval_id] = cb or function() end
 	send({ type = "snapshot", path = path, id = state.eval_id })
+end
+
+-- Claude Code側とwebpane側でそれぞれどれだけ時間がかかったかを、やり取りごとに返す(計測用)
+function M.metrics(cb)
+	state.eval_id = state.eval_id + 1
+	state.callbacks[state.eval_id] = cb
+	send({ type = "metrics", id = state.eval_id })
 end
 
 function M.prompt(text)
@@ -290,6 +352,8 @@ function M.open(opts)
 		unconsumed = 0,
 		ready = false,
 		busy = false,
+		wheel_dy = 0,
+		wheel_busy = false,
 	}
 	local group = vim.api.nvim_create_augroup("Webpane", { clear = true })
 	local chat = opts.chat ~= false
@@ -297,8 +361,11 @@ function M.open(opts)
 		open_input()
 	end
 	state.frame = current_frame()
+	-- 他のウィンドウでのホイール(既定で3行)と同じ進み方にする
+	state.wheel_step = opts.wheel_step or math.floor(3 * state.frame.height / state.frame.rows)
 	fill_placeholders(state.frame)
 	map_keys(buf)
+	map_wheel()
 
 	state.job = vim.fn.jobstart({ opts.bun or "bun", root .. "/host/main.ts" }, {
 		on_stdout = on_stdout,
@@ -345,6 +412,7 @@ function M.close()
 	local closing = state
 	state = nil
 	pcall(vim.api.nvim_del_augroup_by_name, "Webpane")
+	unmap_wheel(closing)
 	if closing.job then
 		vim.fn.chansend(closing.job, vim.json.encode({ type = "quit" }) .. "\n")
 	end

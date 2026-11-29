@@ -140,6 +140,13 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
 }
 
 let busyTimer: any;
+let busySince = 0;
+let activity: string | null = null;
+
+function showBusy() {
+  const label = activity === "thinking" ? "考え中" : activity === "writing" ? "出力中" : activity?.startsWith("tool:") ? `${activity.slice(5)} を実行中` : "応答待ち";
+  document.getElementById("busy")!.textContent = `${label}… ${Math.floor((performance.now() - busySince) / 1000)}秒`;
+}
 
 const wp = {
   ready: Promise.resolve(),
@@ -165,17 +172,17 @@ const wp = {
     else { el.className = "item error"; el.textContent = item.text; }
     if (stick || item.kind === "user") toBottom();
   },
-  status(s: { busy: boolean }) {
+  status(s: { busy: boolean; activity?: string | null }) {
     const stick = atBottom();
     document.body.classList.toggle("busy", s.busy);
-    // 最初の文字が届くまで数秒かかることがある。止まって見えないよう経過秒数を出す(1秒に1回だけ描き直す)。
+    // 最初の文字が届くまで数十秒かかることがある。止まって見えないよう、今の状態と経過秒数を出す(1秒に1回だけ描き直す)。
+    if (s.busy && !busySince) busySince = performance.now();
+    if (!s.busy) busySince = 0;
+    activity = s.activity ?? null;
     clearInterval(busyTimer);
     if (s.busy) {
-      const t0 = performance.now();
-      const label = document.getElementById("busy")!;
-      const tick = () => { label.textContent = `応答中… ${Math.floor((performance.now() - t0) / 1000)}秒`; };
-      tick();
-      busyTimer = setInterval(tick, 1000);
+      showBusy();
+      busyTimer = setInterval(showBusy, 1000);
     }
     if (stick) toBottom();
   },

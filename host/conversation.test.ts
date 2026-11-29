@@ -137,6 +137,29 @@ describe("会話の組み立て", () => {
     expect(c.items[1]).toEqual({ kind: "error", text: "API Error" });
   });
 
+  test("今なにをしているか(考え中・出力中・ツール実行中)を追える", () => {
+    const c = create();
+    addUser(c, "q");
+    expect(c.activity).toBe("waiting");
+
+    apply(c, start("m1"));
+    apply(c, stream({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } }));
+    expect(c.activity).toBe("thinking");
+
+    apply(c, textStart(1));
+    apply(c, textDelta(1, "はい"));
+    expect(c.activity).toBe("writing");
+
+    apply(c, stream({ type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "t1", name: "Bash", input: {} } }));
+    expect(c.activity).toBe("tool:Bash");
+
+    apply(c, { type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } });
+    expect(c.activity).toBe("waiting");
+
+    apply(c, { type: "result", subtype: "success", is_error: false });
+    expect(c.activity).toBeNull();
+  });
+
   test("開始時の情報からセッションIDとモデルを覚える", () => {
     const c = create();
 

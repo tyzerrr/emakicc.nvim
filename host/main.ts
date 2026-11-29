@@ -74,12 +74,13 @@ let claude: ClaudeSession | null = null;
 const dirty = new Set<number>();
 let flushing = false;
 let lastBusy = false;
+let lastActivity: string | null = null;
 
 // 文章は数msおきに届く。届くたびにページを更新すると描画が追いつかないので、変わった発言をまとめて送る。
 async function flush() {
   if (flushing) return;
   flushing = true;
-  while (dirty.size || lastBusy !== conversation.busy) {
+  while (dirty.size || lastBusy !== conversation.busy || lastActivity !== conversation.activity) {
     const indexes = [...dirty].sort((a, b) => a - b);
     dirty.clear();
     let update: Update | null = null;
@@ -90,10 +91,12 @@ async function flush() {
     pendingRecvAt = undefined;
     pendingVisual = false;
     const calls = indexes.map((i) => `wp.set(${i}, ${JSON.stringify(conversation.items[i])})`);
-    if (lastBusy !== conversation.busy) {
+    if (lastBusy !== conversation.busy || lastActivity !== conversation.activity) {
+      const busyChanged = lastBusy !== conversation.busy;
       lastBusy = conversation.busy;
-      calls.push(`wp.status(${JSON.stringify({ busy: lastBusy })})`);
-      send({ type: "state", busy: lastBusy, sessionId: conversation.sessionId, model: conversation.model });
+      lastActivity = conversation.activity;
+      calls.push(`wp.status(${JSON.stringify({ busy: lastBusy, activity: lastActivity })})`);
+      if (busyChanged) send({ type: "state", busy: lastBusy, sessionId: conversation.sessionId, model: conversation.model });
     }
     await host.eval(calls.join(";") + ";0").catch((e) => send({ type: "error", message: String(e) }));
     if (update) update.evalAt = now();
