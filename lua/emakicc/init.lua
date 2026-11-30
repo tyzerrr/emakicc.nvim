@@ -6,6 +6,7 @@ local tabs = require("emakicc.tabs")
 local mention = require("emakicc.mention")
 local reload = require("emakicc.reload")
 local complete = require("emakicc.complete")
+local statusline = require("emakicc.statusline")
 local uuid = require("emakicc.uuid")
 local theme = require("emakicc.theme")
 
@@ -40,6 +41,25 @@ local PANE_WINDOW = {
 }
 
 -- 入力欄のウィンドウの設定
+-- 入力欄の下の statusLine。読むだけの欄なので、編集用の飾りは全部外す。
+local STATUS_WINDOW = {
+	number = false,
+	relativenumber = false,
+	signcolumn = "no",
+	foldcolumn = "0",
+	statuscolumn = "",
+	wrap = false,
+	list = false,
+	spell = false,
+	cursorline = false,
+	cursorcolumn = false,
+	colorcolumn = "",
+	winfixheight = true,
+	winbar = "",
+	winhighlight = "",
+}
+local STATUS_NS = vim.api.nvim_create_namespace("emakicc.status")
+
 local INPUT_WINDOW = {
 	number = false,
 	relativenumber = false,
@@ -124,6 +144,93 @@ local function fill_placeholders(frame)
 end
 
 -- 入力欄の上に、会話のタブと今の状態を出す。ツールの許可を待っているときは、何を待っているかと答えるキーを出す。
+local function status_win_valid()
+	return state and state.status_win and vim.api.nvim_win_is_valid(state.status_win)
+end
+
+local function close_status_win()
+	if status_win_valid() then
+		pcall(vim.api.nvim_win_close, state.status_win, true)
+	end
+	if state then
+		state.status_win = nil
+	end
+end
+
+local function status_buffer()
+	if state.status_buf and vim.api.nvim_buf_is_valid(state.status_buf) then
+		return state.status_buf
+	end
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.bo[buf].bufhidden = "hide"
+	vim.bo[buf].filetype = "emakicc-status"
+	-- 表示するだけの欄に入っても、できることがない。入ろうとしたら入力欄へ戻す。
+	vim.api.nvim_create_autocmd("WinEnter", {
+		group = "Emakicc",
+		buffer = buf,
+		callback = function()
+			vim.schedule(function()
+				if state and state.input_win and vim.api.nvim_win_is_valid(state.input_win) and vim.api.nvim_get_current_buf() == buf then
+					vim.api.nvim_set_current_win(state.input_win)
+				end
+			end)
+		end,
+	})
+	state.status_buf = buf
+	return buf
+end
+
+-- Claude Code の TUI と同じく、入力欄のすぐ下に statusLine の出力を色付きのまま出す
+local function render_footer()
+	if not (state and win_valid() and state.input_win and vim.api.nvim_win_is_valid(state.input_win)) then
+		return
+	end
+	local tab = tabs.active(state.tabs)
+	local lines = tab and tab.info and tab.info.lines
+	if type(lines) ~= "table" or #lines == 0 then
+		close_status_win()
+		return
+	end
+	local buf = status_buffer()
+	local out = statusline.render(lines)
+	vim.bo[buf].modifiable = true
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, out.lines)
+	vim.bo[buf].modifiable = false
+	vim.api.nvim_buf_clear_namespace(buf, STATUS_NS, 0, -1)
+	for _, m in ipairs(out.marks) do
+		vim.api.nvim_buf_set_extmark(buf, STATUS_NS, m.row, m.col, { end_col = m.end_col, hl_group = m.group })
+	end
+	if status_win_valid() then
+		if vim.api.nvim_win_get_height(state.status_win) ~= #out.lines then
+			vim.api.nvim_win_set_height(state.status_win, #out.lines)
+		end
+		return
+	end
+	local win = vim.api.nvim_open_win(buf, false, { split = "below", win = state.input_win, height = #out.lines })
+	for name, value in pairs(STATUS_WINDOW) do
+		set_local(win, name, value)
+	end
+	state.status_win = win
+	-- 入力欄を分けて作ったので、入力欄の高さを戻す(減った分は会話画面から取る)
+	vim.api.nvim_win_set_height(state.input_win, state.opts.input_height or 5)
+end
+
+local function status_info(tab)
+	local info = tab and tab.info
+	if not info then
+		return state.model and (state.model .. " ") or ""
+	end
+	local parts = {}
+	if info.mode then
+		table.insert(parts, "mode " .. statusline.mode_label(info.mode))
+	end
+	table.insert(parts, "effort " .. (info.effort or "既定"))
+	if info.model then
+		table.insert(parts, info.model)
+	end
+	return table.concat(parts, " · "):gsub("%%", "%%%%") .. " "
+end
+
 local function render_status()
 	if not (state and state.input_win and vim.api.nvim_win_is_valid(state.input_win)) then
 		return
@@ -134,9 +241,10 @@ local function render_status()
 		waiting, keys = tabs.permission_label(tab)
 	end
 	local status = waiting or (tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中")
-	local model = keys and (keys .. " ") or (state.model and (state.model .. " ") or "")
+	local model = keys and (keys .. " ") or status_info(tab)
 	-- タブの並びの後は、タブ用の地の色を引きずらない(カラースキームによっては文字が読めない色になる)
 	set_local(state.input_win, "winbar", tabs.label(state.tabs) .. "%* " .. status .. "%=%#Comment#" .. model .. "%*")
+	render_footer()
 end
 
 local function on_frame(msg)
@@ -235,6 +343,17 @@ local function on_message(msg)
 			M.open_ref({ path = msg.path, line = msg.line, col = msg.col })
 		elseif msg.event == "link" and type(msg.url) == "string" and msg.url:match("^https?://") then
 			vim.ui.open(msg.url)
+		end
+	elseif msg.type == "status" then
+		local tab = tabs.find_by_id(state.tabs, msg.tab)
+		if tab then
+			local function value(v)
+				return v ~= vim.NIL and v or nil
+			end
+			tab.info = { mode = value(msg.mode), effort = value(msg.effort), model = value(msg.model), lines = value(msg.lines) }
+			if tab == tabs.active(state.tabs) then
+				render_status()
+			end
 		end
 	elseif msg.type == "commands" then
 		local tab = tabs.find_by_id(state.tabs, msg.tab)
@@ -978,6 +1097,7 @@ function M.hide()
 	end
 	end_hints()
 	leave_insert_in_input()
+	close_status_win()
 	for _, win in ipairs({ state.input_win or -1, state.win or -1 }) do
 		if vim.api.nvim_win_is_valid(win) then
 			-- 最後の1ウィンドウは閉じられない(E444)ので失敗は無視する
@@ -996,13 +1116,13 @@ function close_with_last_editor()
 		return
 	end
 	local closing = vim.api.nvim_get_current_win()
-	if closing == state.win or closing == state.input_win then
+	if closing == state.win or closing == state.input_win or closing == state.status_win then
 		return
 	end
 	for _, win in ipairs(vim.api.nvim_list_wins()) do
 		local floating = vim.api.nvim_win_get_config(win).relative ~= ""
 		local terminal_buf = vim.bo[vim.api.nvim_win_get_buf(win)].buftype == "terminal"
-		if win ~= closing and win ~= state.win and win ~= state.input_win and not floating and not terminal_buf then
+		if win ~= closing and win ~= state.win and win ~= state.input_win and win ~= state.status_win and not floating and not terminal_buf then
 			return
 		end
 	end
@@ -1164,6 +1284,7 @@ function M.open(opts)
 			claude = opts.claude_cmd,
 			appendSystemPrompt = opts.append_system_prompt or DIAGRAM_PROMPT,
 			permissionMode = opts.permission_mode,
+			effort = opts.effort,
 			-- 会話はタブごとにこちらから作る
 			session = false,
 		} or nil,
@@ -1360,12 +1481,12 @@ function M.close()
 		vim.fn.chansend(closing.job, vim.json.encode({ type = "quit" }) .. "\n")
 	end
 	terminal.write(kitty.delete(IMAGE_ID))
-	for _, win in ipairs({ closing.input_win or -1, closing.win or -1 }) do
+	for _, win in ipairs({ closing.status_win or -1, closing.input_win or -1, closing.win or -1 }) do
 		if vim.api.nvim_win_is_valid(win) then
 			pcall(vim.api.nvim_win_close, win, true)
 		end
 	end
-	for _, buf in ipairs({ closing.input_buf or -1, closing.buf or -1 }) do
+	for _, buf in ipairs({ closing.status_buf or -1, closing.input_buf or -1, closing.buf or -1 }) do
 		if vim.api.nvim_buf_is_valid(buf) then
 			pcall(vim.api.nvim_buf_delete, buf, { force = true })
 		end

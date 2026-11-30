@@ -12,7 +12,10 @@ import { dirname, join } from "node:path";
 const argv = process.argv.slice(2);
 const option = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 const DELAY = Number(process.env.FAKE_CLAUDE_DELAY_MS ?? 5);
-const MODEL = process.env.FAKE_CLAUDE_MODEL ?? "fake-claude-1";
+// /model で変わる
+let MODEL = process.env.FAKE_CLAUDE_MODEL ?? "fake-claude-1";
+const PERMISSION_MODE = option("--permission-mode") ?? "default";
+const init = () => emit({ type: "system", subtype: "init", session_id: sessionId, model: MODEL, cwd: process.cwd(), permissionMode: PERMISSION_MODE, claude_code_version: "9.9.9", output_style: "default" });
 
 const log = (entry: Record<string, unknown>) => {
   if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, ...entry }) + "\n");
@@ -232,6 +235,12 @@ async function runSubagent(parent: string, tools: { name: string; input: unknown
   }
 }
 
+const MODELS = [
+  { value: "default", resolvedModel: "fake-claude-1", displayName: "Default (recommended)" },
+  { value: "fake", resolvedModel: "fake-claude-1", displayName: "Fake 1" },
+  { value: "fake2", resolvedModel: "fake-claude-2", displayName: "Fake 2" },
+];
+
 // ---- 1回のやり取り ----
 let interrupted = false;
 let messageSeq = 0;
@@ -246,13 +255,23 @@ async function turn(prompt: string) {
   interrupted = false;
   if (!initialized) {
     initialized = true;
-    emit({ type: "system", subtype: "init", session_id: sessionId, model: MODEL, cwd: process.cwd() });
+    init();
+  }
+  const local = prompt.trim().match(/^\/(effort|model) (\S+)$/);
+  if (local) {
+    const text = local[1] === "effort" ? `Set effort level to ${local[2]} (this session only)` : `Set model to \`${local[2]}\` for this session only`;
+    if (local[1] === "model") MODEL = MODELS.find((m) => m.value === local[2])?.resolvedModel ?? local[2];
+    emit({ type: "assistant", message: { id: `local-${++messageSeq}`, role: "assistant", model: "<synthetic>", content: [{ type: "text", text }] }, session_id: sessionId, parent_tool_use_id: null });
+    emit({ type: "result", subtype: "success", is_error: false, result: text, session_id: sessionId, total_cost_usd: 0, duration_api_ms: 0, ttft_ms: 0 });
+    // 本物も、次の質問の前に新しいモデルで init を出し直す
+    if (local[1] === "model") init();
+    return;
   }
   if (prompt.trim() === "/clear") {
     // 本物は、会話を空にした印を出してから、新しいセッションとして続ける
     emit({ type: "conversation_reset", session_id: sessionId });
     sessionId = crypto.randomUUID();
-    emit({ type: "system", subtype: "init", session_id: sessionId, model: MODEL, cwd: process.cwd() });
+    init();
     emit({ type: "result", subtype: "success", is_error: false, result: "", session_id: sessionId, duration_api_ms: 1, ttft_ms: 1 });
     return;
   }
@@ -301,7 +320,9 @@ async function turn(prompt: string) {
       process.exit(3);
     }
     if (r.streamed !== false) stream({ type: "message_stop" });
-    const message = { id, type: "message", role: "assistant", model: MODEL, content };
+    // 本物と同じく、使用量と上限の使用率も知らせる(状態表示の材料)
+    emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { seven_day: { utilization: 0.25, resetsAt: 1796479200, status: "allowed" } } }, session_id: sessionId });
+    const message = { id, type: "message", role: "assistant", model: MODEL, content, usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 990, output_tokens: 0 } };
     emit({ type: "assistant", message, session_id: sessionId, parent_tool_use_id: null });
     record({ type: "assistant", message });
     // 本物は、同じメッセージの中の複数のツールの許可を同時に問い合わせることがある
@@ -324,6 +345,7 @@ async function turn(prompt: string) {
   emit({
     type: "result", subtype: failed || interrupted ? "error_during_execution" : "success", is_error: failed,
     result: failed ? r.error : last, session_id: sessionId, duration_api_ms: 1, ttft_ms: 1,
+    total_cost_usd: 0.5, modelUsage: { [MODEL]: { contextWindow: 10000 } },
   });
 }
 
@@ -349,7 +371,7 @@ process.stdin.on("data", (d) => {
       emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id } });
     } else if (msg.type === "control_request" && msg.request?.subtype === "initialize") {
       log({ event: "initialize" });
-      emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: COMMANDS, models: [] } } });
+      emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: COMMANDS, models: MODELS } } });
     } else if (msg.type === "control_response") {
       waiters.get(msg.response?.request_id)?.(msg.response?.response);
     } else if (msg.type === "user") {
