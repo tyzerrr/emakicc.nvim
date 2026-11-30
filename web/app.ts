@@ -407,6 +407,7 @@ const emakicc = {
     else if (item.kind === "text") { el.className = "item text"; renderText(tab, i, el, item); }
     else if (item.kind === "tool") renderTool(el, item);
     else if (item.kind === "permission") renderPermission(id, el, item);
+    else if (item.kind === "notice") { el.className = "item notice"; el.textContent = item.text; }
     else { el.className = "item error"; el.textContent = item.text; }
     if (!visible) return;
     document.getElementById("empty")!.hidden = true;

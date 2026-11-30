@@ -23,7 +23,8 @@ const emit = (event: Record<string, unknown>) => process.stdout.write(JSON.strin
 // ---- セッションと会話の記録 ----
 const resume = option("--resume");
 const fork = argv.includes("--fork-session");
-const sessionId = resume && !fork ? resume : option("--session-id") ?? crypto.randomUUID();
+// /clear で新しい会話に切り替わると変わる
+let sessionId = resume && !fork ? resume : option("--session-id") ?? crypto.randomUUID();
 const transcript = (id: string) => join(homedir(), ".claude", "projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"), `${id}.jsonl`);
 
 log({ event: "start", argv, cwd: process.cwd(), sessionId });
@@ -85,6 +86,8 @@ function reply(prompt: string, history: string[]): Reply {
   if (fromFile) return fromFile;
   const scenario = prompt.match(/scenario:([a-z-]+)/)?.[1];
   const text = (...chunks: string[]): Block => ({ type: "text", chunks });
+  const command = prompt.match(/^\/([a-z:-]+)/)?.[1];
+  if (command) return { messages: [[text(`ran /${command}`)]] };
   switch (scenario) {
     case "diagram":
       return { messages: [[{ type: "text", chunks: ["認証の流れです。\n\n", ...DIAGRAM, "\n以上です。\n"], delay: Number(prompt.match(/delay:(\d+)/)?.[1] ?? DELAY) }]] };
@@ -184,6 +187,15 @@ async function askPermission(name: string, input: unknown, toolUseId: string): P
   return response?.behavior === "allow" ? "allow" : "deny";
 }
 
+// 本物の initialize の答えと同じ形(内部向けの __ で始まるものも混ざる)
+const COMMANDS = [
+  { name: "compact", description: "Free up context by summarizing the conversation so far", argumentHint: "<optional custom summarization instructions>", builtin: true },
+  { name: "context", description: "Show current context usage", argumentHint: "", builtin: true },
+  { name: "clear", description: "Start a new session with empty context", argumentHint: "[name]", aliases: ["reset", "new"], builtin: true },
+  { name: "__remote-workflow", description: "internal", argumentHint: "", builtin: true },
+  { name: "tdd:red", description: "TDD赤フェーズ - 失敗するテストを書く (user)", argumentHint: "" },
+];
+
 // ---- 1回のやり取り ----
 let interrupted = false;
 let messageSeq = 0;
@@ -199,6 +211,14 @@ async function turn(prompt: string) {
   if (!initialized) {
     initialized = true;
     emit({ type: "system", subtype: "init", session_id: sessionId, model: MODEL, cwd: process.cwd() });
+  }
+  if (prompt.trim() === "/clear") {
+    // 本物は、会話を空にした印を出してから、新しいセッションとして続ける
+    emit({ type: "conversation_reset", session_id: sessionId });
+    sessionId = crypto.randomUUID();
+    emit({ type: "system", subtype: "init", session_id: sessionId, model: MODEL, cwd: process.cwd() });
+    emit({ type: "result", subtype: "success", is_error: false, result: "", session_id: sessionId, duration_api_ms: 1, ttft_ms: 1 });
+    return;
   }
   const r = reply(prompt, history);
   let last = "";
@@ -290,6 +310,9 @@ process.stdin.on("data", (d) => {
         resolve({ behavior: "cancel" });
       }
       emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id } });
+    } else if (msg.type === "control_request" && msg.request?.subtype === "initialize") {
+      log({ event: "initialize" });
+      emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: COMMANDS, models: [] } } });
     } else if (msg.type === "control_response") {
       waiters.get(msg.response?.request_id)?.(msg.response?.response);
     } else if (msg.type === "user") {

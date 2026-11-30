@@ -20,6 +20,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Open files from the conversation.** A path such as `host/main.ts:42` in a response opens in your editor at that line, by click or by a Vimium-style key hint.
 - **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
 - **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
+- **Completion in the prompt.** Type `/` for slash commands (built-in ones, your skills and plugin commands) and `@` for files, as in Claude Code's own prompt.
 - **Edited files reload.** When Claude changes a file you have open, the buffer reloads, even in the middle of a response.
 - **Editor integration.** Send the visual selection to the prompt as `@file#L3-5`.
 - **Your colorscheme.** The pane, the code and the diagrams use the colors of the active Neovim colorscheme, and follow `:colorscheme` while it is open.
@@ -94,6 +95,20 @@ Past conversations are the ones Claude Code saved for the current working direct
 | Pane | `f` | Toggle between full width and the normal width |
 | Over the pane | Trackpad or wheel | Scroll, wherever the focus is |
 | Both | `q` | Hide the pane |
+
+### Completion
+
+| Type | You get |
+|---|---|
+| `/` at the start of the prompt | The slash commands Claude Code accepts: built-in commands such as `/compact`, `/context` and `/model`, your skills, and plugin commands. Each shows its arguments and description. |
+| `@` at the start of a word | Files and folders in the working directory. In a git repository, files that `.gitignore` excludes are left out. |
+
+Typing narrows the list (fuzzy). `Enter` or `Tab` picks the highlighted item, and a second `Enter` sends. `<C-n>` / `<C-p>` move and `<C-e>` closes the list.
+
+- **Where the list comes from:** emakicc asks Claude Code for its list when Claude Code starts, so the list matches your version and setup.
+- **`/clear`:** a divider marks where the new conversation starts. Earlier messages stay on screen, but Claude no longer sees them.
+- **Commands that open a menu in the terminal UI:** some do nothing useful here, such as the color or focus settings.
+- **Other completion plugins:** emakicc turns off blink.cmp in the prompt (`vim.b.completion = false`), so two lists don't appear at once.
 
 ### Opening files and links
 

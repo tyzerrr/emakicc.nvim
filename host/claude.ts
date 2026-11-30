@@ -45,6 +45,9 @@ export class ClaudeSession {
   onEvent: (event: any) => void = () => {};
   onExit: (code: number | null, stderr: string) => void = () => {};
   onSpawn: () => void = () => {};
+  // initialize の答え(使えるスラッシュコマンドなど)
+  onInitialize: (response: any) => void = () => {};
+  private initializeId: string | undefined;
 
   constructor(private opts: ClaudeOptions) {}
 
@@ -71,11 +74,18 @@ export class ClaudeSession {
         let event: any;
         try { event = JSON.parse(line); } catch { continue; /* JSONでない行(警告など)は会話に関係しない */ }
         if ((event.type === "assistant" || event.type === "result") && typeof event.session_id === "string") this.established = event.session_id;
+        if (event.type === "control_response" && event.response?.request_id === this.initializeId) {
+          this.onInitialize(event.response?.response);
+          continue;
+        }
         this.onEvent(event);
       }
     });
     proc.on("exit", (code) => { if (this.proc === proc) this.proc = null; this.onExit(code, stderr); });
     this.proc = proc;
+    // コマンドの一覧は、TUI と違って聞かないと届かない。最初の質問より前に補完で使いたいので、起動したらすぐ聞く。
+    this.initializeId = `emakicc-${++this.requestSeq}`;
+    proc.stdin!.write(JSON.stringify({ type: "control_request", request_id: this.initializeId, request: { subtype: "initialize" } }) + "\n");
     this.onSpawn();
     return proc;
   }

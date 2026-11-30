@@ -6,7 +6,9 @@ export type Item =
   | { kind: "text"; text: string; streaming: boolean }
   | { kind: "tool"; id: string; name: string; input: any; status: "running" | "done" | "error"; result?: string }
   | { kind: "permission"; id: string; tool: string; input: any; description?: string; status: PermissionStatus; always?: string }
-  | { kind: "error"; text: string };
+  | { kind: "error"; text: string }
+  // 会話の流れの区切り(/clear や要約)
+  | { kind: "notice"; text: string };
 
 // pending: 答えを待っている / allowed・always: 許可した / denied: 拒否した / cancelled: 答える前に取り下げられた
 export type PermissionStatus = "pending" | "allowed" | "always" | "denied" | "cancelled";
@@ -172,12 +174,19 @@ export function fail(c: Conversation, text: string): number[] {
   return apply(c, { type: "result", is_error: true, result: text });
 }
 
+function notice(c: Conversation, text: string): number[] {
+  c.items.push({ kind: "notice", text });
+  return [c.items.length - 1];
+}
+
 export function apply(c: Conversation, msg: any): number[] {
   if (msg.type === "system" && msg.subtype === "init") {
     c.sessionId = msg.session_id;
     c.model = msg.model;
     return [];
   }
+  if (msg.type === "conversation_reset") return notice(c, "ここから新しい会話です(それまでの内容は Claude に引き継がれません)");
+  if (msg.type === "system" && msg.subtype === "compact_boundary") return notice(c, "ここまでの会話を要約しました");
   if (msg.type === "control_request") return onControlRequest(c, msg);
   if (msg.type === "control_cancel_request") return cancelPermissions(c, msg.request_id);
   if (msg.type === "result") {

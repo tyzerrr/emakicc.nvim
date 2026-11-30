@@ -1,0 +1,153 @@
+-- 入力欄の補完(/ のスラッシュコマンドと @ のファイル)
+local T = require("e2e")
+
+local function input_buf()
+	return vim.api.nvim_win_get_buf(T.wins().input)
+end
+
+local function input_lines()
+	return vim.api.nvim_buf_get_lines(input_buf(), 0, -1, false)
+end
+
+local function clear_input()
+	vim.api.nvim_buf_set_lines(input_buf(), 0, -1, false, {})
+end
+
+-- 補完の一覧に出ている候補
+local function candidates()
+	T.wait(function()
+		return vim.fn.pumvisible() == 1
+	end, "補完の一覧")
+	return vim.tbl_map(function(item)
+		return item.word
+	end, vim.fn.complete_info({ "items" }).items)
+end
+
+local function prompts()
+	return vim.tbl_map(function(e)
+		return e.text
+	end, vim.tbl_filter(function(e)
+		return e.event == "prompt"
+	end, T.claude_log()))
+end
+
+-- Claude Code からコマンドの一覧が届くまで待つ
+local function open()
+	T.open()
+	T.wait(function()
+		return (T.stats().commands or 0) > 0
+	end, "コマンドの一覧")
+	clear_input()
+	vim.api.nvim_set_current_win(T.wins().input)
+	vim.cmd("startinsert")
+	T.sleep(40)
+end
+
+T.describe("入力欄の補完", function()
+	T.it("先頭で / を打つと、Claude Code が使えるコマンドを一覧に出し、打つたびに絞り込む", function()
+		open()
+
+		T.keys("/")
+		T.eq({ "/compact", "/context", "/clear", "/tdd:red" }, candidates())
+
+		T.keys("co")
+		T.eq({ "/compact", "/context" }, candidates())
+	end)
+
+	T.it("一覧が出ている間の Enter は候補を選ぶだけで、送らない。もう一度 Enter で送る", function()
+		open()
+		local before = #prompts()
+
+		T.keys("/con")
+		T.eq({ "/context" }, candidates())
+		T.keys("<CR>")
+
+		T.eq({ "/context" }, input_lines())
+		T.eq(before, #prompts(), "まだ送っていない")
+		T.eq(0, vim.fn.pumvisible(), "選んだら一覧は閉じる")
+
+		T.keys("<CR>")
+		T.wait(function()
+			return #prompts() == before + 1
+		end, "送信")
+		T.eq("/context", prompts()[#prompts()])
+		T.idle()
+	end)
+
+	T.it("Tab でも候補を選べる", function()
+		open()
+
+		T.keys("/comp")
+		candidates()
+		T.keys("<Tab>")
+
+		T.eq({ "/compact" }, input_lines())
+		T.eq(0, vim.fn.pumvisible())
+		clear_input()
+	end)
+
+	T.it("文の途中の / や、2行目の / では出さない", function()
+		open()
+
+		T.keys("a/c")
+		T.sleep(100)
+		T.eq(0, vim.fn.pumvisible())
+		clear_input()
+
+		T.keys("x<S-CR>/c")
+		T.sleep(100)
+		T.eq(0, vim.fn.pumvisible())
+		clear_input()
+	end)
+
+	T.it("@ を打つと作業ディレクトリのファイルを一覧に出し、選ぶと @ファイル の形で入る", function()
+		vim.fn.mkdir("docs", "p")
+		vim.fn.writefile({ "x" }, "docs/guide.md")
+		open()
+
+		T.keys("見て @gui")
+		T.eq({ "@docs/guide.md" }, candidates())
+		T.keys("<CR>")
+
+		T.eq({ "見て @docs/guide.md" }, input_lines())
+		T.eq(0, vim.fn.pumvisible())
+		clear_input()
+	end)
+
+	T.it("@ の候補はフォルダも含み、新しく作ったファイルも出る", function()
+		open()
+		T.keys("@")
+		local words = candidates()
+		T.ok(vim.tbl_contains(words, "@sample.lua"), "sample.lua")
+		T.ok(vim.tbl_contains(words, "@docs/"), "docs/")
+		T.keys("<C-e>")
+		clear_input()
+		T.keys("<Esc>")
+
+		vim.fn.writefile({ "x" }, "fresh.txt")
+		vim.cmd("startinsert")
+		T.keys("@fres")
+		T.eq({ "@fresh.txt" }, candidates())
+		T.keys("<C-e>")
+		clear_input()
+	end)
+
+	T.it("候補を選んだ直後に、同じ一覧を出し直さない", function()
+		open()
+
+		T.keys("/clea")
+		candidates()
+		T.keys("<Tab>")
+		T.sleep(150)
+
+		T.eq(0, vim.fn.pumvisible())
+		T.eq({ "/clear" }, input_lines())
+		clear_input()
+	end)
+
+	T.it("入力欄では、ほかの補完プラグイン(blink.cmp など)を止める", function()
+		open()
+
+		T.eq(false, vim.b[input_buf()].completion)
+	end)
+end)
