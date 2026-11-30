@@ -235,3 +235,44 @@ describe("tabs", function()
 		end)
 	end)
 end)
+
+describe("許可待ちの表示", function()
+	it("許可を待っていなければ何も出さない", function()
+		assert.is_nil(tabs.permission_label({}))
+		assert.is_nil(tabs.permission_label({ permission = { count = 0 } }))
+	end)
+
+	it("何の許可を待っているかと、答えるキーを出す", function()
+		local label, keys = tabs.permission_label({ permission = { count = 1, tool = "Write", summary = "/p/a.txt" } })
+
+		assert.are.equal("%#DiagnosticWarn#許可待ち%* Write /p/a.txt", label)
+		assert.are.equal("y 許可  a 今後も許可  n 拒否", keys)
+	end)
+
+	it("ほかにも待っている確認があれば、その数を添える", function()
+		local label = tabs.permission_label({ permission = { count = 3, tool = "Bash", summary = "make" } })
+
+		assert.are.equal("%#DiagnosticWarn#許可待ち%* Bash make (+2)", label)
+	end)
+
+	it("ウィンドウ上部の書式で特別な意味を持つ % は、そのまま表示されるよう重ねる", function()
+		local label = tabs.permission_label({ permission = { count = 1, tool = "Bash", summary = "echo 100%" } })
+
+		assert.are.equal("%#DiagnosticWarn#許可待ち%* Bash echo 100%%", label)
+	end)
+
+	it("許可を待つタブには、タブの見出しに注意の印が付く", function()
+		local state = tabs.new()
+		local tab = tabs.add(state, { id = "1" })
+
+		tabs.set_permission(state, tab, { count = 1, tool = "Write", summary = "x" })
+
+		assert.are.equal("attention", tab.status)
+		assert.is_truthy(tabs.label(state):find("!", 1, true))
+
+		tabs.set_permission(state, tab, { count = 0 })
+
+		assert.is_nil(tab.status)
+		assert.is_nil(tab.permission)
+	end)
+end)

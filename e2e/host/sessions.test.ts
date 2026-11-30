@@ -240,7 +240,7 @@ describe("過去のセッション", () => {
 
     expect(await texts()).toEqual(["前回の質問", "前回の答え", "scenario:history", "これまでの質問: 前回の質問"]);
     const start = h.claudeLog().slice(before).find((e) => e.event === "start");
-    expect(start.argv.slice(7)).toEqual(["--resume", id]);
+    expect(start.argv.slice(11)).toEqual(["--resume", id]);
     expect(start.sessionId).toBe(id);
     // 続きは同じ記録に書き足される
     expect(readFileSync(h.writeTranscript.length ? `${h.home}/.claude/projects/${h.cwd.replace(/[^a-zA-Z0-9]/g, "-")}/${id}.jsonl` : "", "utf8").split("\n").length).toBeGreaterThan(lines);
@@ -258,7 +258,7 @@ describe("過去のセッション", () => {
 
     expect(await texts()).toEqual(["元の質問", "元の答え", "scenario:history", "これまでの質問: 元の質問"]);
     const start = h.claudeLog().slice(before).find((e) => e.event === "start");
-    expect(start.argv.slice(7)).toEqual(["--resume", source, "--fork-session", "--session-id", forked]);
+    expect(start.argv.slice(11)).toEqual(["--resume", source, "--fork-session", "--session-id", forked]);
     expect(readFileSync(sourcePath, "utf8")).toBe(original);
     expect((await list()).some((s) => s.id === forked)).toBe(true);
   });

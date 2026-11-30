@@ -10,14 +10,22 @@ export type ClaudeOptions = {
   resume?: string;
   fork?: boolean;
   appendSystemPrompt?: string;
+  // Claude Code の許可のモード。指定しなければ、ユーザーの設定(settings.json)に従う。
+  permissionMode?: string;
 };
+
+const INTERACTIVE_TOOLS = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
 
 export function buildArgs(opts: ClaudeOptions): string[] {
   const args = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages"];
+  // 設定で決まらないツールの使用は、断らずに問い合わせてもらう(画面で答える)。付けないと自動で拒否される。
+  // 同時に、答える画面のない対話のツール(質問フォーム・計画の承認)は使えなくする。stdio を指定するとこれらが有効になり、Claude が使うと答えられないまま止まる。
+  args.push("--permission-prompt-tool", "stdio", "--disallowedTools", INTERACTIVE_TOOLS.join(","));
   if (opts.resume) args.push("--resume", opts.resume);
   if (opts.resume && opts.fork) args.push("--fork-session");
   if (opts.sessionId && (!opts.resume || opts.fork)) args.push("--session-id", opts.sessionId);
   if (opts.appendSystemPrompt) args.push("--append-system-prompt", opts.appendSystemPrompt);
+  if (opts.permissionMode) args.push("--permission-mode", opts.permissionMode);
   return args;
 }
 
@@ -83,6 +91,11 @@ export class ClaudeSession {
 
   prompt(text: string) {
     this.write({ type: "user", message: { role: "user", content: text } });
+  }
+
+  // 許可の確認(control_request)への答え
+  respond(requestId: string, response: unknown) {
+    this.write({ type: "control_response", response: { subtype: "success", request_id: requestId, response } });
   }
 
   interrupt() {

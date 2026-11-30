@@ -31,7 +31,7 @@ describe("会話", () => {
 
     expect(start.cwd).toBe(h.cwd);
     expect(start.argv).toEqual([
-      "-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages",
+      "-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio", "--disallowedTools", "AskUserQuestion,EnterPlanMode,ExitPlanMode",
       "--session-id", sessionId, "--append-system-prompt", "図はmermaidで書く",
     ]);
   });

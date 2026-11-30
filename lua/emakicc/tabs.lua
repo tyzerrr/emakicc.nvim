@@ -40,6 +40,29 @@ function M.apply_event(state, tab, event)
 	end
 end
 
+-- ツールの許可を待っているかどうかを覚える。待っているタブには注意の印を付け、答えたら外す。
+function M.set_permission(state, tab, info)
+	if info.count > 0 then
+		tab.permission = info
+		M.apply_event(state, tab, "PermissionRequest")
+	else
+		tab.permission = nil
+		M.apply_event(state, tab, "UserPromptSubmit")
+	end
+end
+
+-- 入力欄の上に出す、許可待ちの表示と答えるキーの案内。待っていなければ nil。
+function M.permission_label(tab)
+	local p = tab.permission
+	if not p or p.count < 1 then
+		return nil
+	end
+	-- 上部の表示は % を書式の指定として読むので、コマンドに含まれる % は重ねて書く
+	local text = ((p.tool or "") .. " " .. (p.summary or "")):gsub("%%", "%%%%"):gsub("%s+$", "")
+	local more = p.count > 1 and (" (+" .. (p.count - 1) .. ")") or ""
+	return "%#DiagnosticWarn#許可待ち%* " .. text .. more, "y 許可  a 今後も許可  n 拒否"
+end
+
 local max_title = 20
 
 function M.clean_title(raw)

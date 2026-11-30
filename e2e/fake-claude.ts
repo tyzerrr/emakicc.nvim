@@ -58,7 +58,8 @@ function pastPrompts(): string[] {
 type Block =
   | { type: "text"; chunks: string[]; delay?: number }
   | { type: "thinking"; text: string }
-  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean };
+  // ask: 実行する前に、本物と同じ形で許可を問い合わせる(答えが届くまで待つ)
+  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean; ask?: boolean };
 type Reply = { messages: Block[][]; error?: string; crash?: boolean; streamed?: boolean };
 
 const DIAGRAM = [
@@ -114,6 +115,17 @@ function reply(prompt: string, history: string[]): Reply {
         [{ type: "tool_use", name: "Bash", input: { command: "bun test" }, result: "1 fail", isError: true }],
         [text("読み終わりました。")],
       ] };
+    case "ask-write":
+      return { messages: [
+        [text("ファイルを書きます。"), { type: "tool_use", name: "Write", input: { file_path: "/work/a.txt", content: "hi\nthere" }, result: "File created successfully at: /work/a.txt", ask: true }],
+        [text("書き終わりました。")],
+      ] };
+    case "ask-two":
+      return { messages: [
+        [{ type: "tool_use", name: "Write", input: { file_path: "/work/one.txt", content: "1" }, result: "File created successfully at: /work/one.txt", ask: true },
+         { type: "tool_use", name: "Bash", input: { command: "make build" }, result: "built", ask: true }],
+        [text("両方終わりました。")],
+      ] };
     case "nostream":
       return { messages: [[text("ストリームなしの応答です。")]], streamed: false };
     case "fail":
@@ -127,6 +139,27 @@ function reply(prompt: string, history: string[]): Reply {
     default:
       return { messages: [[text("こたえ: ", prompt.slice(0, Math.ceil(prompt.length / 2)), prompt.slice(Math.ceil(prompt.length / 2)))]] };
   }
+}
+
+// ---- 許可の確認 ----
+// 「今後も許可」と答えられた後は、同じ会話の間は確認しない(本物も許可の規則を覚える)
+let autoAllow = false;
+let requestSeq = 0;
+const waiters = new Map<string, (response: any) => void>();
+
+async function askPermission(name: string, input: unknown, toolUseId: string): Promise<"allow" | "deny" | "cancel"> {
+  if (autoAllow) return "allow";
+  const requestId = `fake-req-${process.pid}-${++requestSeq}`;
+  const suggestions = [{ type: "setMode", mode: "acceptEdits", destination: "session" }];
+  const answer = new Promise<any>((resolve) => waiters.set(requestId, resolve));
+  emit({ type: "control_request", request_id: requestId, request: { subtype: "can_use_tool", tool_name: name, display_name: name, input, description: name, permission_suggestions: suggestions, tool_use_id: toolUseId } });
+  log({ event: "permission_request", requestId, tool: name });
+  const response = await answer;
+  waiters.delete(requestId);
+  log({ event: "permission_response", requestId, response });
+  if (response?.behavior === "cancel") return "cancel";
+  if (response?.updatedPermissions?.length) autoAllow = true;
+  return response?.behavior === "allow" ? "allow" : "deny";
 }
 
 // ---- 1回のやり取り ----
@@ -193,10 +226,15 @@ async function turn(prompt: string) {
     const message = { id, type: "message", role: "assistant", model: MODEL, content };
     emit({ type: "assistant", message, session_id: sessionId, parent_tool_use_id: null });
     record({ type: "assistant", message });
-    for (const [index, block] of blocks.entries()) {
-      if (block.type !== "tool_use" || interrupted) continue;
-      await sleep(DELAY);
-      const result = { role: "user", content: [{ type: "tool_result", tool_use_id: content[index].id, content: block.result, is_error: block.isError === true }] };
+    // 本物は、同じメッセージの中の複数のツールの許可を同時に問い合わせることがある
+    const tools = blocks.flatMap((block, index) => (block.type === "tool_use" && !interrupted ? [{ block, index }] : []));
+    await sleep(DELAY);
+    const outcomes = await Promise.all(tools.map(({ block, index }) => (block.ask ? askPermission(block.name, block.input, content[index].id) : Promise.resolve("allow" as const))));
+    for (const [n, { block, index }] of tools.entries()) {
+      if (interrupted && outcomes[n] !== "cancel") continue;
+      const denied = outcomes[n] !== "allow";
+      const text = denied ? "The user doesn't want to proceed with this tool use. The tool use was rejected." : block.result;
+      const result = { role: "user", content: [{ type: "tool_result", tool_use_id: content[index].id, content: text, is_error: denied || block.isError === true }] };
       emit({ type: "user", message: result, session_id: sessionId, parent_tool_use_id: null });
       record({ type: "user", message: result });
     }
@@ -223,7 +261,14 @@ process.stdin.on("data", (d) => {
     if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
       log({ event: "interrupt", sessionId });
       interrupted = true;
+      // 答えを待っている確認は、本物と同じく取り下げる
+      for (const [requestId, resolve] of waiters) {
+        emit({ type: "control_cancel_request", request_id: requestId });
+        resolve({ behavior: "cancel" });
+      }
       emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id } });
+    } else if (msg.type === "control_response") {
+      waiters.get(msg.response?.request_id)?.(msg.response?.response);
     } else if (msg.type === "user") {
       const content = msg.message?.content;
       queue = queue.then(() => turn(typeof content === "string" ? content : JSON.stringify(content)));

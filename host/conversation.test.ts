@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addUser, apply, create, fail } from "./conversation";
+import { addUser, alwaysLabel, apply, create, fail, pendingPermissions, permissionSummary, resolvePermission } from "./conversation";
 
 const stream = (event: any, extra: any = {}) => ({ type: "stream_event", event, parent_tool_use_id: null, ...extra });
 const start = (id: string) => stream({ type: "message_start", message: { id } });
@@ -196,5 +196,171 @@ describe("会話の組み立て", () => {
     expect(c.activity).toBe(null);
     expect(c.items[2]).toEqual({ kind: "error", text: "claude が終了しました" });
     expect(changed).toEqual([2]);
+  });
+});
+
+const askWrite = (id = "req-1") => ({
+  type: "control_request",
+  request_id: id,
+  request: {
+    subtype: "can_use_tool", tool_name: "Write", display_name: "Write", tool_use_id: "toolu_1",
+    input: { file_path: "/p/a.txt", content: "hi" }, description: "a.txt",
+    permission_suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }],
+  },
+});
+
+describe("ツールの許可の確認", () => {
+  test("確認の要求は、答えを待つ発言になり、応答待ちのまま「許可待ち」の状態になる", () => {
+    const c = create();
+    addUser(c, "書いて");
+
+    const changed = apply(c, askWrite());
+
+    expect(changed).toEqual([1]);
+    expect(c.items[1]).toEqual({
+      kind: "permission", id: "req-1", tool: "Write", input: { file_path: "/p/a.txt", content: "hi" },
+      description: "a.txt", status: "pending", always: "このセッションの編集をすべて許可",
+    });
+    expect(c.busy).toBe(true);
+    expect(c.activity).toBe("permission");
+    expect(pendingPermissions(c)).toEqual(["req-1"]);
+  });
+
+  test("許可すると、元の引数のまま実行するよう Claude Code に返す", () => {
+    const c = create();
+    apply(c, askWrite());
+
+    const r = resolvePermission(c, "req-1", "allow")!;
+
+    expect(r.response).toEqual({ behavior: "allow", updatedInput: { file_path: "/p/a.txt", content: "hi" } });
+    expect(r.changed).toEqual([0]);
+    expect((c.items[0] as any).status).toBe("allowed");
+    expect(pendingPermissions(c)).toEqual([]);
+    expect(c.activity).toBe("tool:Write");
+  });
+
+  test("今後も許可を選ぶと、Claude Code が提案した許可の規則も一緒に返す", () => {
+    const c = create();
+    apply(c, askWrite());
+
+    const r = resolvePermission(c, "req-1", "always")!;
+
+    expect(r.response).toEqual({
+      behavior: "allow", updatedInput: { file_path: "/p/a.txt", content: "hi" },
+      updatedPermissions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }],
+    });
+    expect((c.items[0] as any).status).toBe("always");
+  });
+
+  test("提案がない確認で「今後も許可」を選んでも、その場の許可として扱う", () => {
+    const c = create();
+    const ask = askWrite();
+    delete (ask.request as any).permission_suggestions;
+    apply(c, ask);
+
+    const r = resolvePermission(c, "req-1", "always")!;
+
+    expect(r.response.updatedPermissions).toBeUndefined();
+    expect((c.items[0] as any).status).toBe("allowed");
+  });
+
+  test("拒否すると、Claude が事情を分かる理由を添えて返す", () => {
+    const c = create();
+    apply(c, askWrite());
+
+    const r = resolvePermission(c, "req-1", "deny")!;
+
+    expect(r.response).toEqual({ behavior: "deny", message: "The user denied this tool use." });
+    expect((c.items[0] as any).status).toBe("denied");
+  });
+
+  test("答え済みの確認や、知らない確認への答えは無視する(画面のボタンを二度押しても二重に返さない)", () => {
+    const c = create();
+    apply(c, askWrite());
+    resolvePermission(c, "req-1", "allow");
+
+    expect(resolvePermission(c, "req-1", "deny")).toBeNull();
+    expect(resolvePermission(c, "nope", "allow")).toBeNull();
+    expect((c.items[0] as any).status).toBe("allowed");
+  });
+
+  test("確認が複数たまったときは、届いた順に答える。ほかに待ちがあれば「許可待ち」のまま", () => {
+    const c = create();
+    apply(c, askWrite("req-1"));
+    apply(c, askWrite("req-2"));
+    expect(pendingPermissions(c)).toEqual(["req-1", "req-2"]);
+
+    resolvePermission(c, "req-1", "allow");
+
+    expect(pendingPermissions(c)).toEqual(["req-2"]);
+    expect(c.activity).toBe("permission");
+  });
+
+  test("Claude Code が確認を取り下げたら(中断したとき)、答えを待たない表示にする", () => {
+    const c = create();
+    apply(c, askWrite());
+
+    const changed = apply(c, { type: "control_cancel_request", request_id: "req-1" });
+
+    expect(changed).toEqual([0]);
+    expect((c.items[0] as any).status).toBe("cancelled");
+    expect(pendingPermissions(c)).toEqual([]);
+  });
+
+  test("応答が終わったとき、答えを待ったままの確認は取り下げ扱いにする(ボタンを残さない)", () => {
+    const c = create();
+    addUser(c, "書いて");
+    apply(c, askWrite());
+
+    const changed = apply(c, { type: "result", subtype: "error_during_execution", is_error: true, result: "x" });
+
+    expect((c.items[1] as any).status).toBe("cancelled");
+    expect(changed).toContain(1);
+  });
+
+  test("Claude Code が落ちたときも、待ったままの確認を取り下げる", () => {
+    const c = create();
+    addUser(c, "書いて");
+    apply(c, askWrite());
+
+    fail(c, "落ちた");
+
+    expect((c.items[1] as any).status).toBe("cancelled");
+  });
+
+  test("確認以外の要求(中断への返事など)は発言にしない", () => {
+    const c = create();
+
+    expect(apply(c, { type: "control_response", response: { subtype: "success", request_id: "x" } })).toEqual([]);
+    expect(apply(c, { type: "control_request", request_id: "x", request: { subtype: "hook_callback" } })).toEqual([]);
+    expect(c.items).toEqual([]);
+  });
+});
+
+describe("「今後も許可」の見出し", () => {
+  test("編集の一括許可・規則の追加・提案なしを、それぞれ分かる言葉にする", () => {
+    expect(alwaysLabel([{ type: "setMode", mode: "acceptEdits", destination: "session" }])).toBe("このセッションの編集をすべて許可");
+    expect(alwaysLabel([{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "Bash", ruleContent: "npm test:*" }] }]))
+      .toBe("Bash(npm test:*) を許可して設定に保存");
+    expect(alwaysLabel([{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "WebFetch" }] }]))
+      .toBe("WebFetch を許可(このセッションのみ)");
+    expect(alwaysLabel(undefined)).toBeUndefined();
+    expect(alwaysLabel([])).toBeUndefined();
+  });
+});
+
+describe("確認の見出し", () => {
+  test("コマンドなら1行目、ファイルならその場所、どちらもなければ説明を、短くして出す", () => {
+    const c = create();
+    apply(c, { ...askWrite("a"), request: { ...askWrite().request, tool_name: "Bash", input: { command: "make test\nmake e2e" } } });
+    apply(c, askWrite("b"));
+    apply(c, { ...askWrite("c"), request: { ...askWrite().request, input: { x: 1 }, description: "説明だけ" } });
+    apply(c, { ...askWrite("d"), request: { ...askWrite().request, input: { command: "x".repeat(100) } } });
+
+    expect(permissionSummary(c, "a")).toBe("make test");
+    expect(permissionSummary(c, "b")).toBe("/p/a.txt");
+    expect(permissionSummary(c, "c")).toBe("説明だけ");
+    expect(permissionSummary(c, "d")).toBe("x".repeat(59) + "…");
+    expect(permissionSummary(c, "nope")).toBe("");
   });
 });

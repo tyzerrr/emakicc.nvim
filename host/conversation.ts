@@ -5,7 +5,12 @@ export type Item =
   | { kind: "user"; text: string }
   | { kind: "text"; text: string; streaming: boolean }
   | { kind: "tool"; id: string; name: string; input: any; status: "running" | "done" | "error"; result?: string }
+  | { kind: "permission"; id: string; tool: string; input: any; description?: string; status: PermissionStatus; always?: string }
   | { kind: "error"; text: string };
+
+// pending: 答えを待っている / allowed・always: 許可した / denied: 拒否した / cancelled: 答える前に取り下げられた
+export type PermissionStatus = "pending" | "allowed" | "always" | "denied" | "cancelled";
+export type Decision = "allow" | "always" | "deny";
 
 export type Conversation = {
   items: Item[];
@@ -19,10 +24,12 @@ export type Conversation = {
   // ブロック番号は応答メッセージごとに0から振り直されるので、今のメッセージの分だけを覚える
   blocks: Map<number, { item: number; json: string }>;
   streamedMessages: Set<string>;
+  // 許可の確認(要求のID → 発言の位置と、答えるのに必要な元の情報)
+  requests: Map<string, { item: number; input: any; suggestions: any[] }>;
 };
 
 export function create(): Conversation {
-  return { items: [], busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set() };
+  return { items: [], busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set(), requests: new Map() };
 }
 
 export function addUser(c: Conversation, text: string): number[] {
@@ -88,6 +95,77 @@ function onStream(c: Conversation, ev: any): number[] {
   return [];
 }
 
+// Claude Code が「今後も許可」の候補として示してくる規則を、選ぶ人に分かる言葉にする
+export function alwaysLabel(suggestions: any[] | undefined): string | undefined {
+  const s = suggestions?.[0];
+  if (!s) return undefined;
+  if (s.type === "setMode") return s.mode === "acceptEdits" ? "このセッションの編集をすべて許可" : `モードを ${s.mode} にする`;
+  if (s.type === "addRules") {
+    const rules = (s.rules ?? []).map((r: any) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName)).join(", ");
+    return s.destination === "session" ? `${rules} を許可(このセッションのみ)` : `${rules} を許可して設定に保存`;
+  }
+  return "今後も許可";
+}
+
+// 答えを待っている確認の要求IDを、届いた順に返す
+export function pendingPermissions(c: Conversation): string[] {
+  return [...c.requests].filter(([, r]) => (c.items[r.item] as any).status === "pending").map(([id]) => id);
+}
+
+// 状態表示に出す、何の許可を求めているかの短い説明
+export function permissionSummary(c: Conversation, id: string): string {
+  const r = c.requests.get(id);
+  if (!r) return "";
+  const item = c.items[r.item] as Extract<Item, { kind: "permission" }>;
+  const text = String(item.input?.command ?? item.input?.file_path ?? item.description ?? "").split("\n")[0];
+  return text.length > 60 ? text.slice(0, 59) + "…" : text;
+}
+
+// 確認に答える。Claude Code へ返す内容と、変わった発言の位置を返す。答え済み・不明な確認なら null。
+export function resolvePermission(c: Conversation, id: string, decision: Decision): { response: any; changed: number[] } | null {
+  const request = c.requests.get(id);
+  if (!request) return null;
+  const item = c.items[request.item] as Extract<Item, { kind: "permission" }>;
+  if (item.status !== "pending") return null;
+  let response: any;
+  if (decision === "deny") {
+    item.status = "denied";
+    // この文面は Claude に届く。拒否されたことと、勝手に別の手段で試さないことが伝わればよい。
+    response = { behavior: "deny", message: "The user denied this tool use." };
+  } else {
+    const persist = decision === "always" && request.suggestions.length > 0;
+    item.status = persist ? "always" : "allowed";
+    response = { behavior: "allow", updatedInput: request.input };
+    if (persist) response.updatedPermissions = request.suggestions;
+  }
+  c.activity = pendingPermissions(c).length ? "permission" : "tool:" + item.tool;
+  return { response, changed: [request.item] };
+}
+
+// 答えを待っている確認をすべて取り下げる(応答が終わった・落ちた・中断されたとき)
+function cancelPermissions(c: Conversation, only?: string): number[] {
+  const changed: number[] = [];
+  for (const [id, r] of c.requests) {
+    const item = c.items[r.item] as Extract<Item, { kind: "permission" }>;
+    if (item.status !== "pending" || (only && id !== only)) continue;
+    item.status = "cancelled";
+    changed.push(r.item);
+  }
+  return changed;
+}
+
+function onControlRequest(c: Conversation, msg: any): number[] {
+  const r = msg.request;
+  if (r?.subtype !== "can_use_tool") return [];
+  c.items.push({
+    kind: "permission", id: msg.request_id, tool: r.display_name ?? r.tool_name, input: r.input ?? {}, description: r.description,
+    status: "pending", always: alwaysLabel(r.permission_suggestions),
+  });
+  c.requests.set(msg.request_id, { item: c.items.length - 1, input: r.input ?? {}, suggestions: r.permission_suggestions ?? [] });
+  c.activity = "permission";
+  return [c.items.length - 1];
+}
+
 // Claude Code が落ちたとき。待っている質問にはもう答えが返らないので、まとめて打ち切る。
 export function fail(c: Conversation, text: string): number[] {
   c.pending = 1;
@@ -100,8 +178,10 @@ export function apply(c: Conversation, msg: any): number[] {
     c.model = msg.model;
     return [];
   }
+  if (msg.type === "control_request") return onControlRequest(c, msg);
+  if (msg.type === "control_cancel_request") return cancelPermissions(c, msg.request_id);
   if (msg.type === "result") {
-    const changed: number[] = [];
+    const changed: number[] = cancelPermissions(c);
     c.pending = Math.max(0, c.pending - 1);
     c.busy = c.pending > 0;
     c.activity = c.busy ? "waiting" : null;

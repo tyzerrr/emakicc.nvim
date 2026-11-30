@@ -5,6 +5,7 @@ import mermaid from "mermaid";
 import DOMPurify from "dompurify";
 import { splitBlocks, type Block } from "./blocks";
 import { createViewer } from "./viewer-ui";
+import { permissionDetail } from "./permission";
 import { cssVariables, DEFAULT_PALETTE, mergePalette, mermaidConfig, type Palette } from "./theme";
 import type { Item } from "../host/conversation";
 
@@ -191,6 +192,46 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   }
 }
 
+const RESOLVED = { allowed: "✓ 許可しました", always: "✓ 今後も許可しました", denied: "✗ 拒否しました", cancelled: "— 取り下げられました" } as const;
+
+// ツールの許可の確認。答えを待つ間はボタン付きのカード、答えた後は1行の記録にする。
+function renderPermission(tabId: string, el: HTMLElement, item: Extract<Item, { kind: "permission" }>) {
+  if (item.status !== "pending") {
+    el.className = `item permission resolved ${item.status}`;
+    el.innerHTML = `<span class="name"></span><span class="note"></span>`;
+    el.querySelector(".name")!.textContent = item.tool;
+    el.querySelector(".note")!.textContent = RESOLVED[item.status];
+    return;
+  }
+  el.className = "item permission pending";
+  el.innerHTML = `<div class="head"><span class="name"></span><span class="ask">の実行を許可しますか?</span></div>
+    <div class="detail"></div>
+    <div class="buttons"><button data-decision="allow" class="primary">許可 <kbd>y</kbd></button><button data-decision="always" class="always"></button><button data-decision="deny">拒否 <kbd>n</kbd></button></div>`;
+  el.querySelector(".name")!.textContent = item.tool;
+  const detail = permissionDetail(item.tool, item.input);
+  const box = el.querySelector<HTMLElement>(".detail")!;
+  if (detail.title) {
+    const t = document.createElement("div");
+    t.className = "path";
+    t.textContent = detail.title;
+    box.appendChild(t);
+  }
+  for (const row of detail.rows) {
+    const r = document.createElement("div");
+    r.className = "row" + (row.sign === "+" ? " add" : row.sign === "-" ? " del" : "");
+    r.textContent = (row.sign === " " ? "" : row.sign + " ") + row.text;
+    box.appendChild(r);
+  }
+  box.hidden = !detail.title && !detail.rows.length;
+  const always = el.querySelector<HTMLButtonElement>(".always")!;
+  if (item.always) always.innerHTML = `<span></span> <kbd>a</kbd>`;
+  if (item.always) always.querySelector("span")!.textContent = item.always;
+  else always.remove();
+  el.querySelectorAll<HTMLButtonElement>("button").forEach((b) =>
+    b.addEventListener("click", () => notify({ event: "permission", tab: tabId, id: item.id, decision: b.dataset.decision })),
+  );
+}
+
 // ページからホスト(そしてNeovim)へ知らせる。分割ウィンドウを広げるなど、ページの外の動作に使う。
 const notify = (message: unknown) => (window as any).emakiccNotify?.(JSON.stringify(message));
 const viewer = createViewer((open) => notify({ event: "viewer", open }));
@@ -216,7 +257,7 @@ function showBusy() {
   document.getElementById("empty")!.hidden = t.els.length > 0;
   if (!t.busy) return;
   const a = t.activity;
-  const label = a === "thinking" ? "考え中" : a === "writing" ? "出力中" : a?.startsWith("tool:") ? `${a.slice(5)} を実行中` : "応答待ち";
+  const label = a === "thinking" ? "考え中" : a === "writing" ? "出力中" : a === "permission" ? "許可待ち" : a?.startsWith("tool:") ? `${a.slice(5)} を実行中` : "応答待ち";
   document.getElementById("busy")!.textContent = `${label}… ${Math.floor((performance.now() - t.busySince) / 1000)}秒`;
 }
 
@@ -244,6 +285,7 @@ const emakicc = {
     if (item.kind === "user") { el.className = "item user"; el.textContent = item.text; }
     else if (item.kind === "text") { el.className = "item text"; renderText(tab, i, el, item); }
     else if (item.kind === "tool") renderTool(el, item);
+    else if (item.kind === "permission") renderPermission(id, el, item);
     else { el.className = "item error"; el.textContent = item.text; }
     if (!visible) return;
     document.getElementById("empty")!.hidden = true;

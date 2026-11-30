@@ -81,14 +81,18 @@ local function fill_placeholders(frame)
 	vim.bo[state.buf].modifiable = false
 end
 
--- 入力欄の上に、会話のタブと今の状態を出す
+-- 入力欄の上に、会話のタブと今の状態を出す。ツールの許可を待っているときは、何を待っているかと答えるキーを出す。
 local function render_status()
 	if not (state and state.input_win and vim.api.nvim_win_is_valid(state.input_win)) then
 		return
 	end
 	local tab = tabs.active(state.tabs)
-	local status = tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中"
-	local model = state.model and (state.model .. " ") or ""
+	local waiting, keys
+	if tab then
+		waiting, keys = tabs.permission_label(tab)
+	end
+	local status = waiting or (tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中")
+	local model = keys and (keys .. " ") or (state.model and (state.model .. " ") or "")
 	-- タブの並びの後は、タブ用の地の色を引きずらない(カラースキームによっては文字が読めない色になる)
 	vim.wo[state.input_win].winbar = tabs.label(state.tabs) .. "%* " .. status .. "%=%#Comment#" .. model .. "%*"
 end
@@ -134,6 +138,20 @@ local function on_message(msg)
 		local active = tabs.active(state.tabs)
 		state.busy = active ~= nil and active.busy == true
 		render_status()
+	elseif msg.type == "permission" then
+		local tab = tabs.find_by_id(state.tabs, msg.tab)
+		if tab then
+			local before = tab.permission and tab.permission.count or 0
+			tabs.set_permission(state.tabs, tab, { count = msg.count, tool = msg.tool, summary = msg.summary })
+			-- 見えていない所で待っていると、会話が止まったまま理由が分からない。気づけるよう知らせる。
+			local hidden = not win_valid()
+			if msg.count > before and (hidden or tab ~= tabs.active(state.tabs)) then
+				vim.notify(
+					"emakicc: " .. msg.tool .. " の許可待ちです" .. (hidden and "(:EmakiccToggle で会話画面を開いて答えます)" or "(タブを切り替えて答えます)")
+				)
+			end
+			render_status()
+		end
 	elseif msg.type == "page" then
 		if msg.event == "viewer" then
 			on_viewer(msg.open)
@@ -365,6 +383,23 @@ function M.eval(expr, cb)
 	send({ type = "eval", expr = expr, id = cb and state.eval_id or nil })
 end
 
+-- 許可を待っている間だけ、y(許可) a(今後も許可) n(拒否) で答える。待っていないときは、元のキーの働きのまま。
+-- fallbacks: そのキーを押したときの、ふだんの働き(省けばそのキー自身)
+local function map_permission_keys(buf, fallbacks)
+	for key, decision in pairs({ y = "allow", a = "always", n = "deny" }) do
+		vim.keymap.set("n", key, function()
+			local tab = state and tabs.active(state.tabs)
+			if tab and tab.permission then
+				vim.schedule(function()
+					M.permit(decision)
+				end)
+				return ""
+			end
+			return (fallbacks or {})[key] or key
+		end, { buffer = buf, nowait = true, expr = true, desc = "emakicc: 許可の確認に答える" })
+	end
+end
+
 local function map_keys(buf)
 	local function map(lhs, fn)
 		vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
@@ -406,9 +441,9 @@ local function map_keys(buf)
 			M.focus_input()
 		end
 	end)
-	map("a", M.focus_input)
 	map("<CR>", M.focus_input)
 	map("<C-c>", M.interrupt)
+	map_permission_keys(buf, { a = "<Cmd>lua require('emakicc').focus_input()<CR>" })
 end
 
 -- 端末に送った最新のコマを画像ファイルに保存する(見た目の確認用)
@@ -448,6 +483,29 @@ function M.interrupt()
 	if tab then
 		send({ type = "interrupt", tab = tab.id })
 	end
+end
+
+-- 表示中のタブで待っている、いちばん古い許可の確認に答える。待っていなければ何もしない。
+-- decision: "allow"(許可) / "always"(今後も許可) / "deny"(拒否)
+function M.permit(decision)
+	local tab = state and tabs.active(state.tabs)
+	if not (tab and tab.permission) then
+		return false
+	end
+	send({ type = "permission", tab = tab.id, decision = decision })
+	return true
+end
+
+function M.allow()
+	return M.permit("allow")
+end
+
+function M.allow_always()
+	return M.permit("always")
+end
+
+function M.deny()
+	return M.permit("deny")
 end
 
 -- 横に長い図は狭い分割ウィンドウだと縮んで読めないので、一時的に全幅へ広げられるようにする
@@ -516,6 +574,7 @@ local function create_input_buffer()
 	map("n", "q", M.hide)
 	map("n", "<C-w>f", M.toggle_width)
 	map("n", "<C-w>z", M.toggle_viewer)
+	map_permission_keys(buf)
 	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = close_later })
 end
 
@@ -802,6 +861,7 @@ function M.open(opts)
 			cwd = vim.fn.getcwd(),
 			claude = opts.claude_cmd,
 			appendSystemPrompt = opts.append_system_prompt or DIAGRAM_PROMPT,
+			permissionMode = opts.permission_mode,
 			-- 会話はタブごとにこちらから作る
 			session = false,
 		} or nil,

@@ -239,7 +239,7 @@ T.describe("会話の引き継ぎ", function()
 		local argv = starts()[before + 1].argv
 		local forked = T.stats().tabs[2].session_id
 		T.ok(forked ~= source, "別のセッションID")
-		T.eq({ "--resume", source, "--fork-session", "--session-id", forked }, vim.list_slice(argv, 8, 12), "分岐の引数")
+		T.eq({ "--resume", source, "--fork-session", "--session-id", forked }, vim.list_slice(argv, vim.fn.index(argv, "--resume") + 1, vim.fn.index(argv, "--resume") + 5), "分岐の引数")
 	end)
 
 	T.it("まだ何も質問していない会話は引き継げない", function()
@@ -297,7 +297,7 @@ T.describe("過去のセッションの再開", function()
 
 		T.eq("これまでの質問: 前回の質問", T.texts()[4], "過去の質問を覚えている")
 		local argv = starts()[before + 1].argv
-		T.eq({ "--resume", "bbbbbbbb-0000-0000-0000-000000000001" }, vim.list_slice(argv, 8, 9), "再開の引数")
+		T.eq({ "--resume", "bbbbbbbb-0000-0000-0000-000000000001" }, vim.list_slice(argv, vim.fn.index(argv, "--resume") + 1, vim.fn.index(argv, "--resume") + 2), "再開の引数")
 		T.ok(not vim.tbl_contains(argv, "--session-id"), "新しいIDは付けない")
 	end)
 
