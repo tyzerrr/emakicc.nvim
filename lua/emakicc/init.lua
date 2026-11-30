@@ -652,7 +652,17 @@ local function map_keys(buf)
 	map("gy", M.yank_code)
 	map("gY", M.yank_response)
 	map("gf", M.follow)
-	map_permission_keys(buf, { a = "<Cmd>lua require('emakicc').focus_input()<CR>" })
+	map("/", function()
+		M.search()
+	end)
+	map("N", function()
+		M.search_next(-1)
+	end)
+	-- n は許可を待っている間は「拒否」。待っていないときは、Vim の n と同じく次の一致へ移る。
+	map_permission_keys(buf, {
+		a = "<Cmd>lua require('emakicc').focus_input()<CR>",
+		n = "<Cmd>lua require('emakicc').search_next(1)<CR>",
+	})
 end
 
 -- 端末に送った最新のコマを画像ファイルに保存する(見た目の確認用)
@@ -712,6 +722,48 @@ end
 -- 直近の応答を markdown のままレジスタへコピーする
 function M.yank_response()
 	yank_from_page("emakicc.lastResponse()", "コピーできる応答がありません")
+end
+
+local function report_search(query, result)
+	if type(result) ~= "table" or (result.count or 0) == 0 then
+		vim.notify("emakicc: 見つかりません: " .. query)
+	else
+		vim.notify(("emakicc: 検索 %d/%d: %s"):format(result.index, result.count, query))
+	end
+end
+
+-- 会話の中を探す。query を省くと聞く。一致した所すべてに色を付け、今見ている位置から下の最初の一致へ移る。
+function M.search(query)
+	if not win_valid() then
+		vim.notify("emakicc: 会話画面を開いてから使ってください")
+		return
+	end
+	local function run(q)
+		if not q or q == "" then
+			return
+		end
+		state.search_query = q
+		M.eval(("emakicc.search(%s)"):format(vim.json.encode(q)), function(result)
+			report_search(q, result)
+		end)
+	end
+	if query then
+		run(query)
+	else
+		vim.ui.input({ prompt = "会話を検索: " }, run)
+	end
+end
+
+-- dir: 1 なら次、-1 なら前の一致へ
+function M.search_next(dir)
+	if not (state and state.search_query) then
+		vim.notify("emakicc: 先に / で検索してください")
+		return
+	end
+	local q = state.search_query
+	M.eval(("emakicc.searchNext(%d)"):format(dir), function(result)
+		report_search(q, result)
+	end)
 end
 
 -- ふつうのファイルを表示しているウィンドウか(会話画面・入力欄・フロート、ファイルの一覧やヘルプ・端末などの特別なものは除く)

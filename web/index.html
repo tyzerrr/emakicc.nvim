@@ -40,6 +40,8 @@
   .expand { display:none; position:absolute; top:8px; right:8px; height:28px; padding:0 10px; font:12px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--line); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
   .diagram-box.drawn .expand { display:block; }
   .fileref { color:var(--accent); cursor:pointer; text-decoration:underline dotted; text-underline-offset:3px; }
+  ::highlight(emakicc-search) { background-color:color-mix(in srgb, var(--warn) 35%, transparent); }
+  ::highlight(emakicc-search-current) { background-color:var(--warn); color:var(--bg); }
   #hints { position:fixed; inset:0; pointer-events:none; z-index:9; }
   .hint { position:absolute; background:var(--warn); color:var(--bg); font:700 11px/1 "JetBrains Mono",Menlo,monospace; padding:3px 5px; min-width:8px; text-align:center; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,.5); }
   .codebox { position:relative; }
