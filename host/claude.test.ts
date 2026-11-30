@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { buildArgs, restartOptions } from "./claude";
 
-const base = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages"];
+// 許可の確認は画面から答えられるよう、Claude Code に自分で断らせず問い合わせてもらう。
+// この指定をすると、答える画面のない対話のツール(質問フォーム・計画の承認)が使えるようになってしまうので、使えなくしておく。
+const base = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio", "--disallowedTools", "AskUserQuestion,EnterPlanMode,ExitPlanMode"];
 
 describe("Claude Code の起動引数", () => {
   test("新しい会話には、後から引き継げるようセッションIDを割り当てる", () => {
@@ -18,6 +20,13 @@ describe("Claude Code の起動引数", () => {
 
   test("追加の指示があれば渡す", () => {
     expect(buildArgs({ cwd: "/x", sessionId: "a", appendSystemPrompt: "図はmermaidで" }).slice(-2)).toEqual(["--append-system-prompt", "図はmermaidで"]);
+  });
+});
+
+describe("許可の確認の設定", () => {
+  test("許可のモードを指定すると、そのまま渡す(未指定ならユーザーの設定に任せる)", () => {
+    expect(buildArgs({ cwd: "/x", sessionId: "a", permissionMode: "manual" })).toEqual([...base, "--session-id", "a", "--permission-mode", "manual"]);
+    expect(buildArgs({ cwd: "/x", sessionId: "a" })).not.toContain("--permission-mode");
   });
 });
 

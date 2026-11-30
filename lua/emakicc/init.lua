@@ -81,14 +81,18 @@ local function fill_placeholders(frame)
 	vim.bo[state.buf].modifiable = false
 end
 
--- 入力欄の上に、会話のタブと今の状態を出す
+-- 入力欄の上に、会話のタブと今の状態を出す。ツールの許可を待っているときは、何を待っているかと答えるキーを出す。
 local function render_status()
 	if not (state and state.input_win and vim.api.nvim_win_is_valid(state.input_win)) then
 		return
 	end
 	local tab = tabs.active(state.tabs)
-	local status = tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中"
-	local model = state.model and (state.model .. " ") or ""
+	local waiting, keys
+	if tab then
+		waiting, keys = tabs.permission_label(tab)
+	end
+	local status = waiting or (tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中")
+	local model = keys and (keys .. " ") or (state.model and (state.model .. " ") or "")
 	-- タブの並びの後は、タブ用の地の色を引きずらない(カラースキームによっては文字が読めない色になる)
 	vim.wo[state.input_win].winbar = tabs.label(state.tabs) .. "%* " .. status .. "%=%#Comment#" .. model .. "%*"
 end
@@ -109,6 +113,17 @@ local function on_frame(msg)
 			table.insert(state.latencies, (now - at) / 1e6)
 		end
 	end
+end
+
+-- 会話の文字をレジスタへ入れる。会話は画像で、Neovim ではヤンクできないので、その代わりにこれを使う。
+-- コードや応答は行のまとまりなので、行単位で入れる(p でそのまま行ごと貼り付けられる)。
+local function copy_to_registers(text)
+	local lines = vim.split(text, "\n", { plain = true })
+	for _, name in ipairs({ '"', "0", "+" }) do
+		-- クリップボードの提供元がない環境では + に入れられない。ほかのレジスタには入るので続ける。
+		pcall(vim.fn.setreg, name, lines, "l")
+	end
+	vim.notify(("emakicc: %d 行をコピーしました"):format(#lines))
 end
 
 local function on_message(msg)
@@ -134,9 +149,29 @@ local function on_message(msg)
 		local active = tabs.active(state.tabs)
 		state.busy = active ~= nil and active.busy == true
 		render_status()
+	elseif msg.type == "permission" then
+		local tab = tabs.find_by_id(state.tabs, msg.tab)
+		if tab then
+			local before = tab.permission and tab.permission.count or 0
+			tabs.set_permission(state.tabs, tab, { count = msg.count, tool = msg.tool, summary = msg.summary })
+			-- 見えていない所で待っていると、会話が止まったまま理由が分からない。気づけるよう知らせる。
+			local hidden = not win_valid()
+			if msg.count > before and (hidden or tab ~= tabs.active(state.tabs)) then
+				vim.notify(
+					"emakicc: " .. msg.tool .. " の許可待ちです" .. (hidden and "(:EmakiccToggle で会話画面を開いて答えます)" or "(タブを切り替えて答えます)")
+				)
+			end
+			render_status()
+		end
 	elseif msg.type == "page" then
 		if msg.event == "viewer" then
 			on_viewer(msg.open)
+		elseif msg.event == "copy" and type(msg.text) == "string" then
+			copy_to_registers(msg.text)
+		elseif msg.event == "open" and type(msg.path) == "string" then
+			M.open_ref({ path = msg.path, line = msg.line, col = msg.col })
+		elseif msg.event == "link" and type(msg.url) == "string" and msg.url:match("^https?://") then
+			vim.ui.open(msg.url)
 		end
 	elseif msg.type == "unconsumed" then
 		state.unconsumed = state.unconsumed + 1
@@ -365,6 +400,23 @@ function M.eval(expr, cb)
 	send({ type = "eval", expr = expr, id = cb and state.eval_id or nil })
 end
 
+-- 許可を待っている間だけ、y(許可) a(今後も許可) n(拒否) で答える。待っていないときは、元のキーの働きのまま。
+-- fallbacks: そのキーを押したときの、ふだんの働き(省けばそのキー自身)
+local function map_permission_keys(buf, fallbacks)
+	for key, decision in pairs({ y = "allow", a = "always", n = "deny" }) do
+		vim.keymap.set("n", key, function()
+			local tab = state and tabs.active(state.tabs)
+			if tab and tab.permission then
+				vim.schedule(function()
+					M.permit(decision)
+				end)
+				return ""
+			end
+			return (fallbacks or {})[key] or key
+		end, { buffer = buf, nowait = true, expr = true, desc = "emakicc: 許可の確認に答える" })
+	end
+end
+
 local function map_keys(buf)
 	local function map(lhs, fn)
 		vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
@@ -406,9 +458,12 @@ local function map_keys(buf)
 			M.focus_input()
 		end
 	end)
-	map("a", M.focus_input)
 	map("<CR>", M.focus_input)
 	map("<C-c>", M.interrupt)
+	map("gy", M.yank_code)
+	map("gY", M.yank_response)
+	map("gf", M.follow)
+	map_permission_keys(buf, { a = "<Cmd>lua require('emakicc').focus_input()<CR>" })
 end
 
 -- 端末に送った最新のコマを画像ファイルに保存する(見た目の確認用)
@@ -448,6 +503,165 @@ function M.interrupt()
 	if tab then
 		send({ type = "interrupt", tab = tab.id })
 	end
+end
+
+local function yank_from_page(expr, nothing)
+	M.eval(expr, function(text)
+		if type(text) == "string" and text ~= "" then
+			copy_to_registers(text)
+		else
+			vim.notify("emakicc: " .. nothing)
+		end
+	end)
+end
+
+-- 画面の中央にいちばん近いコードブロック(mermaid の図ならその元の記述)をレジスタへコピーする
+function M.yank_code()
+	yank_from_page("emakicc.codeBlock()", "コピーできるコードブロックがありません")
+end
+
+-- 直近の応答を markdown のままレジスタへコピーする
+function M.yank_response()
+	yank_from_page("emakicc.lastResponse()", "コピーできる応答がありません")
+end
+
+local function is_editor(win)
+	if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_config(win).relative ~= "" then
+		return false
+	end
+	local ft = vim.bo[vim.api.nvim_win_get_buf(win)].filetype
+	return ft ~= "emakicc" and ft ~= "emakicc-input"
+end
+
+-- ファイルを開く先のウィンドウ。今いるのがエディタならそこ、そうでなければ直前にいたエディタ、なければ最初のエディタ。
+local function editor_win()
+	local current = vim.api.nvim_get_current_win()
+	if is_editor(current) then
+		return current
+	end
+	local previous = vim.fn.win_getid(vim.fn.winnr("#"))
+	if previous ~= 0 and is_editor(previous) then
+		return previous
+	end
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+		if is_editor(win) then
+			return win
+		end
+	end
+end
+
+-- 会話に出てきたファイルの場所を、エディタのウィンドウで開く。ref = { path, line?, col? }
+function M.open_ref(ref)
+	local path = vim.fn.expand(ref.path)
+	if not path:match("^/") then
+		path = (state and state.cwd or vim.fn.getcwd()) .. "/" .. path
+	end
+	path = vim.fs.normalize(path)
+	if not vim.uv.fs_stat(path) then
+		vim.notify("emakicc: ファイルが見つかりません: " .. ref.path, vim.log.levels.WARN)
+		return
+	end
+	vim.cmd.stopinsert()
+	local win = editor_win()
+	if win then
+		vim.api.nvim_set_current_win(win)
+	else
+		-- エディタのウィンドウがなければ(会話画面と入力欄だけ)、左に作る
+		vim.cmd("topleft vsplit")
+	end
+	local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(path))
+	if not ok then
+		vim.notify("emakicc: " .. tostring(err), vim.log.levels.ERROR)
+		return
+	end
+	if ref.line then
+		local line = math.min(ref.line, vim.api.nvim_buf_line_count(0))
+		pcall(vim.api.nvim_win_set_cursor, 0, { line, math.max((ref.col or 1) - 1, 0) })
+		vim.cmd.normal({ "zz", bang = true })
+	end
+end
+
+-- 目印の選択中に、一時的に付けたキー割り当てを元に戻し、ページの目印を消す
+local function end_hints()
+	if not (state and state.hints) then
+		return
+	end
+	for buf, saved in pairs(state.hints.saved) do
+		if vim.api.nvim_buf_is_valid(buf) then
+			vim.api.nvim_buf_call(buf, function()
+				for lhs, original in pairs(saved) do
+					pcall(vim.keymap.del, "n", lhs, { buffer = buf })
+					-- 元からあった割り当て(<Esc> など)は戻す
+					if next(original) then
+						vim.fn.mapset("n", false, original)
+					end
+				end
+			end)
+		end
+	end
+	state.hints = nil
+	M.eval("emakicc.clearHints()")
+end
+
+-- 会話の中で、いま見えているファイルの場所に1文字ずつ目印を出し、押した文字の場所を開く(Vimium のように)。
+-- 1つしか見えていなければ、目印なしでそのまま開く。<Esc> でやめる。
+function M.follow()
+	if not state then
+		return
+	end
+	end_hints()
+	M.eval("emakicc.fileRefs()", function(refs)
+		if not state or type(refs) ~= "table" or #refs == 0 then
+			vim.notify("emakicc: 開けるファイルの場所が見えていません")
+			return
+		end
+		if #refs == 1 then
+			M.eval("emakicc.clearHints()")
+			M.open_ref(refs[1])
+			return
+		end
+		state.hints = { saved = {} }
+		for _, buf in ipairs({ state.buf, state.input_buf }) do
+			local saved = {}
+			state.hints.saved[buf] = saved
+			local function set(lhs, fn)
+				vim.api.nvim_buf_call(buf, function()
+					saved[lhs] = vim.fn.maparg(lhs, "n", false, true)
+				end)
+				vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
+			end
+			for _, ref in ipairs(refs) do
+				set(ref.label, function()
+					end_hints()
+					M.open_ref(ref)
+				end)
+			end
+			set("<Esc>", end_hints)
+		end
+	end)
+end
+
+-- 表示中のタブで待っている、いちばん古い許可の確認に答える。待っていなければ何もしない。
+-- decision: "allow"(許可) / "always"(今後も許可) / "deny"(拒否)
+function M.permit(decision)
+	local tab = state and tabs.active(state.tabs)
+	if not (tab and tab.permission) then
+		return false
+	end
+	send({ type = "permission", tab = tab.id, decision = decision })
+	return true
+end
+
+function M.allow()
+	return M.permit("allow")
+end
+
+function M.allow_always()
+	return M.permit("always")
+end
+
+function M.deny()
+	return M.permit("deny")
 end
 
 -- 横に長い図は狭い分割ウィンドウだと縮んで読めないので、一時的に全幅へ広げられるようにする
@@ -516,6 +730,10 @@ local function create_input_buffer()
 	map("n", "q", M.hide)
 	map("n", "<C-w>f", M.toggle_width)
 	map("n", "<C-w>z", M.toggle_viewer)
+	map("n", "gy", M.yank_code)
+	map("n", "gY", M.yank_response)
+	map("n", "gf", M.follow)
+	map_permission_keys(buf)
 	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = close_later })
 end
 
@@ -620,6 +838,7 @@ function M.hide()
 	if not state then
 		return
 	end
+	end_hints()
 	leave_insert_in_input()
 	for _, win in ipairs({ state.input_win or -1, state.win or -1 }) do
 		if vim.api.nvim_win_is_valid(win) then
@@ -718,6 +937,8 @@ function M.open(opts)
 	end
 	local chat = opts.chat ~= false
 	state = {
+		-- Claude の作業ディレクトリ。会話に出てくる相対パスはここからの場所
+		cwd = vim.fn.getcwd(),
 		opts = opts,
 		tabs = tabs.new(),
 		tab_seq = 0,
@@ -802,6 +1023,7 @@ function M.open(opts)
 			cwd = vim.fn.getcwd(),
 			claude = opts.claude_cmd,
 			appendSystemPrompt = opts.append_system_prompt or DIAGRAM_PROMPT,
+			permissionMode = opts.permission_mode,
 			-- 会話はタブごとにこちらから作る
 			session = false,
 		} or nil,

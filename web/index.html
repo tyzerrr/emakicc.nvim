@@ -39,6 +39,13 @@
   .diagram-box { position:relative; }
   .expand { display:none; position:absolute; top:8px; right:8px; height:28px; padding:0 10px; font:12px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--line); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
   .diagram-box.drawn .expand { display:block; }
+  .fileref { color:var(--accent); cursor:pointer; text-decoration:underline dotted; text-underline-offset:3px; }
+  #hints { position:fixed; inset:0; pointer-events:none; z-index:9; }
+  .hint { position:absolute; background:var(--warn); color:var(--bg); font:700 11px/1 "JetBrains Mono",Menlo,monospace; padding:3px 5px; min-width:8px; text-align:center; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,.5); }
+  .codebox { position:relative; }
+  .copy { position:absolute; top:8px; right:8px; height:24px; padding:0 9px; font:11.5px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--dim); background:var(--line); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
+  .diagram-box > .copy { display:none; right:96px; top:8px; height:28px; font-size:12px; color:var(--fg); }
+  .diagram-box.drawn > .copy { display:block; }
   #viewer { position:fixed; inset:0; background:var(--bg); z-index:10; }
   #viewer[hidden] { display:none; }
   #viewer .stage { position:absolute; inset:0; overflow:hidden; cursor:grab; }
@@ -60,6 +67,20 @@
   .tool .mark { width:1em; }
   .tool.done .mark { color:var(--ok); } .tool.error .mark { color:var(--err); }
   .tool .result { font-family:"JetBrains Mono","SF Mono",Menlo,monospace; font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:5.2em; overflow:hidden; margin-left:1.6em; opacity:.8; }
+  .permission.pending { border:1px solid var(--warn); border-radius:10px; background:var(--card); padding:10px 14px; margin:12px 0; }
+  .permission .head { display:flex; gap:6px; align-items:baseline; }
+  .permission .name { color:var(--heading); font-weight:600; }
+  .permission .ask { color:var(--dim); font-size:12.5px; }
+  .permission .detail { margin:8px 0; padding:8px 10px; background:var(--bg); border:1px solid var(--line); border-radius:6px; font:12px/1.55 "JetBrains Mono","SF Mono",Menlo,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .permission .path { color:var(--accent); margin-bottom:4px; }
+  .permission .row.add { color:var(--ok); } .permission .row.del { color:var(--err); }
+  .permission .buttons { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .permission button { font:13px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--line); border:1px solid var(--border); border-radius:6px; padding:8px 12px; cursor:pointer; }
+  .permission button.primary { border-color:var(--warn); color:var(--heading); }
+  .permission kbd { font:11px/1 "JetBrains Mono",Menlo,monospace; color:var(--dim); margin-left:4px; }
+  .permission.resolved { font-size:12.5px; color:var(--dim); border-left:2px solid var(--line); padding:1px 0 1px 10px; display:flex; gap:8px; }
+  .permission.resolved .name { color:var(--fg); font-weight:600; }
+  .permission.resolved.allowed .note, .permission.resolved.always .note { color:var(--ok); } .permission.resolved.denied .note { color:var(--err); }
   .error { color:var(--err); border:1px solid var(--err); border-radius:8px; padding:8px 12px; white-space:pre-wrap; }
   #busy { color:var(--dim); font-size:12.5px; display:none; }
   /* 図の下書き置き場。大きさを測るので display:none にはできない。 */

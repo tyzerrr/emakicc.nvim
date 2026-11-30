@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { ClaudeSession } from "./claude";
-import { addUser, apply, create, fail, type Conversation } from "./conversation";
+import { addUser, apply, create, fail, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { listSessions, loadTranscript, readTranscript } from "./transcript";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 
@@ -71,8 +71,11 @@ function onShown(n: number) {
   if (latest) { const f = latest; latest = null; emit(f); }
 }
 
-// ページからの知らせ(拡大ビューアの開閉など)はNeovimへそのまま渡す
-host.onNotify = (message) => send({ type: "page", ...message });
+// ページからの知らせ(拡大ビューアの開閉など)はNeovimへそのまま渡す。許可の確認への答えだけはここで処理する。
+host.onNotify = (message) => {
+  if (message.event === "permission") answerPermission(sessions.get(message.tab), message.id, message.decision);
+  else send({ type: "page", ...message });
+};
 host.onSpawn = (pid, profile) => send({ type: "chrome", pid, profile });
 // Chromeがなければ何も描けない。壊れた画面を残さないよう、理由を知らせて終了する(Neovim側が会話画面を閉じる)。
 function fatal(message: string) {
@@ -96,6 +99,8 @@ type Session = {
   flushing: boolean;
   lastBusy: boolean;
   lastActivity: string | null;
+  // Neovimに知らせた、答え待ちの確認(要求IDを連ねたもの)
+  lastPermissions: string;
   pendingRecvAt?: number;
   pendingVisual: boolean;
   turn: TurnRecord | null;
@@ -103,7 +108,7 @@ type Session = {
   closed: boolean;
 };
 const sessions = new Map<string, Session>();
-let chat: { cwd: string; claude?: string; appendSystemPrompt?: string; prewarm?: boolean } | null = null;
+let chat: { cwd: string; claude?: string; appendSystemPrompt?: string; prewarm?: boolean; permissionMode?: string } | null = null;
 let active: string | null = null;
 const DEFAULT_TAB = "1";
 
@@ -112,7 +117,7 @@ async function flush(s: Session) {
   if (s.flushing) return;
   s.flushing = true;
   const c = s.conversation;
-  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity)) {
+  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity || s.lastPermissions !== pendingPermissions(c).join())) {
     const indexes = [...s.dirty].sort((a, b) => a - b);
     s.dirty.clear();
     let update: Update | null = null;
@@ -130,6 +135,15 @@ async function flush(s: Session) {
       s.lastActivity = c.activity;
       calls.push(`emakicc.status(${tab}, ${JSON.stringify({ busy: s.lastBusy, activity: s.lastActivity })})`);
       if (busyChanged) send({ type: "state", tab: s.tab, busy: s.lastBusy, sessionId: c.sessionId, model: c.model });
+    }
+    const waiting = pendingPermissions(c);
+    if (s.lastPermissions !== waiting.join()) {
+      s.lastPermissions = waiting.join();
+      const first = c.requests.get(waiting[0]);
+      send({
+        type: "permission", tab: s.tab, count: waiting.length,
+        tool: first ? (c.items[first.item] as any).tool : undefined, summary: waiting.length ? permissionSummary(c, waiting[0]) : undefined,
+      });
     }
     await host.eval(calls.join(";") + ";0").catch((e) => send({ type: "error", message: String(e) }));
     if (update) update.evalAt = now();
@@ -164,8 +178,8 @@ function onClaudeEvent(s: Session, event: any) {
 function newSession(msg: { tab: string; sessionId?: string; resume?: string; fork?: boolean; loadFrom?: string }) {
   if (!chat || sessions.has(msg.tab)) return;
   const conversation = msg.loadFrom ? loadTranscript(readTranscript(chat.cwd, msg.loadFrom)) : create();
-  const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt });
-  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, pendingVisual: false, turn: null, closed: false };
+  const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt, permissionMode: chat.permissionMode });
+  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, lastPermissions: "", pendingVisual: false, turn: null, closed: false };
   sessions.set(msg.tab, s);
   claude.onSpawn = () => { startup.claudeSpawnAt ??= now(); };
   claude.onEvent = (event) => onClaudeEvent(s, event);
@@ -202,6 +216,16 @@ async function closeSession(tab: string) {
   sessions.delete(tab);
   if (active === tab) active = null;
   await host.eval(`emakicc.drop(${JSON.stringify(tab)})`).catch(() => {});
+}
+
+// 許可の確認に答える。id を省くと、いちばん古い答え待ちの確認に答える(キー操作はこちら)。
+function answerPermission(s: Session | undefined, id: string | undefined, decision: Decision) {
+  if (!s || s.closed || !["allow", "always", "deny"].includes(decision)) return;
+  const requestId = id ?? pendingPermissions(s.conversation)[0] ?? "";
+  const resolved = resolvePermission(s.conversation, requestId, decision);
+  if (!resolved) return;
+  s.claude.respond(requestId, resolved.response);
+  mark(s, resolved.changed);
 }
 
 // 配色を受け付けないページ(計測用のダミー画面など)でも止まらないようにする
@@ -274,6 +298,9 @@ async function handle(msg: any) {
     }
     case "interrupt":
       target(msg)?.claude.interrupt();
+      break;
+    case "permission":
+      answerPermission(target(msg), msg.id, msg.decision);
       break;
     case "refresh":
       // 会話画面を表示し直したとき、画面が変わっていなくても最新のコマを送り直す

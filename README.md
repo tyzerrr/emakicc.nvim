@@ -17,6 +17,9 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Rendered responses.** Markdown, highlighted code, tables and mermaid diagrams. A diagram is drawn while it is still streaming and grows line by line.
 - **Zoom viewer for diagrams.** Open any diagram in a full-width viewer, then pan and zoom with the trackpad, the mouse or the keyboard. A minimap shows where you are.
 - **Sessions as tabs.** Start a new conversation, resume a past one from a list, or fork the current one into a new tab that keeps its context.
+- **Open files from the conversation.** A path such as `host/main.ts:42` in a response opens in your editor at that line, by click or by a Vimium-style key hint.
+- **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
+- **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
 - **Editor integration.** Send the visual selection to the prompt as `@file#L3-5`.
 - **Your colorscheme.** The pane, the code and the diagrams use the colors of the active Neovim colorscheme, and follow `:colorscheme` while it is open.
 - **Neovim input.** The prompt is an ordinary buffer, so your editing keys work. The pane scrolls with `j`/`k` and with the trackpad.
@@ -91,6 +94,48 @@ Past conversations are the ones Claude Code saved for the current working direct
 | Over the pane | Trackpad or wheel | Scroll, wherever the focus is |
 | Both | `q` | Hide the pane |
 
+### Opening files and links
+
+A path in the conversation is underlined when it looks like a file: inline code or a link such as `host/main.ts`, `host/main.ts:42`, `host/main.ts:42:7`, `host/main.ts#L42-50` or `@host/main.ts#L42`, and the file shown on a tool line or in a permission card. Relative paths are taken from the directory Neovim started in.
+
+| Where | Key | What it does |
+|---|---|---|
+| Prompt or pane (normal mode) | `gf` | Label every path in view with a letter, then press the letter to open it. If only one is in view it opens at once. `<Esc>` cancels. |
+| The path | Click | Open it |
+| Anywhere | `:EmakiccFollow` | Same as `gf`, for use from an editor window |
+| A web link | Click | Open it in your default browser |
+
+The file opens in the editor window you are in, or the one you were in before, and the cursor goes to the line. If the pane is the only window, a new window is made on the left. A path that does not exist gives a notification.
+
+### Copying
+
+The conversation is an image, so its text cannot be selected. Copy it instead. The text goes to the unnamed register, `"0` and `"+` (when your Neovim has a clipboard), as whole lines, so `p` pastes it as lines.
+
+| Where | Key | What it copies |
+|---|---|---|
+| Prompt or pane (normal mode) | `gy` | The code block nearest the middle of the pane. For a mermaid diagram, its source. |
+| Prompt or pane (normal mode) | `gY` | The latest response, as markdown |
+| The code block or diagram | Click **コピー** | That block |
+| Anywhere | `:EmakiccYankCode` `:EmakiccYankResponse` | Same as `gy` `gY`, for use from an editor window |
+
+### Permission prompts
+
+Claude Code decides most tool uses from your own settings (`permissions` and the permission mode in `settings.json`). Only what those settings leave undecided is asked on screen. A card in the conversation shows the command, or the file and the lines to be written, and the status line above the prompt shows what is waiting.
+
+| Where | Key | What it does |
+|---|---|---|
+| Prompt or pane (normal mode) | `y` | Allow this once |
+| Prompt or pane (normal mode) | `a` | Allow, and remember it. The card says what is remembered: edits for this session, or a rule saved to your Claude Code settings. |
+| Prompt or pane (normal mode) | `n` | Deny. Claude is told and carries on. |
+| The card | Click a button | Answer that card |
+| Anywhere | `:EmakiccAllow` `:EmakiccAllowAlways` `:EmakiccDeny` | Same as `y` `a` `n`, for use from an editor window |
+
+- When several requests wait at once, the keys answer the oldest first. The status line shows how many more are waiting.
+- `y` `a` `n` keep their usual meaning while nothing is waiting.
+- If the pane is hidden or another tab is waiting, you get a notification, and the tab is marked with `!`. Claude does not continue until you answer.
+- `Ctrl-C` interrupts the response and withdraws the waiting requests.
+- To be asked for more, set `permission_mode = "manual"` (see below), or tighten your Claude Code permissions.
+
 ### Zoom viewer
 
 | Input | What it does |
@@ -118,6 +163,7 @@ require("emakicc").setup({
   wheel_zoom = 0.03,        -- zoom change per Ctrl+scroll event (about 3%)
   viewer_fullwidth = true,  -- widen the pane while the zoom viewer is open
   append_system_prompt = nil, -- extra instruction for Claude; defaults to asking for mermaid diagrams
+  permission_mode = nil,    -- Claude Code permission mode ("manual", "acceptEdits", ...); nil follows your settings
   claude_cmd = "claude",
   bun = "bun",
   dpr = nil,                -- pixel density; guessed from the cell size when nil
@@ -179,8 +225,9 @@ Waiting time is dominated by Claude Code itself. In a comparison across five kin
 
 ## Limitations
 
-- **No permission prompts.** Tools run under your Claude Code permission settings. There is no screen for approving an edit or a command before it runs.
-- **The conversation is an image.** You cannot yank or search its text with Neovim.
+- **Claude cannot ask multiple-choice questions or ask you to approve a plan.** Permission prompts work, but the `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` tools have no screen yet, so they are turned off.
+- **The conversation is an image.** You cannot select its text or search it with Neovim. Code blocks and responses can be copied (see "Copying").
+- **Only paths in inline code or links are clickable.** A path written as plain text in a sentence is not detected, and only well-known file extensions count.
 - **Mouse precision is one cell.** Terminals report the pointer position in cells, so dragging moves in steps of one cell.
 - **Narrow panes shrink wide diagrams.** Use `f` or the zoom viewer.
 - **Not tried on Linux or inside tmux.**

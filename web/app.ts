@@ -5,6 +5,9 @@ import mermaid from "mermaid";
 import DOMPurify from "dompurify";
 import { splitBlocks, type Block } from "./blocks";
 import { createViewer } from "./viewer-ui";
+import { permissionDetail } from "./permission";
+import { codeText, lastResponse } from "./copy";
+import { parseFileRef, type FileRef } from "./fileref";
 import { cssVariables, DEFAULT_PALETTE, mergePalette, mermaidConfig, type Palette } from "./theme";
 import type { Item } from "../host/conversation";
 
@@ -26,6 +29,8 @@ type Tab = {
   root: HTMLElement;
   els: HTMLElement[];
   rendered: Map<number, Rendered[]>;
+  // 受け取った発言そのもの(直近の応答をそのまま取り出すために覚えておく)
+  items: Item[];
   busy: boolean;
   activity: string | null;
   busySince: number;
@@ -43,7 +48,7 @@ function tabOf(id: string): Tab {
     root.className = "conv";
     root.hidden = id !== activeTab;
     chat.appendChild(root);
-    t = { root, els: [], rendered: new Map(), busy: false, activity: null, busySince: 0, scrollY: 0, stick: true };
+    t = { root, els: [], rendered: new Map(), items: [], busy: false, activity: null, busySince: 0, scrollY: 0, stick: true };
     tabs.set(id, t);
   }
   return t;
@@ -68,6 +73,7 @@ function diagram(): Diagram {
   const outer = document.createElement("div");
   outer.className = "diagram-box";
   outer.innerHTML = `<div class="diagram pending"></div><button class="expand" title="拡大して見る">⤢ 拡大</button>`;
+  outer.appendChild(copyButton(() => outer.dataset.source ?? ""));
   const el = outer.querySelector<HTMLElement>(".diagram")!;
   const openViewer = () => { const svg = el.querySelector("svg"); if (svg) viewer.open(svg); };
   outer.querySelector(".expand")!.addEventListener("click", openViewer);
@@ -133,7 +139,7 @@ function diagram(): Diagram {
 
   const self: Diagram = {
     el: outer,
-    update(block) { last = next = block; run(); },
+    update(block) { last = next = block; outer.dataset.source = block.code; run(); },
     redraw() { if (last) { next = last; run(); } },
   };
   diagrams.add(self);
@@ -145,7 +151,55 @@ function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown)
   const html = marked.parser(Object.assign([block.token], { links }) as any);
   el.innerHTML = DOMPurify.sanitize(html);
   el.querySelectorAll("pre code").forEach((c) => hljs.highlightElement(c as HTMLElement));
+  // コードは、そのままコピーできるようにボタンを付ける(会話は画像なので、文字を選んでコピーはできない)
+  el.querySelectorAll("pre").forEach((pre) => {
+    const box = document.createElement("div");
+    box.className = "codebox";
+    pre.replaceWith(box);
+    box.append(pre, copyButton(() => codeText(pre.textContent ?? "")));
+  });
+  // 文中のコード(`host/main.ts:42` など)とリンクのうち、ファイルの場所であるものは、押して Neovim で開けるようにする
+  el.querySelectorAll<HTMLElement>("code").forEach((code) => {
+    if (code.closest("pre")) return;
+    const ref = parseFileRef(code.textContent ?? "");
+    if (ref) markRef(code, ref);
+  });
+  el.querySelectorAll<HTMLAnchorElement>("a").forEach((a) => {
+    const href = a.getAttribute("href") ?? "";
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(href) || /^mailto:/i.test(href)) return;
+    const ref = parseFileRef(href);
+    if (ref) markRef(a, ref);
+  });
   return el;
+}
+
+// 押すと Neovim で開ける印を付ける(場所は data 属性に持たせる)
+function markRef(el: HTMLElement, ref: FileRef) {
+  el.classList.add("fileref");
+  el.dataset.path = ref.path;
+  if (ref.line) el.dataset.line = String(ref.line);
+  if (ref.col) el.dataset.col = String(ref.col);
+  el.title = "Neovim で開く";
+}
+
+const refOf = (el: HTMLElement) => ({
+  path: el.dataset.path!,
+  line: el.dataset.line ? Number(el.dataset.line) : undefined,
+  col: el.dataset.col ? Number(el.dataset.col) : undefined,
+});
+
+// Neovimのレジスタへコピーするボタン。押したことが分かるよう、少しの間だけ表示を変える。
+function copyButton(getText: () => string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.className = "copy";
+  button.title = "Neovim のレジスタへコピー";
+  button.textContent = "コピー";
+  button.addEventListener("click", () => {
+    notify({ event: "copy", text: getText() });
+    button.textContent = "✓ コピーしました";
+    setTimeout(() => { button.textContent = "コピー"; }, 1500);
+  });
+  return button;
 }
 
 type Rendered = { key: string; el: HTMLElement; diagram?: Diagram };
@@ -182,7 +236,9 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   el.innerHTML = `<div class="head"><span class="mark"></span><span class="name"></span><span class="summary"></span></div>`;
   el.querySelector(".mark")!.textContent = item.status === "done" ? "✓" : item.status === "error" ? "✗" : "…";
   el.querySelector(".name")!.textContent = item.name;
-  el.querySelector(".summary")!.textContent = toolSummary(item);
+  const summary = el.querySelector<HTMLElement>(".summary")!;
+  summary.textContent = toolSummary(item);
+  if (typeof item.input?.file_path === "string") markRef(summary, { path: item.input.file_path });
   if (item.result && item.status === "error") {
     const r = document.createElement("div");
     r.className = "result";
@@ -191,9 +247,95 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   }
 }
 
+const RESOLVED = { allowed: "✓ 許可しました", always: "✓ 今後も許可しました", denied: "✗ 拒否しました", cancelled: "— 取り下げられました" } as const;
+
+// ツールの許可の確認。答えを待つ間はボタン付きのカード、答えた後は1行の記録にする。
+function renderPermission(tabId: string, el: HTMLElement, item: Extract<Item, { kind: "permission" }>) {
+  if (item.status !== "pending") {
+    el.className = `item permission resolved ${item.status}`;
+    el.innerHTML = `<span class="name"></span><span class="note"></span>`;
+    el.querySelector(".name")!.textContent = item.tool;
+    el.querySelector(".note")!.textContent = RESOLVED[item.status];
+    return;
+  }
+  el.className = "item permission pending";
+  el.innerHTML = `<div class="head"><span class="name"></span><span class="ask">の実行を許可しますか?</span></div>
+    <div class="detail"></div>
+    <div class="buttons"><button data-decision="allow" class="primary">許可 <kbd>y</kbd></button><button data-decision="always" class="always"></button><button data-decision="deny">拒否 <kbd>n</kbd></button></div>`;
+  el.querySelector(".name")!.textContent = item.tool;
+  const detail = permissionDetail(item.tool, item.input);
+  const box = el.querySelector<HTMLElement>(".detail")!;
+  if (detail.title) {
+    const t = document.createElement("div");
+    t.className = "path";
+    t.textContent = detail.title;
+    markRef(t, { path: detail.title });
+    box.appendChild(t);
+  }
+  for (const row of detail.rows) {
+    const r = document.createElement("div");
+    r.className = "row" + (row.sign === "+" ? " add" : row.sign === "-" ? " del" : "");
+    r.textContent = (row.sign === " " ? "" : row.sign + " ") + row.text;
+    box.appendChild(r);
+  }
+  box.hidden = !detail.title && !detail.rows.length;
+  const always = el.querySelector<HTMLButtonElement>(".always")!;
+  if (item.always) always.innerHTML = `<span></span> <kbd>a</kbd>`;
+  if (item.always) always.querySelector("span")!.textContent = item.always;
+  else always.remove();
+  el.querySelectorAll<HTMLButtonElement>("button").forEach((b) =>
+    b.addEventListener("click", () => notify({ event: "permission", tab: tabId, id: item.id, decision: b.dataset.decision })),
+  );
+}
+
 // ページからホスト(そしてNeovim)へ知らせる。分割ウィンドウを広げるなど、ページの外の動作に使う。
 const notify = (message: unknown) => (window as any).emakiccNotify?.(JSON.stringify(message));
 const viewer = createViewer((open) => notify({ event: "viewer", open }));
+
+// ファイルの場所は Neovim で開く。リンクは、ここで開くとこのページが別のページに変わってしまうので、
+// ページはそのままにして、Webのリンクだけを Neovim 経由でブラウザに開かせる。
+chat.addEventListener("click", (e) => {
+  const target = e.target as HTMLElement;
+  const ref = target.closest<HTMLElement>(".fileref");
+  const link = target.closest<HTMLAnchorElement>("a");
+  if (link) e.preventDefault();
+  if (ref) notify({ event: "open", ...refOf(ref) });
+  else if (link && /^https?:\/\//i.test(link.href)) notify({ event: "link", url: link.href });
+});
+
+// ---- キーで開くための目印(Vimium のように、見えている場所に1文字ずつ重ねる) ----
+const HINT_KEYS = "sdweutpcmvbx";
+let hintLayer: HTMLElement | null = null;
+
+function clearHints() {
+  hintLayer?.replaceChildren();
+}
+
+// 表示中の会話の、いま画面に見えているファイルの場所に目印を重ね、(目印, 場所)の一覧を返す
+function showHints(): (FileRef & { label: string })[] {
+  clearHints();
+  if (!hintLayer) {
+    hintLayer = document.createElement("div");
+    hintLayer.id = "hints";
+    document.body.appendChild(hintLayer);
+  }
+  const found: (FileRef & { label: string })[] = [];
+  for (const el of tabOf(activeTab).root.querySelectorAll<HTMLElement>(".fileref")) {
+    if (found.length >= HINT_KEYS.length) break;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.bottom <= 0 || r.top >= window.innerHeight) continue;
+    const label = HINT_KEYS[found.length];
+    const badge = document.createElement("span");
+    badge.className = "hint";
+    badge.textContent = label;
+    // 場所の文字に被らないよう、少し左(行頭なら左端)の、行の中央に置く
+    badge.style.left = `${Math.max(0, r.left - 19)}px`;
+    badge.style.top = `${Math.max(0, r.top + r.height / 2 - 9)}px`;
+    hintLayer.appendChild(badge);
+    found.push({ label, ...refOf(el) });
+  }
+  return found;
+}
 
 // 画面の中央にいちばん近い図を返す(キー操作で拡大するときの対象)。裏に隠れている会話の図は対象にしない。
 function nearestDiagram(): SVGSVGElement | null {
@@ -207,6 +349,20 @@ function nearestDiagram(): SVGSVGElement | null {
   return best;
 }
 
+// 画面の中央にいちばん近いコードブロックの中身。裏に隠れている会話は対象にしない。
+function nearestCode(): string | null {
+  const mid = window.innerHeight / 2;
+  let best: { text: string; distance: number } | null = null;
+  tabOf(activeTab).root.querySelectorAll<HTMLElement>(".codebox, .diagram-box[data-source]").forEach((el) => {
+    const r = el.getBoundingClientRect();
+    const distance = r.top <= mid && r.bottom >= mid ? 0 : Math.min(Math.abs(r.top - mid), Math.abs(r.bottom - mid));
+    if (best && best.distance <= distance) return;
+    const text = el.dataset.source ?? codeText(el.querySelector("pre")?.textContent ?? "");
+    best = { text, distance };
+  });
+  return best ? (best as { text: string }).text : null;
+}
+
 let busyTimer: any;
 
 // 表示中の会話の状態(考え中・出力中・ツール実行中)と経過秒数を出す
@@ -216,7 +372,7 @@ function showBusy() {
   document.getElementById("empty")!.hidden = t.els.length > 0;
   if (!t.busy) return;
   const a = t.activity;
-  const label = a === "thinking" ? "考え中" : a === "writing" ? "出力中" : a?.startsWith("tool:") ? `${a.slice(5)} を実行中` : "応答待ち";
+  const label = a === "thinking" ? "考え中" : a === "writing" ? "出力中" : a === "permission" ? "許可待ち" : a?.startsWith("tool:") ? `${a.slice(5)} を実行中` : "応答待ち";
   document.getElementById("busy")!.textContent = `${label}… ${Math.floor((performance.now() - t.busySince) / 1000)}秒`;
 }
 
@@ -232,6 +388,7 @@ const emakicc = {
   },
   apply(id: string, i: number, item: Item) {
     const tab = tabOf(id);
+    tab.items[i] = item;
     const visible = id === activeTab;
     const stick = visible && atBottom();
     while (tab.els.length <= i) {
@@ -244,6 +401,7 @@ const emakicc = {
     if (item.kind === "user") { el.className = "item user"; el.textContent = item.text; }
     else if (item.kind === "text") { el.className = "item text"; renderText(tab, i, el, item); }
     else if (item.kind === "tool") renderTool(el, item);
+    else if (item.kind === "permission") renderPermission(id, el, item);
     else { el.className = "item error"; el.textContent = item.text; }
     if (!visible) return;
     document.getElementById("empty")!.hidden = true;
@@ -314,6 +472,12 @@ const emakicc = {
     return viewer.isOpen();
   },
   closeViewer: () => viewer.close(),
+  fileRefs: showHints,
+  clearHints,
+  // 画面の中央にいちばん近いコードブロック(mermaidの図なら、その元の記述)。キー操作でのコピーの対象。
+  codeBlock(): string | null { return nearestCode(); },
+  // 最後の質問に対する、Claudeの応答(markdownのまま)
+  lastResponse(): string | null { return lastResponse(tabOf(activeTab).items); },
   viewerState: () => viewer.state(),
   maxScroll() { return document.documentElement.scrollHeight - window.innerHeight; },
 };
