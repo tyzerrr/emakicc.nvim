@@ -360,6 +360,27 @@ T.describe("異常終了", function()
 		T.eq({}, vim.fn.glob(vim.env.TMPDIR .. "/emakicc-chrome-*", false, true), "Chrome の作業用の場所")
 	end)
 
+	T.it("ホストが強制終了されたとき、Chrome の補助のプロセスが終わらずに残っていても止める", function()
+		T.open()
+		local host = T.host_pids()[1]
+		-- 補助のプロセスは Chrome の本体の子。1つを止めて、本体が終わっても自分では終われない状態にする。
+		local helper
+		for _, chrome in ipairs(vim.api.nvim_get_proc_children(host)) do
+			for _, pid in ipairs(vim.api.nvim_get_proc_children(chrome)) do
+				if vim.api.nvim_get_proc(pid).name:find("Renderer", 1, true) then
+					helper = pid
+				end
+			end
+		end
+		T.ok(helper, "補助のプロセスが見つかる")
+		vim.uv.kill(helper, "sigstop")
+
+		vim.uv.kill(host, "sigkill")
+		T.notified("ホストが終了しました")
+
+		T.wait(function() return not alive(helper) end, "補助のプロセスの終了")
+	end)
+
 	T.it("ホストが落ちた後、開き直せば使える", function()
 		T.open()
 		vim.uv.kill(T.host_pids()[1], "sigkill")

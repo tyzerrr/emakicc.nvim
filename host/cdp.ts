@@ -32,7 +32,9 @@ export class CdpHost {
       // 画面の連続取り出しは、この起動時の倍率でしか高精細にならない(後から倍率だけ変えても等倍の画素数で届く)
       `--force-device-scale-factor=${opts.dpr}`,
       "about:blank",
-    ], { stdio: ["ignore", "ignore", "pipe"] });
+    // 補助のプロセスは本体と別に終わるので、負荷が高いと本体の終了後もしばらく残る。
+    // 本体を自分専用のプロセスグループで起動し、補助のプロセスごとまとめて止められるようにする。
+    ], { stdio: ["ignore", "ignore", "pipe"], detached: true });
     this.running = true;
     if (this.proc.pid) this.onSpawn(this.proc.pid, this.profile);
     const port = await new Promise<string>((resolve, reject) => {
@@ -156,6 +158,7 @@ export class CdpHost {
       await exited;
       clearTimeout(timer);
     }
+    await this.killHelpers();
     // Chromeの本体が終わった後も、補助のプロセスが少しの間動いていて、消した場所を作り直すことがある。
     // 続けて2回「無い」ことを確かめるまで消し直す(ふつうは0.1秒ほどで済む)。
     for (let i = 0, absent = 0; i < 40 && absent < 2; i++) {
@@ -165,10 +168,21 @@ export class CdpHost {
     }
   }
 
+  // 本体が終わった後に残った補助のプロセスを止め、いなくなるまで待つ
+  private async killHelpers() {
+    const group = this.proc?.pid;
+    if (!group) return;
+    for (let i = 0; i < 150; i++) {
+      try { process.kill(-group, i === 0 ? "SIGKILL" : 0); } catch { return; /* グループにもう誰もいない */ }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
   // ホストが異常終了するときの最後の手段(待たずに止める)
   killNow() {
     this.stopping = true;
     if (this.running) this.proc.kill("SIGKILL");
+    if (this.proc?.pid) try { process.kill(-this.proc.pid, "SIGKILL"); } catch {}
     try { rmSync(this.profile, { recursive: true, force: true }); } catch {}
   }
 }
