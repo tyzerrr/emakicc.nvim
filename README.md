@@ -21,7 +21,8 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
 - **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
 - **Search the conversation.** Press `/` in the pane to search, then `n` / `N` to move between matches.
-- **Status line.** Your Claude Code `statusLine` appears under the prompt with its colors, and the bar above the prompt shows the permission mode, the effort level and the model.
+- **Edit diffs.** Each edit Claude makes shows as a diff with line numbers under its row. `gd` opens the whole change in Neovim's diff view.
+- **Status line.** Your Claude Code `statusLine` appears under the prompt with its colors. The bar above the prompt shows the permission mode and `✻ model effort`, as in Claude Code.
 - **Subagent progress.** While a subagent (the Agent tool) runs, its row lists the tools it uses and shows what it is doing, how many tools it has used and for how long.
 - **Task list.** When Claude keeps a task list, it stays pinned at the bottom of the pane with a mark for each item's state.
 - **Completion in the prompt.** Type `/` for slash commands (built-in ones, your skills and plugin commands) and `@` for files, as in Claude Code's own prompt.
@@ -150,7 +151,8 @@ The conversation is an image, so its text cannot be selected. Copy it instead. T
 
 ### Status
 
-- **Above the prompt (right end):** the permission mode (such as `auto`, `accept edits` or `plan`), the effort level and the model. The effort comes from `/effort`, the `effort` option or `effortLevel` in your settings, in that order. Claude Code does not report its default, so without any of them it reads 既定 (default). `/model` and `/effort` update it.
+- **Above the prompt (right end):** the permission mode with Claude Code's marks (such as `⏵⏵ auto`, `⏵⏵ accept edits` or `⏸ plan`), then `✻ Opus 5.5 Medium`: the model and the effort level. They show before your first prompt, and `/model` and `/effort` update them.
+  - **Effort:** Claude Code does not report the effort it uses. emakicc asks a separate `claude -p --no-session-persistence "/effort status"`, which costs nothing, writes no session and runs no hooks. Asking inside the conversation would add the answer to Claude's context and to the resume list. The answer follows your settings and the model's own default, and is asked again when the model changes and every few minutes. A level you pick with `/effort` wins.
 - **Under the prompt:** if your Claude Code settings have a `statusLine` command, emakicc runs it the way Claude Code does. The command gets the session, model, workspace, cost, context use and plan rate limits as JSON on stdin, and its output appears under the prompt with its colors, one window row per line. It runs again when a response ends, when the model changes, when new rate limits arrive, and every 10 seconds, so a clock in it stays roughly current. Basic 16 colors follow your colorscheme's terminal colors.
 
 ### Task list
@@ -165,6 +167,17 @@ Saving a buffer that still holds the old text would undo Claude's change, so ema
 
 - **Unsaved changes are kept.** A buffer with unsaved changes is not reloaded. You get a warning instead, and can run `:e!` to take Claude's version or `:w` to keep yours.
 - **Deleted files are kept too.** When Claude deletes a file you have open, the buffer keeps its text and you get a warning.
+
+### Edit diffs
+
+When Claude edits or writes a file, its row in the conversation shows the change with line numbers, `+`/`-` marks and the count of added and removed lines. Long changes show their first 20 lines. Diffs also show in a resumed conversation.
+
+| Where | Key / command | What it does |
+|---|---|---|
+| Prompt or pane (normal mode) | `gd` | Open the edit nearest the middle of the pane in a new tab page: the file before the edit on the left, after it on the right, in Neovim's diff view. `q` closes it. |
+| Anywhere | `:EmakiccDiff` | Same as `gd`, for use from an editor window |
+
+The two sides are the file as Claude saw it right before and right after that edit, not the file on disk now.
 
 ### Permission prompts
 
@@ -211,7 +224,7 @@ require("emakicc").setup({
   wheel_zoom = 0.03,        -- zoom change per Ctrl+scroll event (about 3%)
   viewer_fullwidth = true,  -- widen the pane while the zoom viewer is open
   append_system_prompt = nil, -- extra instruction for Claude; defaults to asking for mermaid diagrams
-  effort = nil,             -- effort level passed as --effort ("low" ... "max"); nil follows your settings
+  effort = nil,             -- effort level passed as --effort ("low" ... "max"); nil follows your settings and the model default
   permission_mode = nil,    -- Claude Code permission mode ("manual", "acceptEdits", ...); nil follows your settings
   claude_cmd = "claude",
   bun = "bun",
@@ -234,6 +247,14 @@ By default the pane takes its colors from the active colorscheme and updates whe
 | Code | `Keyword`, `String`, `Comment`, `Function`, `Number`, `@property`, `Type` |
 
 Code block backgrounds and borders are mixed from the background and text colors.
+
+The bar above the prompt uses these groups. Link or set them to change the colors.
+
+| Part of the bar | Highlight group | Default |
+|---|---|---|
+| ✻ | `EmakiccClaude` | `#d97757` |
+| Effort | `EmakiccEffort` | `Comment` |
+| Mode | `EmakiccModeDefault`, `EmakiccModeAuto`, `EmakiccModeAcceptEdits`, `EmakiccModePlan`, `EmakiccModeBypass`, `EmakiccModeDontAsk` | `Comment`, `DiagnosticWarn`, `DiagnosticHint`, `DiagnosticInfo`, `DiagnosticError`, `DiagnosticError` |
 
 If `Normal` has no background (a transparent setup), the pane cannot be transparent, so it uses a built-in dark or light background chosen by `'background'`. Set `bg` to match your terminal:
 

@@ -110,6 +110,7 @@ end
 -- 端末は「文字色の値」を画像IDとして読む。この色が消えると画像がまるごと出なくなる。
 local function set_image_highlight()
 	vim.api.nvim_set_hl(0, "EmakiccImage", { fg = kitty.id_color(IMAGE_ID), bg = "NONE" })
+	statusline.define_highlights()
 end
 
 -- opts.theme: false ならカラースキームに合わせない。表なら、その色をカラースキームの色より優先する。
@@ -216,19 +217,7 @@ local function render_footer()
 end
 
 local function status_info(tab)
-	local info = tab and tab.info
-	if not info then
-		return state.model and (state.model .. " ") or ""
-	end
-	local parts = {}
-	if info.mode then
-		table.insert(parts, "mode " .. statusline.mode_label(info.mode))
-	end
-	table.insert(parts, "effort " .. (info.effort or "既定"))
-	if info.model then
-		table.insert(parts, info.model)
-	end
-	return table.concat(parts, " · "):gsub("%%", "%%%%") .. " "
+	return statusline.bar(tab and tab.info or { model = state.model })
 end
 
 local function render_status()
@@ -241,9 +230,9 @@ local function render_status()
 		waiting, keys = tabs.permission_label(tab)
 	end
 	local status = waiting or (tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中")
-	local model = keys and (keys .. " ") or status_info(tab)
+	local right = keys and ("%#Comment#" .. keys .. " %*") or status_info(tab)
 	-- タブの並びの後は、タブ用の地の色を引きずらない(カラースキームによっては文字が読めない色になる)
-	set_local(state.input_win, "winbar", tabs.label(state.tabs) .. "%* " .. status .. "%=%#Comment#" .. model .. "%*")
+	set_local(state.input_win, "winbar", tabs.label(state.tabs) .. "%* " .. status .. "%=" .. right)
 	render_footer()
 end
 
@@ -652,6 +641,7 @@ local function map_keys(buf)
 	map("gy", M.yank_code)
 	map("gY", M.yank_response)
 	map("gf", M.follow)
+	map("gd", M.open_diff)
 	map("/", function()
 		M.search()
 	end)
@@ -722,6 +712,69 @@ end
 -- 直近の応答を markdown のままレジスタへコピーする
 function M.yank_response()
 	yank_from_page("emakicc.lastResponse()", "コピーできる応答がありません")
+end
+
+local diff_seq = 0
+
+-- 編集の前後を、読み取り専用の一時バッファにして並べる
+local function show_diff(edit)
+	local filetype = vim.filetype.match({ filename = edit.path }) or ""
+	diff_seq = diff_seq + 1
+	vim.cmd("tabnew")
+	local function fill(win, text, label)
+		local buf = vim.api.nvim_create_buf(false, true)
+		local lines = vim.split(text, "\n", { plain = true })
+		if #lines > 1 and lines[#lines] == "" then
+			table.remove(lines)
+		end
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+		-- 同じ編集を何度開いても名前がぶつからないよう、開いた順の番号を付ける
+		vim.api.nvim_buf_set_name(buf, ("emakicc://%d/%s/%s"):format(diff_seq, label, edit.path))
+		vim.bo[buf].buftype = "nofile"
+		vim.bo[buf].bufhidden = "wipe"
+		vim.bo[buf].filetype = filetype
+		vim.bo[buf].modifiable = false
+		vim.keymap.set("n", "q", "<Cmd>tabclose<CR>", { buffer = buf, nowait = true, desc = "emakicc: 差分を閉じる" })
+		vim.api.nvim_win_set_buf(win, buf)
+		vim.api.nvim_win_call(win, function()
+			vim.cmd("diffthis")
+		end)
+	end
+	local left = vim.api.nvim_get_current_win()
+	local empty = vim.api.nvim_get_current_buf()
+	vim.cmd("rightbelow vsplit")
+	local right = vim.api.nvim_get_current_win()
+	fill(left, edit.before, "before")
+	fill(right, edit.after, "after")
+	if vim.api.nvim_buf_is_valid(empty) then
+		vim.api.nvim_buf_delete(empty, { force = true })
+	end
+end
+
+-- 画面の中央にいちばん近い編集を、Neovim の差分表示(左が前、右が後)で新しいタブページに開く
+function M.open_diff()
+	if not win_valid() then
+		vim.notify("emakicc: 会話画面を開いてから使ってください")
+		return
+	end
+	local tab = tabs.active(state.tabs)
+	M.eval("emakicc.nearestDiff()", function(tool)
+		if type(tool) ~= "string" or not tab then
+			vim.notify("emakicc: 開ける編集がありません")
+			return
+		end
+		state.eval_id = state.eval_id + 1
+		state.callbacks[state.eval_id] = function(edit)
+			if type(edit) ~= "table" then
+				vim.notify("emakicc: 開ける編集がありません")
+			elseif type(edit.before) ~= "string" or type(edit.after) ~= "string" then
+				vim.notify("emakicc: この編集は元の中身が分からないので、比べて開けません", vim.log.levels.WARN)
+			else
+				show_diff(edit)
+			end
+		end
+		send({ type = "diff", tab = tab.id, tool = tool, id = state.eval_id })
+	end)
 end
 
 local function report_search(query, result)
@@ -1054,6 +1107,7 @@ local function create_input_buffer()
 	map("n", "gy", M.yank_code)
 	map("n", "gY", M.yank_response)
 	map("n", "gf", M.follow)
+	map("n", "gd", M.open_diff)
 	map_permission_keys(buf)
 	-- 候補はこちらで出すので、ほかの補完プラグイン(blink.cmp などが見る印)は止める。両方の一覧が重なってしまう。
 	vim.b[buf].completion = false

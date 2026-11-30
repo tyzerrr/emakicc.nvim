@@ -29,7 +29,8 @@ export function loadTranscript(lines: string[]): Conversation {
     if (!isOwnMessage(e)) continue;
     const text = e.type === "user" ? promptText(e.message?.content) : null;
     if (text !== null) addUser(c, text);
-    else apply(c, { type: e.type, parent_tool_use_id: null, message: e.message });
+    // 記録では、stream-json の tool_use_result が toolUseResult という名前で残っている
+    else apply(c, { type: e.type, parent_tool_use_id: null, message: e.message, tool_use_result: e.toolUseResult });
   }
   c.busy = false;
   c.pending = 0;

@@ -23,6 +23,17 @@ const log = (entry: Record<string, unknown>) => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const emit = (event: Record<string, unknown>) => process.stdout.write(JSON.stringify(event) + "\n");
 
+// ---- 今の effort の問い合わせ(-p で /effort status だけを聞かれる) ----
+// 本物は会話も記録も作らず、すぐに答えて終わる。モデルごとの既定値は本物に合わせて違う値にしている。
+if (argv.at(-1) === "/effort status") {
+  log({ event: "effort-status", argv });
+  const effort = option("--effort");
+  const fallback: Record<string, string> = { "fake-claude-1": "medium", "fake-claude-2": "xhigh" };
+  const result = effort ? `Current effort level: ${effort} (fake)` : `Effort level: auto (currently ${fallback[option("--model") ?? MODEL] ?? "high"})`;
+  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result, total_cost_usd: 0 }) + "\n");
+  process.exit(0);
+}
+
 // ---- セッションと会話の記録 ----
 const resume = option("--resume");
 const fork = argv.includes("--fork-session");
@@ -65,7 +76,8 @@ type Block =
   // ask: 実行する前に、本物と同じ形で許可を問い合わせる(答えが届くまで待つ)
   // write: 許可されたら、結果を返す前に本当にファイルを書く(相対パスは作業ディレクトリから)
   // sub: サブエージェントとして、中で動かすツール(本物と同じく parent_tool_use_id を付けて流す)
-  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean; ask?: boolean; write?: { path: string; content: string }; sub?: { name: string; input: unknown; isError?: boolean }[] };
+  // toolUseResult: 本物が結果に添える、ツールごとの詳しい情報(編集なら差分)
+  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean; ask?: boolean; write?: { path: string; content: string }; sub?: { name: string; input: unknown; isError?: boolean }[]; toolUseResult?: unknown };
 type Reply = { messages: Block[][]; error?: string; crash?: boolean; streamed?: boolean };
 
 const DIAGRAM = [
@@ -128,6 +140,24 @@ function reply(prompt: string, history: string[]): Reply {
         [{ type: "tool_use", name: "Write", input: { file_path: "edited.txt", content: "claude wrote this\n" }, result: "File created successfully", write: { path: "edited.txt", content: "claude wrote this\n" } }],
         [{ type: "text", chunks: ["書き", "ました", "。", "続けて", "説明", "します", "。"], delay: 300 }],
       ] };
+    case "edit-diff": {
+      // 本物と同じ形の編集結果。離れた2か所の書き換えと、長い新規ファイル。
+      const original = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+      const created = Array.from({ length: 40 }, (_, i) => `new ${i + 1}`).join("\n") + "\n";
+      const patch = [
+        { oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines: [" line 1", "-line 2", "+LINE 2", " line 3"] },
+        { oldStart: 24, oldLines: 3, newStart: 24, newLines: 4, lines: [" line 24", "-line 25", "+LINE 25", "+added", " line 26"] },
+      ];
+      return { messages: [
+        [{ type: "tool_use", name: "Edit", input: { file_path: "notes.txt", old_string: "line 2", new_string: "LINE 2" }, result: "The file notes.txt has been updated.",
+          toolUseResult: { filePath: "notes.txt", oldString: "line 2", newString: "LINE 2", originalFile: original, structuredPatch: patch, userModified: false, replaceAll: false } }],
+        // 2つの編集を画面の上と下に離す(画面の中央に近いほうを選ぶ動きを確かめる)
+        [text(Array.from({ length: 40 }, (_, i) => `説明 ${i + 1}\n\n`).join(""))],
+        [{ type: "tool_use", name: "Write", input: { file_path: "made.txt", content: created }, result: "File created successfully at: made.txt",
+          toolUseResult: { type: "create", filePath: "made.txt", content: created, structuredPatch: [], originalFile: null } }],
+        [text("直しました。")],
+      ] };
+    }
     case "tasks":
     case "tasks-done": {
       const done = scenario === "tasks-done";
@@ -336,8 +366,10 @@ async function turn(prompt: string) {
       if (!denied && block.write) writeFileSync(block.write.path, block.write.content);
       const text = denied ? "The user doesn't want to proceed with this tool use. The tool use was rejected." : block.result;
       const result = { role: "user", content: [{ type: "tool_result", tool_use_id: content[index].id, content: text, is_error: denied || block.isError === true }] };
-      emit({ type: "user", message: result, session_id: sessionId, parent_tool_use_id: null });
-      record({ type: "user", message: result });
+      const extra = !denied && block.toolUseResult !== undefined ? block.toolUseResult : undefined;
+      emit({ type: "user", message: result, session_id: sessionId, parent_tool_use_id: null, tool_use_result: extra });
+      // 記録では同じものが toolUseResult という名前で残る
+      record({ type: "user", message: result, toolUseResult: extra });
     }
   }
   if (interrupted) log({ event: "interrupted", sessionId });
@@ -371,7 +403,7 @@ process.stdin.on("data", (d) => {
       emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id } });
     } else if (msg.type === "control_request" && msg.request?.subtype === "initialize") {
       log({ event: "initialize" });
-      emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: COMMANDS, models: MODELS } } });
+      emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: COMMANDS, models: MODELS, current_permission_mode: PERMISSION_MODE } } });
     } else if (msg.type === "control_response") {
       waiters.get(msg.response?.request_id)?.(msg.response?.response);
     } else if (msg.type === "user") {

@@ -1,4 +1,4 @@
--- 入力欄の下に出す Claude Code の statusLine(色付き)と、上に出す許可のモードの名前
+-- 入力欄の下に出す Claude Code の statusLine(色付き)と、上に出す許可のモード・モデル・effort
 local M = {}
 
 -- xterm の既定の16色。カラースキームが端末の配色(terminal_color_N)を決めていないときに使う。
@@ -58,10 +58,54 @@ function M.render(lines)
 	return out
 end
 
-local MODES = { acceptEdits = "accept edits", bypassPermissions = "bypass permissions", dontAsk = "don't ask" }
+-- 印と名前は Claude Code の TUI に合わせる
+local MODES = {
+	default = { "default", "EmakiccModeDefault" },
+	acceptEdits = { "⏵⏵ accept edits", "EmakiccModeAcceptEdits" },
+	plan = { "⏸ plan", "EmakiccModePlan" },
+	auto = { "⏵⏵ auto", "EmakiccModeAuto" },
+	bypassPermissions = { "⏵⏵ bypass permissions", "EmakiccModeBypass" },
+	dontAsk = { "don't ask", "EmakiccModeDontAsk" },
+}
 
-function M.mode_label(mode)
-	return MODES[mode] or mode
+local EFFORTS = { xhigh = "XHigh" }
+
+local function escape(text)
+	return (text:gsub("%%", "%%%%"))
+end
+
+-- 入力欄の上の右端に出す、許可のモードと「✻ モデル effort」。info はホストから届いた状態。
+function M.bar(info)
+	local parts = {}
+	if info.mode then
+		local m = MODES[info.mode] or { info.mode, "EmakiccModeDefault" }
+		table.insert(parts, ("%%#%s#%s%%*"):format(m[2], escape(m[1])))
+	end
+	if info.model or info.effort then
+		local claude = "%#EmakiccClaude#✻%*"
+		if info.model then
+			claude = claude .. " " .. escape(info.model)
+		end
+		if info.effort then
+			local label = EFFORTS[info.effort] or (info.effort:sub(1, 1):upper() .. info.effort:sub(2))
+			claude = claude .. (" %%#EmakiccEffort#%s%%*"):format(escape(label))
+		end
+		table.insert(parts, claude)
+	end
+	return #parts > 0 and (table.concat(parts, "  ") .. " ") or ""
+end
+
+-- カラースキームを読み込むと消えるので、読み込むたびに呼ぶ
+function M.define_highlights()
+	-- Claude のロゴの色
+	vim.api.nvim_set_hl(0, "EmakiccClaude", { fg = "#d97757", default = true })
+	vim.api.nvim_set_hl(0, "EmakiccEffort", { link = "Comment", default = true })
+	vim.api.nvim_set_hl(0, "EmakiccModeDefault", { link = "Comment", default = true })
+	vim.api.nvim_set_hl(0, "EmakiccModeAcceptEdits", { link = "DiagnosticHint", default = true })
+	vim.api.nvim_set_hl(0, "EmakiccModePlan", { link = "DiagnosticInfo", default = true })
+	vim.api.nvim_set_hl(0, "EmakiccModeAuto", { link = "DiagnosticWarn", default = true })
+	vim.api.nvim_set_hl(0, "EmakiccModeBypass", { link = "DiagnosticError", default = true })
+	vim.api.nvim_set_hl(0, "EmakiccModeDontAsk", { link = "DiagnosticError", default = true })
 end
 
 return M

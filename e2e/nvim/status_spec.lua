@@ -18,7 +18,7 @@ local function configure(statusline)
 	local script = vim.env.HOME .. "/statusline.py"
 	vim.fn.writefile(vim.split(SCRIPT, "\n"), script)
 	vim.fn.setfperm(script, "rwxr-xr-x")
-	local settings = { effortLevel = "medium" }
+	local settings = {}
 	if statusline then
 		settings.statusLine = { type = "command", command = script }
 	end
@@ -55,14 +55,17 @@ T.describe("状態表示", function()
 		T.eq(0xff0000, vim.api.nvim_get_hl(0, { name = marks[1][4].hl_group }).fg, "文字色")
 	end)
 
-	T.it("入力欄の上の行の右端に、許可のモード・effort・モデルを出す", function()
+	T.it("入力欄の上の行の右端に、許可のモードと「✻ モデル effort」を、質問する前から出す", function()
 		configure(true)
 		T.open()
-		T.ask("こんにちは")
 
 		T.wait(function()
-			return (T.winbar() or ""):find("mode default · effort medium · Fake 1", 1, true) ~= nil
-		end, "モードと effort とモデル")
+			return vim.endswith(T.winbar_rendered().text, "default  ✻ Fake 1 Medium ")
+		end, "モードとモデルと effort")
+		T.eq("EmakiccClaude", T.winbar_group("✻"), "Claude の印の色")
+		T.eq(0xd97757, vim.api.nvim_get_hl(0, { name = "EmakiccClaude", link = false }).fg)
+		T.eq("EmakiccEffort", T.winbar_group("Medium"), "effort は控えめな色")
+		T.eq("EmakiccModeDefault", T.winbar_group("default"), "モードの色")
 	end)
 
 	T.it("/effort で変えると、表示も変わる", function()
@@ -71,8 +74,31 @@ T.describe("状態表示", function()
 		T.ask("/effort high")
 
 		T.wait(function()
-			return (T.winbar() or ""):find("effort high", 1, true) ~= nil
+			return vim.endswith(T.winbar_rendered().text, "✻ Fake 1 High ")
 		end, "effort の更新")
+	end)
+
+	T.it("許可のモードごとに、印と色を変える", function()
+		configure(false)
+		T.open({ permission_mode = "plan" })
+
+		T.wait(function()
+			return T.winbar_rendered().text:find("⏸ plan  ✻ Fake 1", 1, true) ~= nil
+		end, "plan モードの表示")
+		T.eq("EmakiccModePlan", T.winbar_group("⏸ plan"))
+	end)
+
+	T.it("カラースキームを読み込み直しても、色を保つ", function()
+		configure(false)
+		T.open()
+		T.wait(function()
+			return T.winbar_rendered().text:find("✻", 1, true) ~= nil
+		end, "表示")
+
+		vim.cmd("highlight clear")
+		vim.cmd("doautocmd ColorScheme")
+
+		T.eq(0xd97757, vim.api.nvim_get_hl(0, { name = "EmakiccClaude", link = false }).fg)
 	end)
 
 	T.it("下の欄にはカーソルを置かない(入ろうとしたら入力欄に戻す)", function()

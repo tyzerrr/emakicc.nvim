@@ -76,7 +76,7 @@ T.describe("入力欄", function()
 		emakicc.interrupt()
 		T.idle()
 		T.contains(T.winbar(), "待機中")
-		T.contains(T.winbar(), "fake-claude-1", "モデル名")
+		T.wait(function() return T.winbar():find("Fake 1", 1, true) end, "モデルの表示名")
 	end)
 
 	T.it("ノーマルモードの Ctrl-C で応答を中断する", function()

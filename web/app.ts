@@ -264,6 +264,38 @@ function renderSubagent(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) 
   if (box.childElementCount) el.appendChild(box);
 }
 
+// 書き換えた内容を、行番号付きの差分で出す。+/- の印は CSS で付ける(コピーや検索で拾わないように)。
+function renderDiff(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
+  const diff = item.diff!;
+  el.dataset.tool = item.id;
+  const stat = document.createElement("span");
+  stat.className = "stat";
+  stat.innerHTML = `<span class="added"></span><span class="removed"></span>`;
+  stat.querySelector(".added")!.textContent = diff.added ? `+${diff.added}` : "";
+  stat.querySelector(".removed")!.textContent = diff.removed ? `${diff.added ? " " : ""}-${diff.removed}` : "";
+  el.querySelector(".head")!.appendChild(stat);
+  const box = document.createElement("div");
+  box.className = "diff";
+  const KIND = { "+": "add", "-": "del", " ": "ctx", gap: "gap" } as const;
+  for (const row of diff.rows) {
+    const r = document.createElement("div");
+    r.className = `row ${KIND[row.sign]}`;
+    r.innerHTML = `<span class="ln"></span><span class="code"></span>`;
+    if (row.sign !== "gap") {
+      r.querySelector(".ln")!.textContent = String(row.line);
+      r.querySelector(".code")!.textContent = row.text;
+    }
+    box.appendChild(r);
+  }
+  if (diff.hidden) {
+    const more = document.createElement("div");
+    more.className = "hidden";
+    more.textContent = `… 残り ${diff.hidden} 行 · gd で全体を Neovim で見る`;
+    box.appendChild(more);
+  }
+  el.appendChild(box);
+}
+
 function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   el.className = `item tool ${item.status}`;
   el.innerHTML = `<div class="head"><span class="mark"></span><span class="name"></span><span class="summary"></span></div>`;
@@ -273,6 +305,7 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   summary.textContent = toolSummary(item.name, item.input);
   if (typeof item.input?.file_path === "string") markRef(summary, { path: item.input.file_path });
   if (item.children?.length || item.progress) renderSubagent(el, item);
+  if (item.diff) renderDiff(el, item);
   if (item.result && item.status === "error") {
     const r = document.createElement("div");
     r.className = "result";
@@ -456,30 +489,26 @@ function showHints(): (FileRef & { label: string })[] {
   return found;
 }
 
-// 画面の中央にいちばん近い図を返す(キー操作で拡大するときの対象)。裏に隠れている会話の図は対象にしない。
-function nearestDiagram(): SVGSVGElement | null {
+// 表示中の会話のうち、画面の中央にいちばん近い要素(キー操作の対象)。裏に隠れている会話は対象にしない。
+function nearest<T extends Element>(selector: string): T | null {
   const mid = window.innerHeight / 2;
-  let best: SVGSVGElement | null = null, bestDistance = Infinity;
-  tabOf(activeTab).root.querySelectorAll<SVGSVGElement>(".diagram-box.drawn .diagram > svg").forEach((svg) => {
-    const r = svg.getBoundingClientRect();
+  let best: T | null = null, bestDistance = Infinity;
+  tabOf(activeTab).root.querySelectorAll<T>(selector).forEach((el) => {
+    const r = el.getBoundingClientRect();
     const distance = r.top <= mid && r.bottom >= mid ? 0 : Math.min(Math.abs(r.top - mid), Math.abs(r.bottom - mid));
-    if (distance < bestDistance) { best = svg; bestDistance = distance; }
+    if (distance < bestDistance) { best = el; bestDistance = distance; }
   });
   return best;
 }
 
-// 画面の中央にいちばん近いコードブロックの中身。裏に隠れている会話は対象にしない。
+// 拡大するときの対象の図
+const nearestDiagram = () => nearest<SVGSVGElement>(".diagram-box.drawn .diagram > svg");
+
+// コピーするときの対象のコードブロックの中身
 function nearestCode(): string | null {
-  const mid = window.innerHeight / 2;
-  let best: { text: string; distance: number } | null = null;
-  tabOf(activeTab).root.querySelectorAll<HTMLElement>(".codebox, .diagram-box[data-source]").forEach((el) => {
-    const r = el.getBoundingClientRect();
-    const distance = r.top <= mid && r.bottom >= mid ? 0 : Math.min(Math.abs(r.top - mid), Math.abs(r.bottom - mid));
-    if (best && best.distance <= distance) return;
-    const text = el.dataset.source ?? codeText(el.querySelector("pre")?.textContent ?? "");
-    best = { text, distance };
-  });
-  return best ? (best as { text: string }).text : null;
+  const el = nearest<HTMLElement>(".codebox, .diagram-box[data-source]");
+  if (!el) return null;
+  return el.dataset.source ?? codeText(el.querySelector("pre")?.textContent ?? "");
 }
 
 let busyTimer: any;
@@ -613,6 +642,8 @@ const emakicc = {
   clearSearch,
   // 画面の中央にいちばん近いコードブロック(mermaidの図なら、その元の記述)。キー操作でのコピーの対象。
   codeBlock(): string | null { return nearestCode(); },
+  // Neovim の差分表示で開く編集(ツールのID)
+  nearestDiff(): string | null { return nearest<HTMLElement>(".item.tool[data-tool]")?.dataset.tool ?? null; },
   // 最後の質問に対する、Claudeの応答(markdownのまま)
   lastResponse(): string | null { return lastResponse(tabOf(activeTab).items); },
   viewerState: () => viewer.state(),

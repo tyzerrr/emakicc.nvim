@@ -22,6 +22,7 @@ command("EmakiccDeny", "deny")
 command("EmakiccYankCode", "yank_code")
 command("EmakiccYankResponse", "yank_response")
 command("EmakiccFollow", "follow")
+command("EmakiccDiff", "open_diff")
 -- 言葉を渡せばそれを探し、省けば聞く
 vim.api.nvim_create_user_command("EmakiccSearch", function(args)
 	require("emakicc").search(args.args ~= "" and args.args or nil)

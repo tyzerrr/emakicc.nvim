@@ -2,14 +2,14 @@
 // 画像の本体は一時ファイルに書き、Neovimへはその場所だけを知らせる(端末へ書くのはNeovimだけにするため)。
 import { writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { ClaudeSession } from "./claude";
 import { commandList } from "./commands";
 import { addUser, apply, create, fail, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { listSessions, loadTranscript, readTranscript, transcriptPath } from "./transcript";
-import { modelName, parseAnsi, rateLimits, readSettings, statusInput, type RateLimits } from "./status";
+import { effortQuery, initialModel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "./status";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 
 const send = (msg: any) => process.stdout.write(JSON.stringify(msg) + "\n");
@@ -111,6 +111,11 @@ type Session = {
   turn: TurnRecord | null;
   // initialize で受け取ったモデルの一覧(表示名を引く)と、Neovimに最後に送った状態
   models?: any[];
+  // init が届くまでの許可のモード(initialize で分かる)
+  initialMode?: string;
+  // 別のプロセスに聞いた今の effort と、それを聞いたときの条件(モデルなど)
+  baseEffort?: string | null;
+  effortKey?: string;
   lastStatus: string;
   statusTimer?: ReturnType<typeof setTimeout>;
   statusRunning: boolean;
@@ -212,6 +217,7 @@ function newSession(msg: { tab: string; sessionId?: string; resume?: string; for
     if (s.closed) return;
     send({ type: "commands", tab: s.tab, commands: commandList(response) });
     s.models = response?.models;
+    if (typeof response?.current_permission_mode === "string") s.initialMode = response.current_permission_mode;
     scheduleStatus(s);
   };
   claude.onExit = (code, stderr) => {
@@ -248,6 +254,49 @@ function runStatusLine(command: string, input: string, cwd: string): Promise<str
   });
 }
 
+// 今の effort は別のプロセスに聞く(数秒かかる)。同じ条件の問い合わせは、タブが違ってもまとめる。
+const effortAnswers = new Map<string, { at: number; answer: Promise<string | null> }>();
+const effortProcs = new Set<ChildProcess>();
+// 設定を書き換えたときに古い答えを使い続けないよう、しばらくしたら聞き直す
+const EFFORT_TTL_MS = 5 * 60 * 1000;
+
+function askEffort(bin: string, args: string[], cwd: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const proc = spawn(bin, args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+    effortProcs.add(proc);
+    let out = "";
+    const timer = setTimeout(() => proc.kill("SIGKILL"), 20000);
+    proc.stdout!.on("data", (d) => { out += d.toString(); });
+    const done = (value: string | null) => { clearTimeout(timer); effortProcs.delete(proc); resolve(value); };
+    proc.once("error", () => done(null));
+    proc.once("close", () => {
+      try { done(parseEffortStatus(JSON.parse(out).result)); } catch { done(null); }
+    });
+  });
+}
+
+function refreshEffort(s: Session, model: string) {
+  if (!chat) return;
+  // /effort auto の後は、起動時に渡した値も使わずモデルの既定に戻る
+  const flag = s.conversation.effort === "auto" ? undefined : chat.effort;
+  const key = JSON.stringify([chat.cwd, model, flag ?? null]);
+  let entry = effortAnswers.get(key);
+  const fresh = !!entry && now() - entry.at <= EFFORT_TTL_MS;
+  if (s.effortKey === key && fresh) return;
+  // モデルが変わったら、前のモデルの値は出さない
+  if (s.effortKey !== key) s.baseEffort = undefined;
+  s.effortKey = key;
+  if (!entry || !fresh) {
+    entry = { at: now(), answer: askEffort(chat.claude ?? "claude", effortQuery(model, flag), chat.cwd) };
+    effortAnswers.set(key, entry);
+  }
+  entry.answer.then((effort) => {
+    if (s.effortKey !== key) return;
+    s.baseEffort = effort;
+    scheduleStatus(s);
+  });
+}
+
 async function updateStatus(s: Session) {
   if (s.closed || !chat) return;
   if (s.statusRunning) { s.statusAgain = true; return; }
@@ -255,7 +304,9 @@ async function updateStatus(s: Session) {
   try {
     const c = s.conversation;
     const settings = readSettings(chat.cwd, homedir());
-    const model = c.model ? modelName(s.models, c.model) : null;
+    const modelId = c.model ?? initialModel(s.models, settings.model);
+    const model = modelId ? modelName(s.models, modelId) : null;
+    if (modelId) refreshEffort(s, modelId);
     let lines = null;
     if (settings.statusLine) {
       const input = statusInput({
@@ -266,8 +317,11 @@ async function updateStatus(s: Session) {
       const out = await runStatusLine(settings.statusLine, JSON.stringify(input), chat.cwd);
       lines = out === null ? null : parseAnsi(out);
     }
-    // effort は /effort で変えた値、起動時に渡した値、設定の値の順に優先する
-    const msg = { type: "status", tab: s.tab, mode: c.permissionMode ?? null, effort: c.effort ?? chat.effort ?? settings.effort ?? null, model, lines };
+    // /effort で選んだ値を優先し、なければ別のプロセスに聞いた値。聞けなかったときは、起動時に渡した値や設定の値で補う。
+    const chosen = c.effort && c.effort !== "auto" ? c.effort : null;
+    const fallback = c.effort === "auto" ? null : chat.effort ?? settings.effort ?? null;
+    const effort = chosen ?? (s.baseEffort === undefined || s.baseEffort === null ? fallback : s.baseEffort);
+    const msg = { type: "status", tab: s.tab, mode: c.permissionMode ?? s.initialMode ?? null, effort, model, lines };
     const key = JSON.stringify(msg);
     if (!s.closed && key !== s.lastStatus) { s.lastStatus = key; send(msg); }
   } finally {
@@ -373,6 +427,12 @@ async function handle(msg: any) {
     case "session.close":
       await closeSession(msg.tab);
       break;
+    case "diff": {
+      // Neovim の差分表示で開く、編集の前後の中身
+      const edit = sessions.get(msg.tab)?.conversation.edits.get(msg.tool);
+      send({ type: "result", id: msg.id, value: edit ? { path: edit.path, before: edit.before ?? null, after: edit.after ?? null } : null });
+      break;
+    }
     case "sessions.list":
       send({ type: "result", id: msg.id, value: chat ? listSessions(chat.cwd) : [] });
       break;
@@ -448,6 +508,7 @@ async function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   for (const s of sessions.values()) s.claude.stop();
+  for (const p of effortProcs) p.kill("SIGKILL");
   await host.stop().catch(() => {});
   for (const w of written.values()) if (existsSync(w.path)) unlinkSync(w.path);
   process.exit(code);
