@@ -10,7 +10,7 @@ Neovim の分割ウィンドウの中で、Claude Code を TUI ではなく GUI 
 
 名前は「絵巻（emaki）」と Claude Code の「cc」を合わせたものです。絵の入った会話を、巻物のようにスクロールして読み進めます。
 
-> 実験中のプロジェクトです。macOS の Ghostty と Rex で試しています。
+> 実験中のプロジェクトです。macOS の Ghostty と Rex で試していて、対応しているのはその 2 つだけです。ほかの端末、OS、tmux に対応する予定はなく、動作も確認していません。
 
 ## できること
 
@@ -27,7 +27,7 @@ Neovim の分割ウィンドウの中で、Claude Code を TUI ではなく GUI 
 ## 必要なもの
 
 - Neovim 0.12 以降
-- kitty graphics protocol と unicode プレースホルダに対応した端末。Ghostty と Rex を対象にしています。tmux の中では試していません。
+- kitty graphics protocol と unicode プレースホルダに対応した端末。対応して動作を確認しているのは Ghostty と Rex だけです。ほかの端末でもプロトコルに対応していれば動くかもしれませんが、テストも対応もしておらず、今後も予定はありません。
 - [Bun](https://bun.sh)
 - Google Chrome。既定のパスは macOS のものです。別の実行ファイルを使うときは `EMAKICC_CHROME` で指定します。
 - ログイン済みの [Claude Code](https://claude.com/claude-code) の CLI（`claude`）
@@ -230,7 +230,7 @@ M4 Pro、Ghostty 1.4.0、Neovim 0.12.6 で測りました。遅れは、操作�
 - **クリックできるのは、文中のコードかリンクにあるパスだけです。** 文章の中にそのまま書かれたパスは検出しません。また、知られた拡張子のものだけが対象です。
 - **マウスの精度は 1 マスです。** 端末はポインタの位置をマス単位で伝えるので、ドラッグでの移動は 1 マスずつになります。
 - **狭い会話画面では、横に長い図が小さくなります。** `f` か拡大ビューアを使ってください。
-- **Linux と tmux の中では試していません。**
+- **対応は macOS の Ghostty と Rex だけです。** ほかの端末、Linux、Windows、tmux には対応しておらず、動作も確認していません。対応する予定もありません。
 
 ## 開発
 
