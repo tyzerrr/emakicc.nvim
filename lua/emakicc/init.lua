@@ -4,6 +4,7 @@ local geometry = require("emakicc.geometry")
 local terminal = require("emakicc.terminal")
 local tabs = require("emakicc.tabs")
 local mention = require("emakicc.mention")
+local reload = require("emakicc.reload")
 local uuid = require("emakicc.uuid")
 local theme = require("emakicc.theme")
 
@@ -166,6 +167,23 @@ local function copy_to_registers(text)
 	vim.notify(("emakicc: %d 行をコピーしました"):format(#lines))
 end
 
+-- 古い内容のまま保存すると、Claude の変更を消してしまう。書き換えられたファイルは開き直しておく。
+local function reload_files()
+	local ok, result = pcall(reload.check)
+	if not ok then
+		vim.notify("emakicc: ファイルを読み直せませんでした: " .. tostring(result), vim.log.levels.WARN)
+		return
+	end
+	for _, f in ipairs(result.kept) do
+		local name = vim.fn.fnamemodify(f.path, ":~:.")
+		if f.reason == "deleted" then
+			vim.notify("emakicc: " .. name .. " は消されました(バッファの中身は残しています)", vim.log.levels.WARN)
+		else
+			vim.notify("emakicc: " .. name .. " が書き換えられましたが、未保存の変更があるので読み直していません", vim.log.levels.WARN)
+		end
+	end
+end
+
 local function on_message(msg)
 	if msg.type == "frame" then
 		on_frame(msg)
@@ -186,6 +204,10 @@ local function on_message(msg)
 			tabs.apply_event(state.tabs, tab, msg.busy and "UserPromptSubmit" or "Stop")
 		end
 		state.model = msg.model or state.model
+		-- ツールの結果の知らせのほかに、フックなどが応答の終わりに書き換えることもある
+		if not msg.busy then
+			reload_files()
+		end
 		local active = tabs.active(state.tabs)
 		state.busy = active ~= nil and active.busy == true
 		render_status()
@@ -213,6 +235,8 @@ local function on_message(msg)
 		elseif msg.event == "link" and type(msg.url) == "string" and msg.url:match("^https?://") then
 			vim.ui.open(msg.url)
 		end
+	elseif msg.type == "files" then
+		reload_files()
 	elseif msg.type == "unconsumed" then
 		state.unconsumed = state.unconsumed + 1
 	elseif msg.type == "chrome" then

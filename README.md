@@ -20,6 +20,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Open files from the conversation.** A path such as `host/main.ts:42` in a response opens in your editor at that line, by click or by a Vimium-style key hint.
 - **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
 - **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
+- **Edited files reload.** When Claude changes a file you have open, the buffer reloads, even in the middle of a response.
 - **Editor integration.** Send the visual selection to the prompt as `@file#L3-5`.
 - **Your colorscheme.** The pane, the code and the diagrams use the colors of the active Neovim colorscheme, and follow `:colorscheme` while it is open.
 - **Neovim input.** The prompt is an ordinary buffer, so your editing keys work. The pane scrolls with `j`/`k` and with the trackpad.
@@ -117,6 +118,13 @@ The conversation is an image, so its text cannot be selected. Copy it instead. T
 | Prompt or pane (normal mode) | `gY` | The latest response, as markdown |
 | The code block or diagram | Click **コピー** | That block |
 | Anywhere | `:EmakiccYankCode` `:EmakiccYankResponse` | Same as `gy` `gY`, for use from an editor window |
+
+### Files Claude edits
+
+Saving a buffer that still holds the old text would undo Claude's change, so emakicc reloads open buffers whose file changed on disk. It checks after every tool result, not only Edit and Write, because a Bash command can change files too. It also checks when a response ends. Your `autoread` setting does not matter, and no prompt interrupts you.
+
+- **Unsaved changes are kept.** A buffer with unsaved changes is not reloaded. You get a warning instead, and can run `:e!` to take Claude's version or `:w` to keep yours.
+- **Deleted files are kept too.** When Claude deletes a file you have open, the buffer keeps its text and you get a warning.
 
 ### Permission prompts
 
