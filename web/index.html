@@ -66,6 +66,11 @@
   .tool .summary { font-family:"JetBrains Mono","SF Mono",Menlo,monospace; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
   .tool .mark { width:1em; }
   .tool.done .mark { color:var(--ok); } .tool.error .mark { color:var(--err); }
+  .tool .children { margin:2px 0 2px 1.6em; }
+  .tool .child { display:flex; gap:6px; align-items:baseline; font-size:11.5px; }
+  .tool .child .name { font-weight:500; }
+  .tool .child.is-done .mark { color:var(--ok); } .tool .child.is-error .mark { color:var(--err); }
+  .tool .more, .tool .progress { font-size:11px; opacity:.8; }
   .tool .result { font-family:"JetBrains Mono","SF Mono",Menlo,monospace; font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:5.2em; overflow:hidden; margin-left:1.6em; opacity:.8; }
   .permission.pending { border:1px solid var(--warn); border-radius:10px; background:var(--card); padding:10px 14px; margin:12px 0; }
   .permission .head { display:flex; gap:6px; align-items:baseline; }

@@ -4,11 +4,15 @@
 export type Item =
   | { kind: "user"; text: string }
   | { kind: "text"; text: string; streaming: boolean }
-  | { kind: "tool"; id: string; name: string; input: any; status: "running" | "done" | "error"; result?: string }
+  // children / progress: サブエージェント(Agent / Task)の中で動いたツールと、進み具合
+  | { kind: "tool"; id: string; name: string; input: any; status: "running" | "done" | "error"; result?: string; children?: Child[]; progress?: Progress }
   | { kind: "permission"; id: string; tool: string; input: any; description?: string; status: PermissionStatus; always?: string }
   | { kind: "error"; text: string }
   // 会話の流れの区切り(/clear や要約)
   | { kind: "notice"; text: string };
+
+export type Child = { id: string; name: string; input: any; status: "running" | "done" | "error" };
+export type Progress = { description?: string; toolUses?: number; seconds?: number };
 
 // pending: 答えを待っている / allowed・always: 許可した / denied: 拒否した / cancelled: 答える前に取り下げられた
 export type PermissionStatus = "pending" | "allowed" | "always" | "denied" | "cancelled";
@@ -180,6 +184,39 @@ export function fail(c: Conversation, text: string): number[] {
   return apply(c, { type: "result", is_error: true, result: text });
 }
 
+function parentTool(c: Conversation, id: unknown): number {
+  return c.items.findIndex((item) => item.kind === "tool" && item.id === id);
+}
+
+function updateProgress(c: Conversation, toolUseId: unknown, next: Progress): number[] {
+  const i = parentTool(c, toolUseId);
+  if (i < 0) return [];
+  const item = c.items[i] as Extract<Item, { kind: "tool" }>;
+  const merged: Progress = { ...item.progress };
+  for (const [k, v] of Object.entries(next)) if (v !== undefined && v !== null) (merged as any)[k] = v;
+  item.progress = merged;
+  return [i];
+}
+
+// サブエージェントの文章は親の結果にまとめて返ってくるので、ここでは中で動いたツールだけを拾う
+function onSubagent(c: Conversation, msg: any): number[] {
+  if (msg.type !== "assistant" && msg.type !== "user") return [];
+  const i = parentTool(c, msg.parent_tool_use_id);
+  if (i < 0) return [];
+  const item = c.items[i] as Extract<Item, { kind: "tool" }>;
+  let changed = false;
+  for (const block of Array.isArray(msg.message?.content) ? msg.message.content : []) {
+    if (msg.type === "assistant" && block.type === "tool_use") {
+      (item.children ??= []).push({ id: block.id, name: block.name, input: block.input ?? {}, status: "running" });
+      changed = true;
+    } else if (msg.type === "user" && block.type === "tool_result") {
+      const child = item.children?.find((ch) => ch.id === block.tool_use_id);
+      if (child) { child.status = block.is_error ? "error" : "done"; changed = true; }
+    }
+  }
+  return changed ? [i] : [];
+}
+
 // リストの中身はツールの引数と結果からしか分からない(番号は TaskCreate の結果の文に入っている)
 function applyTaskTool(c: Conversation, item: Extract<Item, { kind: "tool" }>, result: string) {
   const input = item.input ?? {};
@@ -230,7 +267,11 @@ export function apply(c: Conversation, msg: any): number[] {
     }
     return changed;
   }
-  if (msg.parent_tool_use_id) return [];
+  if (msg.type === "system" && msg.subtype === "task_progress") {
+    return updateProgress(c, msg.tool_use_id, { description: msg.description, toolUses: msg.usage?.tool_uses, seconds: msg.usage?.duration_ms === undefined ? undefined : Math.floor(msg.usage.duration_ms / 1000) });
+  }
+  if (msg.type === "tool_progress" && msg.parent_tool_use_id) return updateProgress(c, msg.parent_tool_use_id, { seconds: msg.elapsed_time_seconds });
+  if (msg.parent_tool_use_id) return onSubagent(c, msg);
   if (msg.type === "stream_event") return onStream(c, msg.event);
   if (msg.type === "assistant") {
     if (c.streamedMessages.has(msg.message.id)) return [];

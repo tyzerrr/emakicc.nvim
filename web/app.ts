@@ -10,7 +10,8 @@ import { codeText, lastResponse } from "./copy";
 import { parseFileRef, type FileRef } from "./fileref";
 import { cssVariables, DEFAULT_PALETTE, mergePalette, mermaidConfig, type Palette } from "./theme";
 import type { Item, Task } from "../host/conversation";
-import { taskPanel, taskToolSummary } from "./tasks";
+import { taskPanel } from "./tasks";
+import { subagentView, toolSummary } from "./tools";
 
 function configureMermaid(palette: Palette | null) {
   // モデルの出力をそのままHTMLにするので、スクリプトを実行できる要素は通さない
@@ -230,12 +231,36 @@ function renderText(tab: Tab, i: number, el: HTMLElement, item: Extract<Item, { 
   tab.rendered.set(i, next);
 }
 
-function toolSummary(item: Extract<Item, { kind: "tool" }>): string {
-  const input = item.input ?? {};
-  const task = taskToolSummary(item.name, input);
-  if (task !== null) return task;
-  const v = input.command ?? input.file_path ?? input.pattern ?? input.path ?? input.url ?? input.query ?? input.description ?? input.prompt;
-  return typeof v === "string" ? v : Object.keys(input).length ? JSON.stringify(input) : "";
+
+// サブエージェントは長く動くことがある。中で何をしているかを見せて、止まっていないと分かるようにする。
+function renderSubagent(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
+  const view = subagentView(item.children ?? [], item.progress);
+  const box = document.createElement("div");
+  box.className = "children";
+  if (view.more) {
+    const more = document.createElement("div");
+    more.className = "more";
+    more.textContent = `ほか ${view.more} 件`;
+    box.appendChild(more);
+  }
+  for (const r of view.rows) {
+    const row = document.createElement("div");
+    // .error は会話のエラー表示の枠が当たるので、状態には別の名前を使う
+    row.className = `child is-${r.status}`;
+    row.innerHTML = `<span class="mark"></span><span class="name"></span><span class="summary"></span>`;
+    row.querySelector(".mark")!.textContent = r.mark;
+    row.querySelector(".name")!.textContent = r.name;
+    row.querySelector(".summary")!.textContent = r.summary;
+    box.appendChild(row);
+  }
+  // 終わった後の経過時間は、もう進まないので出さない
+  if (view.footer && item.status === "running") {
+    const foot = document.createElement("div");
+    foot.className = "progress";
+    foot.textContent = view.footer;
+    box.appendChild(foot);
+  }
+  if (box.childElementCount) el.appendChild(box);
 }
 
 function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
@@ -244,8 +269,9 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   el.querySelector(".mark")!.textContent = item.status === "done" ? "✓" : item.status === "error" ? "✗" : "…";
   el.querySelector(".name")!.textContent = item.name;
   const summary = el.querySelector<HTMLElement>(".summary")!;
-  summary.textContent = toolSummary(item);
+  summary.textContent = toolSummary(item.name, item.input);
   if (typeof item.input?.file_path === "string") markRef(summary, { path: item.input.file_path });
+  if (item.children?.length || item.progress) renderSubagent(el, item);
   if (item.result && item.status === "error") {
     const r = document.createElement("div");
     r.className = "result";
