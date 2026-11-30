@@ -54,7 +54,11 @@ export class ClaudeSession {
   private ensure(): ChildProcess {
     if (this.proc) return this.proc;
     const bin = this.opts.bin ?? "claude";
-    const proc = spawn(bin, buildArgs(restartOptions(this.opts, this.established)), { cwd: this.opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const proc = spawn(bin, buildArgs(restartOptions(this.opts, this.established)), {
+      cwd: this.opts.cwd, stdio: ["pipe", "pipe", "pipe"],
+      // やることリストのツールは、-p では既定で無効になっている(TUI では使える)
+      env: { ...process.env, CLAUDE_CODE_ENABLE_TODO_TOOLS: process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS ?? "1" },
+    });
     let stderr = "";
     // 実行ファイルが無いときは exit ではなく error が届く。受け取らないとホストごと落ちる。
     proc.once("error", (e) => {

@@ -14,8 +14,14 @@ export type Item =
 export type PermissionStatus = "pending" | "allowed" | "always" | "denied" | "cancelled";
 export type Decision = "allow" | "always" | "deny";
 
+// Claude のやることリスト(TaskCreate / TaskUpdate、古い版では TodoWrite)の今の中身
+export type Task = { id: string; subject: string; status: string };
+
 export type Conversation = {
   items: Item[];
+  tasks: Task[];
+  // tasks が変わるたびに増やす(画面へ送り直す合図)
+  tasksVersion: number;
   busy: boolean;
   // まだ答えが返っていない質問の数。応答を待たずに続けて質問されることがある。
   pending: number;
@@ -31,7 +37,7 @@ export type Conversation = {
 };
 
 export function create(): Conversation {
-  return { items: [], busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set(), requests: new Map() };
+  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set(), requests: new Map() };
 }
 
 export function addUser(c: Conversation, text: string): number[] {
@@ -174,6 +180,27 @@ export function fail(c: Conversation, text: string): number[] {
   return apply(c, { type: "result", is_error: true, result: text });
 }
 
+// リストの中身はツールの引数と結果からしか分からない(番号は TaskCreate の結果の文に入っている)
+function applyTaskTool(c: Conversation, item: Extract<Item, { kind: "tool" }>, result: string) {
+  const input = item.input ?? {};
+  if (item.name === "TaskCreate") {
+    const id = result.match(/Task #(\w+) created/)?.[1];
+    if (!id) return;
+    c.tasks.push({ id, subject: String(input.subject ?? ""), status: "pending" });
+  } else if (item.name === "TaskUpdate") {
+    const i = c.tasks.findIndex((t) => t.id === String(input.taskId));
+    if (i < 0) return;
+    if (input.status === "deleted") c.tasks.splice(i, 1);
+    else {
+      if (typeof input.status === "string") c.tasks[i].status = input.status;
+      if (typeof input.subject === "string") c.tasks[i].subject = input.subject;
+    }
+  } else if (item.name === "TodoWrite" && Array.isArray(input.todos)) {
+    c.tasks = input.todos.map((t: any, i: number) => ({ id: String(i + 1), subject: String(t?.content ?? ""), status: String(t?.status ?? "pending") }));
+  } else return;
+  c.tasksVersion++;
+}
+
 function notice(c: Conversation, text: string): number[] {
   c.items.push({ kind: "notice", text });
   return [c.items.length - 1];
@@ -226,6 +253,7 @@ export function apply(c: Conversation, msg: any): number[] {
       c.activity = "waiting";
       item.status = block.is_error ? "error" : "done";
       item.result = resultText(block.content);
+      if (!block.is_error) applyTaskTool(c, item, item.result);
       changed.push(i);
     }
     return changed;

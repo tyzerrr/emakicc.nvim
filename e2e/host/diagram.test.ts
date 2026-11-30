@@ -71,7 +71,7 @@ describe("図の描画", () => {
 
     await h.ask(tab, "scenario:broken-diagram");
 
-    expect(await h.eval(`[...document.body.children].map((el) => el.tagName + "#" + el.id)`)).toEqual(["DIV#empty", "DIV#chat", "DIV#busy", "DIV#sketch", "SCRIPT#", "DIV#viewer"]);
+    expect(await h.eval(`[...document.body.children].map((el) => el.tagName + "#" + el.id)`)).toEqual(["DIV#tasks", "DIV#empty", "DIV#chat", "DIV#busy", "DIV#sketch", "SCRIPT#", "DIV#viewer"]);
     expect(await h.eval(`document.getElementById("sketch").children.length`)).toBe(0);
     expect(await h.eval(`document.body.innerText.includes("Syntax error")`)).toBe(false);
   });

@@ -394,3 +394,58 @@ describe("会話の切り替わり", () => {
     expect(c.sessionId).toBe("new");
   });
 });
+
+describe("やることリスト", () => {
+  const toolUse = (id: string, name: string, input: any) => ({ type: "assistant", message: { id: "m-" + id, content: [{ type: "tool_use", id, name, input }] }, parent_tool_use_id: null });
+  const toolResult = (id: string, content: string, is_error = false) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] }, parent_tool_use_id: null });
+
+  test("TaskCreate の結果で番号が分かったら、リストに加える", () => {
+    const c = create();
+    apply(c, toolUse("t1", "TaskCreate", { subject: "テストを書く", description: "詳細" }));
+    expect(c.tasks).toEqual([]);
+
+    apply(c, toolResult("t1", "Task #1 created successfully: テストを書く"));
+
+    expect(c.tasks).toEqual([{ id: "1", subject: "テストを書く", status: "pending" }]);
+  });
+
+  test("TaskUpdate で状態や題名を変え、deleted なら外す", () => {
+    const c = create();
+    apply(c, toolUse("t1", "TaskCreate", { subject: "A" }));
+    apply(c, toolResult("t1", "Task #1 created successfully: A"));
+    apply(c, toolUse("t2", "TaskCreate", { subject: "B" }));
+    apply(c, toolResult("t2", "Task #2 created successfully: B"));
+
+    apply(c, toolUse("t3", "TaskUpdate", { taskId: "1", status: "in_progress", subject: "A'" }));
+    apply(c, toolResult("t3", "Updated task #1 status"));
+    apply(c, toolUse("t4", "TaskUpdate", { taskId: "2", status: "deleted" }));
+    apply(c, toolResult("t4", "Updated task #2 status"));
+
+    expect(c.tasks).toEqual([{ id: "1", subject: "A'", status: "in_progress" }]);
+  });
+
+  test("失敗したツールではリストを変えない", () => {
+    const c = create();
+    apply(c, toolUse("t1", "TaskCreate", { subject: "A" }));
+    apply(c, toolResult("t1", "error", true));
+
+    expect(c.tasks).toEqual([]);
+  });
+
+  test("TodoWrite(古い版の Claude Code)は、渡されたリストで丸ごと置き換える", () => {
+    const c = create();
+    apply(c, toolUse("t1", "TodoWrite", { todos: [{ content: "A", status: "completed", activeForm: "A中" }, { content: "B", status: "pending" }] }));
+    apply(c, toolResult("t1", "Todos have been modified successfully"));
+
+    expect(c.tasks).toEqual([{ id: "1", subject: "A", status: "completed" }, { id: "2", subject: "B", status: "pending" }]);
+  });
+
+  test("リストが変わるたびに版が上がる(画面へ送り直す合図)", () => {
+    const c = create();
+    const before = c.tasksVersion;
+    apply(c, toolUse("t1", "TaskCreate", { subject: "A" }));
+    expect(c.tasksVersion).toBe(before);
+    apply(c, toolResult("t1", "Task #1 created successfully: A"));
+    expect(c.tasksVersion).toBe(before + 1);
+  });
+});
