@@ -172,6 +172,10 @@ function onClaudeEvent(s: Session, event: any) {
   }
   // ブロックの終わりの合図は、たいてい見た目を変えない(書きかけの印が外れるだけ)
   mark(s, apply(s.conversation, event), !(event.type === "stream_event" && event.event?.type === "content_block_stop"));
+  // ツールが終わった後は、ディスク上のファイルが変わっているかもしれない。Bash でも書き換えられるので、ツールの種類では絞らない。
+  if (!s.closed && event.type === "user" && Array.isArray(event.message?.content) && event.message.content.some((b: any) => b?.type === "tool_result")) {
+    send({ type: "files", tab: s.tab });
+  }
 }
 
 // msg.loadFrom: それまでの会話を画面に出すために読み込むセッション(再開・引き継ぎのとき)

@@ -5,7 +5,7 @@
 // 応答の内容は、質問に含まれる「scenario:<名前>」で選ぶ(なければ質問をそのまま返す)。
 // 環境変数: FAKE_CLAUDE_LOG (起動時の引数や受け取った質問を1行ずつ書き出す先)、FAKE_CLAUDE_DELAY_MS (出力の間隔)、
 //          FAKE_CLAUDE_REPLIES (質問に合う応答を並べたJSON。[{ "match": 正規表現, "text": 応答, "delay": 間隔ms }]。デモ動画で使う)
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -59,7 +59,8 @@ type Block =
   | { type: "text"; chunks: string[]; delay?: number }
   | { type: "thinking"; text: string }
   // ask: 実行する前に、本物と同じ形で許可を問い合わせる(答えが届くまで待つ)
-  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean; ask?: boolean };
+  // write: 許可されたら、結果を返す前に本当にファイルを書く(相対パスは作業ディレクトリから)
+  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean; ask?: boolean; write?: { path: string; content: string } };
 type Reply = { messages: Block[][]; error?: string; crash?: boolean; streamed?: boolean };
 
 const DIAGRAM = [
@@ -114,6 +115,12 @@ function reply(prompt: string, history: string[]): Reply {
     case "tool-evil":
       // ファイル名にシェルのコマンドを仕込んだ、ツールの引数(リポジトリの中の文章から誘導されることがある)
       return { messages: [[{ type: "tool_use", name: "Read", input: { file_path: "evil`touch emakicc-pwned`$(touch emakicc-pwned2).ts" }, result: "x" }], [text("読みました。")]] };
+    case "edit-file":
+      // 書き換えた後も応答が続く(応答の途中で読み直せるかを確かめる)
+      return { messages: [
+        [{ type: "tool_use", name: "Write", input: { file_path: "edited.txt", content: "claude wrote this\n" }, result: "File created successfully", write: { path: "edited.txt", content: "claude wrote this\n" } }],
+        [{ type: "text", chunks: ["書き", "ました", "。", "続けて", "説明", "します", "。"], delay: 300 }],
+      ] };
     case "jp-link":
       return { messages: [[text("[メモ](設計/メモ.md) と [手順](docs/%E6%89%8B%E9%A0%86.md#L3) を参照。\n")]] };
     case "table":
@@ -248,6 +255,7 @@ async function turn(prompt: string) {
     for (const [n, { block, index }] of tools.entries()) {
       if (interrupted && outcomes[n] !== "cancel") continue;
       const denied = outcomes[n] !== "allow";
+      if (!denied && block.write) writeFileSync(block.write.path, block.write.content);
       const text = denied ? "The user doesn't want to proceed with this tool use. The tool use was rejected." : block.result;
       const result = { role: "user", content: [{ type: "tool_result", tool_use_id: content[index].id, content: text, is_error: denied || block.isError === true }] };
       emit({ type: "user", message: result, session_id: sessionId, parent_tool_use_id: null });
