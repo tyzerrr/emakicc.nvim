@@ -449,3 +449,56 @@ describe("やることリスト", () => {
     expect(c.tasksVersion).toBe(before + 1);
   });
 });
+
+describe("サブエージェントの途中経過", () => {
+  const agentUse = { type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "agent1", name: "Agent", input: { description: "READMEを読む", prompt: "..." } }] }, parent_tool_use_id: null };
+  const sub = (msg: any) => ({ ...msg, parent_tool_use_id: "agent1" });
+
+  test("サブエージェントの中で動いたツールを、親のツールの行に子として積む", () => {
+    const c = create();
+    apply(c, agentUse);
+
+    const changed = apply(c, sub({ type: "assistant", message: { id: "s1", content: [{ type: "tool_use", id: "r1", name: "Read", input: { file_path: "README.md" } }] } }));
+
+    expect(changed).toEqual([0]);
+    expect((c.items[0] as any).children).toEqual([{ id: "r1", name: "Read", input: { file_path: "README.md" }, status: "running" }]);
+  });
+
+  test("子のツールの結果が届いたら、その子を終わった印にする", () => {
+    const c = create();
+    apply(c, agentUse);
+    apply(c, sub({ type: "assistant", message: { id: "s1", content: [{ type: "tool_use", id: "r1", name: "Read", input: {} }, { type: "tool_use", id: "g1", name: "Grep", input: {} }] } }));
+
+    apply(c, sub({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "r1", content: "x" }, { type: "tool_result", tool_use_id: "g1", content: "e", is_error: true }] } }));
+
+    expect((c.items[0] as any).children.map((ch: any) => ch.status)).toEqual(["done", "error"]);
+  });
+
+  test("サブエージェントの文章や最初の指示は、会話には出さない", () => {
+    const c = create();
+    apply(c, agentUse);
+    apply(c, sub({ type: "user", message: { content: [{ type: "text", text: "指示" }] } }));
+    apply(c, sub({ type: "assistant", message: { id: "s2", content: [{ type: "text", text: "途中の考え" }] } }));
+
+    expect(c.items.length).toBe(1);
+    expect((c.items[0] as any).children ?? []).toEqual([]);
+  });
+
+  test("進み具合の知らせ(今していること・ツールの回数・経過時間)を親のツールに付ける", () => {
+    const c = create();
+    apply(c, agentUse);
+
+    apply(c, { type: "system", subtype: "task_progress", tool_use_id: "agent1", description: "Reading README.md", usage: { total_tokens: 10, tool_uses: 3, duration_ms: 4519 } });
+    expect((c.items[0] as any).progress).toEqual({ description: "Reading README.md", toolUses: 3, seconds: 4 });
+
+    const changed = apply(c, { type: "tool_progress", tool_use_id: "agent1-heartbeat-0", tool_name: "Agent", parent_tool_use_id: "agent1", elapsed_time_seconds: 30 });
+    expect(changed).toEqual([0]);
+    expect((c.items[0] as any).progress).toEqual({ description: "Reading README.md", toolUses: 3, seconds: 30 });
+  });
+
+  test("知らない親を指すものは無視する", () => {
+    const c = create();
+    expect(apply(c, { type: "assistant", message: { id: "s", content: [{ type: "tool_use", id: "x", name: "Read", input: {} }] }, parent_tool_use_id: "nope" })).toEqual([]);
+    expect(apply(c, { type: "system", subtype: "task_progress", tool_use_id: "nope", usage: {} })).toEqual([]);
+  });
+});

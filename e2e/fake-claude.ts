@@ -61,7 +61,8 @@ type Block =
   | { type: "thinking"; text: string }
   // ask: 実行する前に、本物と同じ形で許可を問い合わせる(答えが届くまで待つ)
   // write: 許可されたら、結果を返す前に本当にファイルを書く(相対パスは作業ディレクトリから)
-  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean; ask?: boolean; write?: { path: string; content: string } };
+  // sub: サブエージェントとして、中で動かすツール(本物と同じく parent_tool_use_id を付けて流す)
+  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean; ask?: boolean; write?: { path: string; content: string }; sub?: { name: string; input: unknown; isError?: boolean }[] };
 type Reply = { messages: Block[][]; error?: string; crash?: boolean; streamed?: boolean };
 
 const DIAGRAM = [
@@ -137,6 +138,15 @@ function reply(prompt: string, history: string[]): Reply {
         [text("進めています。")],
       ] };
     }
+    case "subagent":
+      return { messages: [
+        [{ type: "tool_use", name: "Agent", input: { description: "README を読む", prompt: "読んで" }, result: "1行目は # Title", sub: [
+          { name: "Glob", input: { pattern: "*.md" } },
+          ...Array.from({ length: 6 }, (_, i) => ({ name: "Read", input: { file_path: `doc${i + 1}.md` } })),
+          { name: "Grep", input: { pattern: "TODO" }, isError: true },
+        ] }],
+        [text("調べ終わりました。")],
+      ] };
     case "jp-link":
       return { messages: [[text("[メモ](設計/メモ.md) と [手順](docs/%E6%89%8B%E9%A0%86.md#L3) を参照。\n")]] };
     case "table":
@@ -208,6 +218,19 @@ const COMMANDS = [
   { name: "__remote-workflow", description: "internal", argumentHint: "", builtin: true },
   { name: "tdd:red", description: "TDD赤フェーズ - 失敗するテストを書く (user)", argumentHint: "" },
 ];
+
+async function runSubagent(parent: string, tools: { name: string; input: unknown; isError?: boolean }[]) {
+  const started = Date.now();
+  emit({ type: "system", subtype: "task_started", tool_use_id: parent, description: "調べる", subagent_type: "general-purpose", session_id: sessionId });
+  emit({ type: "user", message: { role: "user", content: [{ type: "text", text: "サブエージェントへの指示" }] }, parent_tool_use_id: parent, session_id: sessionId });
+  for (const [n, t] of tools.entries()) {
+    const id = `${parent}-sub-${n}`;
+    emit({ type: "assistant", message: { id: `${id}-m`, role: "assistant", model: MODEL, content: [{ type: "tool_use", id, name: t.name, input: t.input }] }, parent_tool_use_id: parent, session_id: sessionId });
+    await sleep(DELAY * 10);
+    emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok", is_error: t.isError === true }] }, parent_tool_use_id: parent, session_id: sessionId });
+    emit({ type: "system", subtype: "task_progress", tool_use_id: parent, description: `${t.name} を実行`, usage: { total_tokens: 100, tool_uses: n + 1, duration_ms: Date.now() - started + 75000 }, last_tool_name: t.name, session_id: sessionId });
+  }
+}
 
 // ---- 1回のやり取り ----
 let interrupted = false;
@@ -288,6 +311,7 @@ async function turn(prompt: string) {
     for (const [n, { block, index }] of tools.entries()) {
       if (interrupted && outcomes[n] !== "cancel") continue;
       const denied = outcomes[n] !== "allow";
+      if (!denied && block.sub) await runSubagent(content[index].id, block.sub);
       if (!denied && block.write) writeFileSync(block.write.path, block.write.content);
       const text = denied ? "The user doesn't want to proceed with this tool use. The tool use was rejected." : block.result;
       const result = { role: "user", content: [{ type: "tool_result", tool_use_id: content[index].id, content: text, is_error: denied || block.isError === true }] };
