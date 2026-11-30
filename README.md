@@ -10,7 +10,7 @@ Use Claude Code inside a Neovim split, rendered as a GUI instead of a TUI. Merma
 
 The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Claude Code: a conversation you scroll through, with pictures in it.
 
-> This project is experimental. It has been tried on macOS with Ghostty and Rex.
+> This project is experimental. It has been tried on macOS with Ghostty and Rex, and only those two are supported. There is no plan to support other terminals, operating systems or tmux, and nothing has been checked on them.
 
 ## Features
 
@@ -27,7 +27,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 ## Requirements
 
 - Neovim 0.12 or later
-- A terminal that supports the kitty graphics protocol with Unicode placeholders. Ghostty and Rex are the targets. tmux has not been tried.
+- A terminal that supports the kitty graphics protocol with Unicode placeholders. Only Ghostty and Rex are supported and checked. Other terminals may work if they implement the protocol, but they are neither tested nor supported, and there is no plan to change that.
 - [Bun](https://bun.sh)
 - Google Chrome. The default path is the macOS one; set `EMAKICC_CHROME` to use another binary.
 - The [Claude Code](https://claude.com/claude-code) CLI (`claude`), logged in
@@ -230,7 +230,7 @@ Waiting time is dominated by Claude Code itself. In a comparison across five kin
 - **Only paths in inline code or links are clickable.** A path written as plain text in a sentence is not detected, and only well-known file extensions count.
 - **Mouse precision is one cell.** Terminals report the pointer position in cells, so dragging moves in steps of one cell.
 - **Narrow panes shrink wide diagrams.** Use `f` or the zoom viewer.
-- **Not tried on Linux or inside tmux.**
+- **Only Ghostty and Rex on macOS.** Other terminals, Linux, Windows and tmux are not supported. They have not been tried, and there is no plan to support them.
 
 ## Development
 
