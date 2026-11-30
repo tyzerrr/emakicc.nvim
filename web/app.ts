@@ -445,6 +445,14 @@ const emakicc = {
     tabs.get(id)?.root.remove();
     tabs.delete(id);
   },
+  // 今の見た目が画面に描き終わるのを待つ。描き直す前に画面の取り出しを始めると、最初のコマが古い見た目になる。
+  // 2回目のフレームの頃には、1回目で変えた見た目が画面に反映されている。フレームが来ない場合に備えて上限も置く。
+  painted(): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, 500);
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
+    });
+  },
   // Neovimのカラースキームに合わせる。図は色を埋め込んだ画像なので、描き直さないと古い色のまま残る。
   theme(input: unknown) {
     const next = mergePalette(palette, input);

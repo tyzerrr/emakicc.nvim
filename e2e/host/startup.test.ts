@@ -1,8 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { decodePng, hexToRgb, isPng } from "../png";
-import { CLEAN, killStrays, startHost, type Host } from "./harness";
+import { CLEAN, killStrays, leftoverProcesses, startHost, type Host } from "./harness";
 
 afterAll(killStrays);
+
+// Chrome の補助のプロセスを1つ止めて、本体が終わっても自分では終われない状態にする。
+// 負荷が高いと補助のプロセスの終了が遅れることがあり、それを毎回起こすため。
+function freezeHelper(h: Host): number {
+  const helper = leftoverProcesses(h.tmp).find((l) => l.includes("Helper") && l.includes("--type=renderer"));
+  expect(helper).toBeDefined();
+  const pid = Number(helper!.split(" ")[0]);
+  process.kill(pid, "SIGSTOP");
+  return pid;
+}
 
 const THEME = {
   dark: false, bg: "#e1e2e7", fg: "#3760bf", dim: "#848cb5", card: "#d7dae5", line: "#c9d0e1", border: "#b5c0dd", user: "#d0d5e3",
@@ -112,6 +122,13 @@ describe("終了", () => {
     expect(await h.stop("sigterm")).toEqual(CLEAN);
   });
 
+  test("Chrome の補助のプロセスが終わらずに残っていても、止めてから終わる", async () => {
+    const h = await running();
+    freezeHelper(h);
+
+    expect(await h.stop("quit")).toEqual(CLEAN);
+  });
+
   test("起動の途中で quit が来ても、何も残さず終わる", async () => {
     const h = await startHost();
     h.send({ type: "open", url: "file://" + process.cwd() + "/web/index.html", width: 600, height: 800, dpr: 1 });
@@ -146,6 +163,18 @@ describe("起動の失敗", () => {
 
     const fatal = await h.until(() => h.messages.find((m) => m.type === "fatal"), "致命的なエラーの知らせ");
     expect(fatal.message).toContain("Chrome が終了しました");
+    await h.until(() => h.exited, "ホストの終了");
+    expect(await h.stop()).toEqual({ ...CLEAN, code: 1 });
+  });
+
+  test("Chrome の本体だけが落ちて補助のプロセスが残っても、止めてから終了する", async () => {
+    const h = await startHost();
+    await h.open();
+    freezeHelper(h);
+    const chrome = h.messages.find((m) => m.type === "chrome");
+
+    process.kill(chrome.pid, "SIGKILL");
+
     await h.until(() => h.exited, "ホストの終了");
     expect(await h.stop()).toEqual({ ...CLEAN, code: 1 });
   });

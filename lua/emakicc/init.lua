@@ -1135,6 +1135,8 @@ function M.open(opts)
 				-- ホストが強制終了されたときは、ホストが起動したChromeを片付ける者がいない
 				if chrome then
 					pcall(vim.uv.kill, chrome.pid, "sigkill")
+					-- Chrome は自分専用のプロセスグループで動いている。本体が終わっても残る補助のプロセスもまとめて止める。
+					pcall(vim.uv.kill, -chrome.pid, "sigkill")
 					if vim.fs.basename(chrome.profile):match("^emakicc%-chrome%-") then
 						-- 強制終了した直後は、Chromeの補助のプロセスがまだ書き込んでいることがある。落ち着いてからもう一度消す。
 						for _, delay in ipairs({ 0, 300, 1500 }) do

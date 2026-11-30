@@ -266,7 +266,11 @@ async function handle(msg: any) {
       }
       await host.eval("window.emakicc && emakicc.ready", true);
       // 画面を送り始める前に色を合わせる(既定の色の画面が一瞬見えるのを避ける)
-      if (msg.theme) await setTheme(msg.theme);
+      if (msg.theme) {
+        await setTheme(msg.theme);
+        // 配色に対応していないページ(計測用のダミー画面など)には、待つ手段がない
+        await host.eval("window.emakicc?.painted?.()", true).catch(() => {});
+      }
       await host.startScreencast("png");
       startup.chromeAndPageMs = Math.round(now() - t0);
       if (msg.chat) {
