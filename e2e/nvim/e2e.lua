@@ -274,13 +274,30 @@ function M.idle()
 end
 
 -- 質問して、応答が終わるまで待つ
+-- 質問して、応答が終わるまで待つ。
+-- 待つのは「この質問の文が会話に現れた回数」が増えること。新しいタブを作った直後は、ページがまだ前のタブを
+-- 表示していることがあるので、発言の件数で数えると前のタブの件数を基準にしてしまい、いつまでも追い越せない。
 function M.ask(text)
-	local before = #M.items()
+	local function asked()
+		return #vim.tbl_filter(function(item)
+			return item.cls:find("user", 1, true) ~= nil and item.text == text
+		end, M.items())
+	end
+	local before = asked()
 	emakicc.prompt(text)
 	M.wait(function()
-		return #M.items() > before
+		return asked() > before
 	end, "質問の表示: " .. text)
 	M.idle()
+end
+
+-- 一覧から選ぶ画面(vim.ui.select)が出るまで待つ。一覧はホストから過去の会話を受け取ってから出るので、
+-- 負荷が高いと遅れる。出る前に打った番号は、ふつうのキーとして扱われてしまう。
+function M.wait_picker()
+	return M.wait(function()
+		local mode = vim.api.nvim_get_mode().mode:sub(1, 1)
+		return mode == "c" or mode == "r"
+	end, "一覧の表示", 20000)
 end
 
 -- ---- 知らせ(vim.notify)の記録 ----

@@ -116,19 +116,25 @@ describe("表示領域の大きさ", () => {
   afterAll(async () => { expect(await h.stop()).toEqual(CLEAN); });
 
   const size = async () => { const image = await h.settledFrame(); return [image.width, image.height]; };
+  // Chrome は描き直したときにしかコマを送らないので、負荷が高いと新しい大きさのコマは遅れて届く。
+  // そのコマが届くまで待ってから、落ち着いた後もその大きさのままかを確かめる。
+  const settlesAt = async (width: number, height: number) => {
+    await h.until(() => { const f = h.frames.at(-1); if (!f) return false; const img = decodePng(f.data); return img.width === width && img.height === height; }, `${width}x${height} のコマ`, 15000);
+    expect(await size()).toEqual([width, height]);
+  };
 
   test("大きさを変えると、その大きさのコマが届く", async () => {
     h.send({ type: "resize", width: 350, height: 420, dpr: 1 });
     await h.until(() => h.eval(`innerWidth === 350 && innerHeight === 420`), "ページの大きさ");
 
-    expect(await size()).toEqual([350, 420]);
+    await settlesAt(350, 420);
   });
 
   test("何度も続けて変えても、最後の大きさで落ち着く", async () => {
     for (let i = 0; i < 12; i++) h.send({ type: "resize", width: 300 + i * 20, height: 400 + i * 10, dpr: 1 });
     await h.until(() => h.eval(`innerWidth === 520 && innerHeight === 510`), "ページの大きさ");
 
-    expect(await size()).toEqual([520, 510]);
+    await settlesAt(520, 510);
   });
 
   test("倍率の違う画面へ移っても、端末のマスに合う画素数のコマが届く", async () => {
