@@ -1,11 +1,13 @@
 // Claude Code が流してくるイベント(stream-json)を、画面に出す発言の一覧に組み立てる。
 // 画面にもプロセスにも依存しない純粋なロジックだけを置く。
+import { diffView, fileEdit, type DiffView, type FileEdit } from "./diff";
 
 export type Item =
   | { kind: "user"; text: string }
   | { kind: "text"; text: string; streaming: boolean }
   // children / progress: サブエージェント(Agent / Task)の中で動いたツールと、進み具合
-  | { kind: "tool"; id: string; name: string; input: any; status: "running" | "done" | "error"; result?: string; children?: Child[]; progress?: Progress }
+  // diff: ファイルを書き換えたツールの、会話に出す差分
+  | { kind: "tool"; id: string; name: string; input: any; status: "running" | "done" | "error"; result?: string; children?: Child[]; progress?: Progress; diff?: DiffView }
   | { kind: "permission"; id: string; tool: string; input: any; description?: string; status: PermissionStatus; always?: string }
   | { kind: "error"; text: string }
   // 会話の流れの区切り(/clear や要約)
@@ -46,10 +48,15 @@ export type Conversation = {
   streamedMessages: Set<string>;
   // 許可の確認(要求のID → 発言の位置と、答えるのに必要な元の情報)
   requests: Map<string, { item: number; input: any; suggestions: any[] }>;
+  // 書き換えの前後の中身(ツールのID → 編集)。ファイル全体を持つので、ページには送らない。
+  edits: Map<string, FileEdit>;
 };
 
+// 会話の中に出す差分の行数。これより長いものは Neovim の差分表示で見てもらう。
+const DIFF_ROWS = 20;
+
 export function create(): Conversation {
-  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set(), requests: new Map() };
+  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map() };
 }
 
 export function addUser(c: Conversation, text: string): number[] {
@@ -269,8 +276,9 @@ export function apply(c: Conversation, msg: any): number[] {
     const window = c.model ? msg.modelUsage?.[c.model]?.contextWindow : undefined;
     if (typeof window === "number") c.contextWindow = window;
     // effort は今の値を知らせてくれないので、/effort の結果の文から拾う
-    const effort = typeof msg.result === "string" ? msg.result.match(/^Set effort level to (\w+)/)?.[1] : undefined;
-    if (effort) c.effort = effort;
+    // "auto" はモデルの既定に戻すという意味で、具体的な値は別に聞く
+    const m = typeof msg.result === "string" ? msg.result.match(/^(?:Set effort level to|Effort level set to) (\w+)/) : null;
+    if (m) c.effort = m[1];
     const changed: number[] = cancelPermissions(c);
     c.pending = Math.max(0, c.pending - 1);
     c.busy = c.pending > 0;
@@ -317,6 +325,11 @@ export function apply(c: Conversation, msg: any): number[] {
       item.status = block.is_error ? "error" : "done";
       item.result = resultText(block.content);
       if (!block.is_error) applyTaskTool(c, item, item.result);
+      const edit = block.is_error ? null : fileEdit(item.name, item.input, msg.tool_use_result);
+      if (edit) {
+        c.edits.set(item.id, edit);
+        item.diff = diffView(edit.hunks, DIFF_ROWS);
+      }
       changed.push(i);
     }
     return changed;

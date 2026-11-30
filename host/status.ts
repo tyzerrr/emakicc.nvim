@@ -64,15 +64,16 @@ function readJson(path: string): any {
 }
 
 // Claude Code と同じく、ユーザー・プロジェクト・ローカルの順に読み、後のものが勝つ
-export function readSettings(cwd: string, home: string): { statusLine: string | null; effort: string | null } {
-  let statusLine: string | null = null, effort: string | null = null;
+export function readSettings(cwd: string, home: string): { statusLine: string | null; effort: string | null; model: string | null } {
+  let statusLine: string | null = null, effort: string | null = null, model: string | null = null;
   for (const path of [join(home, ".claude", "settings.json"), join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")]) {
     const s = readJson(path);
     if (!s || typeof s !== "object") continue;
     if (s.statusLine !== undefined) statusLine = s.statusLine?.type === "command" && typeof s.statusLine.command === "string" ? s.statusLine.command : null;
     if (typeof s.effortLevel === "string") effort = s.effortLevel;
+    if (typeof s.model === "string") model = s.model;
   }
-  return { statusLine, effort };
+  return { statusLine, effort, model };
 }
 
 // initialize の models には「既定」という項目も同じモデルを指して並ぶので、それ以外の名前を選ぶ
@@ -80,6 +81,31 @@ export function modelName(models: any[] | undefined, id: string): string {
   const list = Array.isArray(models) ? models : [];
   const found = list.find((m) => m?.value !== "default" && (m?.resolvedModel === id || m?.value === id));
   return typeof found?.displayName === "string" ? found.displayName : id;
+}
+
+// -p では init が最初の質問の後にしか届かないので、それまでは起動時に使われるはずのモデルを出しておく
+export function initialModel(models: any[] | undefined, settingsModel: string | null): string | null {
+  const list = Array.isArray(models) ? models : [];
+  const found = list.find((m) => m?.value === (settingsModel ?? "default"));
+  if (found) return typeof found.resolvedModel === "string" ? found.resolvedModel : found.value;
+  return settingsModel;
+}
+
+// Claude Code は今の effort を知らせないが、/effort status には答える。
+// 会話の中で聞くと記録に残って Claude にも見えるので、別のプロセスで聞く(料金はかからない)。
+export function effortQuery(model: string, effort: string | undefined): string[] {
+  const args = ["-p", "--no-session-persistence", "--settings", JSON.stringify({ disableAllHooks: true }), "--output-format", "json", "--model", model];
+  if (effort) args.push("--effort", effort);
+  return [...args, "/effort status"];
+}
+
+// 答えは "Effort level: auto (currently medium)" や "Current effort level: high (説明)" の形
+export function parseEffortStatus(text: unknown): string | null {
+  if (typeof text !== "string") return null;
+  const current = text.match(/\(currently (\w+)\)/);
+  if (current) return current[1];
+  const level = text.match(/^(?:Current )?effort level: (\w+)/i)?.[1];
+  return level && level !== "auto" ? level : null;
 }
 
 export type RateLimits = Record<string, { used_percentage: number; resets_at: number }>;

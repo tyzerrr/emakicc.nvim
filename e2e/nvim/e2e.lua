@@ -222,6 +222,32 @@ function M.winbar()
 	return wins.input and vim.wo[wins.input].winbar or nil
 end
 
+-- 入力欄の上の行に実際に描かれる文字と、文字ごとの色の名前(書式の %#...# を解いた後のもの)
+function M.winbar_rendered()
+	local wins = M.wins()
+	if not (wins.input and vim.wo[wins.input].winbar ~= "") then
+		return { text = "", groups = {} }
+	end
+	local r = vim.api.nvim_eval_statusline(vim.wo[wins.input].winbar, { winid = wins.input, use_winbar = true, highlights = true })
+	return { text = r.str, groups = r.highlights }
+end
+
+-- 描かれた文字のうち、text の部分に当たっている色の名前
+function M.winbar_group(text)
+	local r = M.winbar_rendered()
+	local at = r.text:find(text, 1, true)
+	if not at then
+		return nil
+	end
+	local group
+	for _, h in ipairs(r.groups) do
+		if h.start <= at - 1 then
+			group = h.group
+		end
+	end
+	return group
+end
+
 local function record_pids()
 	local f = assert(io.open(dir .. "/pids.txt", "a"))
 	for _, pid in ipairs(vim.api.nvim_get_proc_children(vim.fn.getpid())) do

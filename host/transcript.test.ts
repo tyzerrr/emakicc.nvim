@@ -25,6 +25,17 @@ describe("保存されている会話の読み込み", () => {
     ]);
   });
 
+  test("再開した会話でも、編集の差分を出す(記録では toolUseResult という名前で残っている)", () => {
+    const patch = [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+A"] }];
+    const c = loadTranscript([
+      assistant("m1", { type: "tool_use", id: "e1", name: "Edit", input: { file_path: "/repo/f.txt" } }),
+      user([{ type: "tool_result", tool_use_id: "e1", content: "ok", is_error: false }], { toolUseResult: { filePath: "/repo/f.txt", originalFile: "a\n", structuredPatch: patch } }),
+    ]);
+
+    expect((c.items[0] as any).diff.rows).toEqual([{ sign: "-", text: "a", line: 1 }, { sign: "+", text: "A", line: 1 }]);
+    expect(c.edits.get("e1")?.after).toBe("A\n");
+  });
+
   test("読み込んだ直後は応答待ちではない", () => {
     const c = loadTranscript([user("やあ")]);
 

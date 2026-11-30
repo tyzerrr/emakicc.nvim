@@ -1,0 +1,102 @@
+import { describe, expect, test } from "bun:test";
+import { applyPatch, diffView, fileEdit } from "./diff";
+
+// 本物の Claude Code が Edit の結果に付けてくるもの(stream-json の tool_use_result)
+const EDIT_RESULT = {
+  filePath: "/repo/f.txt",
+  oldString: "d\ne",
+  newString: "D\ne",
+  originalFile: "a\nb\nc\nd\ne\nf\ng\n",
+  structuredPatch: [{ oldStart: 1, oldLines: 7, newStart: 1, newLines: 7, lines: [" a", " b", " c", "-d", "+D", " e", " f", " g"] }],
+  userModified: false,
+  replaceAll: false,
+};
+
+describe("差分の当て直し", () => {
+  test("元のファイルに差分を当てて、書き換えた後の中身を作る", () => {
+    expect(applyPatch(EDIT_RESULT.originalFile, EDIT_RESULT.structuredPatch)).toBe("a\nb\nc\nD\ne\nf\ng\n");
+  });
+
+  test("離れた所の複数の変更と、行の追加・削除", () => {
+    const original = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"].join("\n") + "\n";
+    const hunks = [
+      { oldStart: 1, oldLines: 2, newStart: 1, newLines: 3, lines: [" 1", "+1.5", " 2"] },
+      { oldStart: 8, oldLines: 3, newStart: 9, newLines: 2, lines: [" 8", "-9", " 10"] },
+    ];
+    expect(applyPatch(original, hunks)).toBe(["1", "1.5", "2", "3", "4", "5", "6", "7", "8", "10"].join("\n") + "\n");
+  });
+
+  test("末尾に改行がないファイルも、そのまま保つ", () => {
+    expect(applyPatch("a\nb", [{ oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: ["-b", "+B", "\\ No newline at end of file"] }])).toBe("a\nB");
+  });
+});
+
+describe("編集の前後", () => {
+  test("Edit は、元のファイルと差分から前後の中身を作る", () => {
+    expect(fileEdit("Edit", { file_path: "/repo/f.txt" }, EDIT_RESULT)).toEqual({
+      path: "/repo/f.txt", before: EDIT_RESULT.originalFile, after: "a\nb\nc\nD\ne\nf\ng\n", hunks: EDIT_RESULT.structuredPatch,
+    });
+  });
+
+  test("Write で新しく作ったファイルは、前を空にし、全部の行を足した差分にする", () => {
+    const r = { type: "create", filePath: "/repo/new.txt", content: "x\ny", structuredPatch: [], originalFile: null };
+    expect(fileEdit("Write", { file_path: "/repo/new.txt", content: "x\ny" }, r)).toEqual({
+      path: "/repo/new.txt", before: "", after: "x\ny", hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 2, lines: ["+x", "+y"] }],
+    });
+  });
+
+  test("Write で上書きしたファイルは、書いた中身を後にする", () => {
+    const r = { type: "update", filePath: "/repo/f.txt", content: "new\n", originalFile: "old\n", structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-old", "+new"] }] };
+    expect(fileEdit("Write", {}, r)).toEqual({ path: "/repo/f.txt", before: "old\n", after: "new\n", hunks: r.structuredPatch });
+  });
+
+  test("元の中身が分からないときは、差分だけを持つ(前後は比べられない)", () => {
+    const { originalFile: _, ...r } = EDIT_RESULT;
+    expect(fileEdit("Edit", {}, r)).toEqual({ path: "/repo/f.txt", hunks: EDIT_RESULT.structuredPatch });
+  });
+
+  test("ファイルを書き換えないツールや、形の違う結果は扱わない", () => {
+    expect(fileEdit("Read", {}, { type: "text", file: { filePath: "/repo/f.txt", content: "a" } })).toBeNull();
+    expect(fileEdit("Edit", {}, "Error: String not found")).toBeNull();
+    expect(fileEdit("Edit", {}, undefined)).toBeNull();
+  });
+});
+
+describe("会話に出す差分", () => {
+  test("行番号と +/- を付け、足した行数と消した行数を数える", () => {
+    expect(diffView(EDIT_RESULT.structuredPatch, 50)).toEqual({
+      added: 1, removed: 1, hidden: 0,
+      rows: [
+        { sign: " ", text: "a", line: 1 }, { sign: " ", text: "b", line: 2 }, { sign: " ", text: "c", line: 3 },
+        { sign: "-", text: "d", line: 4 }, { sign: "+", text: "D", line: 4 },
+        { sign: " ", text: "e", line: 5 }, { sign: " ", text: "f", line: 6 }, { sign: " ", text: "g", line: 7 },
+      ],
+    });
+  });
+
+  test("離れた変更の間には区切りを入れる", () => {
+    const view = diffView([
+      { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+A"] },
+      { oldStart: 20, oldLines: 1, newStart: 20, newLines: 1, lines: ["-t", "+T"] },
+    ], 50);
+    expect(view.rows).toEqual([
+      { sign: "-", text: "a", line: 1 }, { sign: "+", text: "A", line: 1 },
+      { sign: "gap" },
+      { sign: "-", text: "t", line: 20 }, { sign: "+", text: "T", line: 20 },
+    ]);
+  });
+
+  test("長い差分は先頭だけにして、省いた行数を数える(数は全体のもの)", () => {
+    const lines = Array.from({ length: 30 }, (_, i) => `+line ${i + 1}`);
+    const view = diffView([{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 30, lines }], 12);
+    expect(view.rows.length).toBe(12);
+    expect(view.rows[11]).toEqual({ sign: "+", text: "line 12", line: 12 });
+    expect(view.hidden).toBe(18);
+    expect(view.added).toBe(30);
+  });
+
+  test("「改行がない」印は行として出さない", () => {
+    const view = diffView([{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-b", "+B", "\\ No newline at end of file"] }], 50);
+    expect(view.rows).toEqual([{ sign: "-", text: "b", line: 1 }, { sign: "+", text: "B", line: 1 }]);
+  });
+});

@@ -539,4 +539,49 @@ describe("状態表示の材料", () => {
 
     expect(c.effort).toBe("high");
   });
+
+  test("/effort auto なら、/effort で選んだ値を忘れる(モデルの既定に戻る)", () => {
+    const c = create();
+    addUser(c, "/effort high");
+    apply(c, { type: "result", subtype: "success", result: "Set effort level to high (this session only)" });
+    addUser(c, "/effort auto");
+
+    apply(c, { type: "result", subtype: "success", result: "Effort level set to auto (this session only)" });
+
+    expect(c.effort).toBe("auto");
+  });
+});
+
+describe("編集の差分", () => {
+  const toolUse = (id: string, name: string, input: any) => ({ type: "assistant", message: { id: "m-" + id, content: [{ type: "tool_use", id, name, input }] }, parent_tool_use_id: null });
+  const toolResult = (id: string, content: string, toolUseResult: any, is_error = false) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] }, parent_tool_use_id: null, tool_use_result: toolUseResult });
+  const EDIT = {
+    filePath: "/repo/f.txt", oldString: "b", newString: "B", originalFile: "a\nb\nc\n",
+    structuredPatch: [{ oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines: [" a", "-b", "+B", " c"] }],
+  };
+
+  test("Edit が終わったら、ツールの行に差分を付け、Neovim で比べるための前後の中身を覚える", () => {
+    const c = create();
+    apply(c, toolUse("e1", "Edit", { file_path: "/repo/f.txt", old_string: "b", new_string: "B" }));
+
+    const changed = apply(c, toolResult("e1", "The file has been updated.", EDIT));
+
+    expect(changed).toEqual([0]);
+    expect(c.items[0]).toMatchObject({ kind: "tool", status: "done", diff: {
+      added: 1, removed: 1, hidden: 0,
+      rows: [{ sign: " ", text: "a", line: 1 }, { sign: "-", text: "b", line: 2 }, { sign: "+", text: "B", line: 2 }, { sign: " ", text: "c", line: 3 }],
+    } });
+    expect(c.edits.get("e1")).toEqual({ path: "/repo/f.txt", before: "a\nb\nc\n", after: "a\nB\nc\n", hunks: EDIT.structuredPatch });
+  });
+
+  test("失敗した編集や、ファイルを書き換えないツールには付けない", () => {
+    const c = create();
+    apply(c, toolUse("e1", "Edit", { file_path: "/repo/f.txt" }));
+    apply(c, toolResult("e1", "String not found", "Error: String to replace not found in file.", true));
+    apply(c, toolUse("r1", "Read", { file_path: "/repo/f.txt" }));
+    apply(c, toolResult("r1", "a", { type: "text", file: { filePath: "/repo/f.txt", content: "a" } }));
+
+    expect(c.items.map((i: any) => i.diff)).toEqual([undefined, undefined]);
+    expect(c.edits.size).toBe(0);
+  });
 });

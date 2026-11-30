@@ -73,6 +73,19 @@
   .tool .child .name { font-weight:500; }
   .tool .child.is-done .mark { color:var(--ok); } .tool .child.is-error .mark { color:var(--err); }
   .tool .more, .tool .progress { font-size:11px; opacity:.8; }
+  .tool .stat { font-family:"JetBrains Mono","SF Mono",Menlo,monospace; font-size:11.5px; white-space:nowrap; }
+  .tool .stat .added { color:var(--ok); } .tool .stat .removed { color:var(--err); }
+  .tool .diff { margin:4px 0 6px 1.6em; padding:4px 0; background:var(--bg); border:1px solid var(--line); border-radius:6px; font:12px/1.5 "JetBrains Mono","SF Mono",Menlo,monospace; color:var(--fg); overflow:hidden; }
+  .tool .diff .row { display:flex; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .tool .diff .ln { flex:none; min-width:3.2em; padding-right:8px; text-align:right; color:var(--dim); user-select:none; }
+  .tool .diff .code { flex:1; padding-right:8px; }
+  .tool .diff .code::before { display:inline-block; width:1.4em; color:var(--dim); content:" "; }
+  .tool .diff .row.add { background:color-mix(in srgb, var(--ok) 14%, transparent); }
+  .tool .diff .row.add .code::before { content:"+"; color:var(--ok); }
+  .tool .diff .row.del { background:color-mix(in srgb, var(--err) 14%, transparent); }
+  .tool .diff .row.del .code::before { content:"-"; color:var(--err); }
+  .tool .diff .row.gap .code::before { content:"⋯"; }
+  .tool .diff .hidden { padding:2px 10px 0; color:var(--dim); font-size:11px; }
   .tool .result { font-family:"JetBrains Mono","SF Mono",Menlo,monospace; font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:5.2em; overflow:hidden; margin-left:1.6em; opacity:.8; }
   .permission.pending { border:1px solid var(--warn); border-radius:10px; background:var(--card); padding:10px 14px; margin:12px 0; }
   .permission .head { display:flex; gap:6px; align-items:baseline; }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { modelName, parseAnsi, rateLimits, readSettings, statusInput } from "./status";
+import { effortQuery, initialModel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput } from "./status";
 
 describe("ANSI の色付き文字の読み取り", () => {
   test("色の指定ごとに区切り、24bit・256色・16色・太字を読む", () => {
@@ -27,19 +27,19 @@ describe("設定の読み取り", () => {
     const home = mkdtempSync(join(tmpdir(), "emk-status-")), cwd = join(home, "proj");
     mkdirSync(join(home, ".claude"), { recursive: true });
     mkdirSync(join(cwd, ".claude"), { recursive: true });
-    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "user.sh" }, effortLevel: "high" }));
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "user.sh" }, effortLevel: "high", model: "opus" }));
     writeFileSync(join(cwd, ".claude", "settings.local.json"), JSON.stringify({ statusLine: { type: "command", command: "local.sh" } }));
 
-    expect(readSettings(cwd, home)).toEqual({ statusLine: "local.sh", effort: "high" });
+    expect(readSettings(cwd, home)).toEqual({ statusLine: "local.sh", effort: "high", model: "opus" });
   });
 
   test("ファイルがない・壊れている・形が違うときは無しとして扱う", () => {
     const home = mkdtempSync(join(tmpdir(), "emk-status-"));
     mkdirSync(join(home, ".claude"));
     writeFileSync(join(home, ".claude", "settings.json"), "{ broken");
-    expect(readSettings(join(home, "none"), home)).toEqual({ statusLine: null, effort: null });
+    expect(readSettings(join(home, "none"), home)).toEqual({ statusLine: null, effort: null, model: null });
     writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "static" } }));
-    expect(readSettings(join(home, "none"), home)).toEqual({ statusLine: null, effort: null });
+    expect(readSettings(join(home, "none"), home)).toEqual({ statusLine: null, effort: null, model: null });
   });
 });
 
@@ -53,6 +53,13 @@ describe("モデルの表示名", () => {
   test("既定(default)ではない項目の名前を使う", () => {
     expect(modelName(models, "claude-opus-5-5")).toBe("Opus 5.5");
     expect(modelName(models, "claude-opus-4-8")).toBe("Opus 4.8");
+  });
+
+  test("最初の質問の前(init が届く前)のモデルは、設定の model か、一覧の既定から決める", () => {
+    expect(initialModel(models, null)).toBe("claude-opus-5-5");
+    expect(initialModel(models, "claude-opus-4-8")).toBe("claude-opus-4-8");
+    expect(initialModel([...models, { value: "sonnet", resolvedModel: "claude-sonnet-5-5" }], "sonnet")).toBe("claude-sonnet-5-5");
+    expect(initialModel(undefined, null)).toBeNull();
   });
 
   test("一覧にないモデルは ID のまま", () => {
@@ -91,5 +98,27 @@ describe("statusLine に渡す情報", () => {
 
   test("まだ分からない値は入れない", () => {
     expect(statusInput({ cwd: "/w" })).toEqual({ cwd: "/w", workspace: { current_dir: "/w", project_dir: "/w" }, rate_limits: {} });
+  });
+});
+
+describe("今の effort の問い合わせ", () => {
+  test("/effort status の答えから、今使われている値を読む", () => {
+    expect(parseEffortStatus("Effort level: auto (currently medium)")).toBe("medium");
+    expect(parseEffortStatus("Current effort level: high (Comprehensive implementation with extensive testing)")).toBe("high");
+    expect(parseEffortStatus("Effort level: xhigh")).toBe("xhigh");
+  });
+
+  test("値が書かれていない答えや、知らない形の答えは、分からないとする", () => {
+    expect(parseEffortStatus("Effort level: auto")).toBeNull();
+    expect(parseEffortStatus("Unknown command: /effort")).toBeNull();
+    expect(parseEffortStatus(undefined)).toBeNull();
+  });
+
+  test("会話とは別に、記録を残さずフックも動かさないプロセスで聞く(同じモデルと、起動時に渡した effort で)", () => {
+    expect(effortQuery("claude-opus-5-5", undefined)).toEqual([
+      "-p", "--no-session-persistence", "--settings", '{"disableAllHooks":true}', "--output-format", "json", "--model", "claude-opus-5-5", "/effort status",
+    ]);
+    expect(effortQuery("claude-opus-5-5", "high")).toContain("--effort");
+    expect(effortQuery("claude-opus-5-5", "high").slice(-3)).toEqual(["--effort", "high", "/effort status"]);
   });
 });

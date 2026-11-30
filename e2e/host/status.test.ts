@@ -31,7 +31,7 @@ describe("状態表示", () => {
   let script: string;
   beforeAll(async () => {
     h = await startHost();
-    script = configure(h, { effortLevel: "medium" });
+    script = configure(h, {});
     await h.open();
   });
   afterAll(async () => { expect(await h.stop()).toEqual(CLEAN); });
@@ -68,14 +68,29 @@ describe("状態表示", () => {
     expect(input.transcript_path).toEndWith(`${input.session_id}.jsonl`);
   });
 
-  test("/effort と /model で変えたら、表示も変える", async () => {
+  test("/effort と /model で変えたら、表示も変える(モデルを変えたら、そのモデルの effort を聞き直す)", async () => {
     const tab = await h.tab();
     await h.ask(tab, "こんにちは");
     await h.ask(tab, "/effort high");
     await h.until(() => lastStatus(tab)?.effort === "high", "effort の更新");
 
+    await h.ask(tab, "/effort auto");
+    await h.until(() => lastStatus(tab)?.effort === "medium", "モデルの既定に戻る");
+
     await h.ask(tab, "/model fake2");
-    await h.until(() => lastStatus(tab)?.model === "Fake 2", "モデルの更新");
+    await h.until(() => lastStatus(tab)?.model === "Fake 2" && lastStatus(tab)?.effort === "xhigh", "モデルと effort の更新");
+  });
+
+  test("effort は会話とは別のプロセスで聞き、会話の記録は増やさない", async () => {
+    const before = h.claudeLog().filter((e) => e.event === "effort-status").length;
+    const tab = await h.tab();
+    await h.until(() => lastStatus(tab)?.effort === "medium", "質問する前から effort を出す");
+
+    const asked = h.claudeLog().filter((e) => e.event === "effort-status");
+    // 同じ条件の問い合わせは、ほかのタブの答えを使い回す
+    expect(asked.length).toBe(before);
+    const prompts = h.claudeLog().filter((e) => e.event === "prompt").map((e) => e.text);
+    expect(prompts).not.toContain("/effort status");
   });
 });
 
@@ -84,12 +99,13 @@ describe("statusLine を設定していないとき", () => {
   beforeAll(async () => { h = await startHost(); await h.open(); });
   afterAll(async () => { expect(await h.stop()).toEqual(CLEAN); });
 
-  test("statusLine の行は送らず、モードとモデルだけを送る(effort は分からない)", async () => {
+  test("statusLine の行は送らず、モード・effort・モデルだけを送る", async () => {
     const tab = await h.tab();
-    await h.ask(tab, "こんにちは");
 
-    await h.until(() => h.messages.some((m) => m.type === "status" && m.tab === tab && m.model === "Fake 1"), "状態");
+    // 最初の質問の前でも、起動時のモード・既定のモデル・そのモデルの effort が分かる
+    await h.until(() => h.messages.some((m) => m.type === "status" && m.tab === tab && m.effort === "medium"), "状態");
     const status = h.messages.filter((m) => m.type === "status" && m.tab === tab).at(-1);
-    expect(status).toEqual({ type: "status", tab, mode: "default", effort: null, model: "Fake 1", lines: null });
+    expect(status).toEqual({ type: "status", tab, mode: "default", effort: "medium", model: "Fake 1", lines: null });
+    expect(h.claudeLog().find((e) => e.event === "effort-status").argv).toContain("fake-claude-1");
   });
 });
