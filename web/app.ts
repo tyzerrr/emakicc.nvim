@@ -167,7 +167,10 @@ function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown)
   el.querySelectorAll<HTMLAnchorElement>("a").forEach((a) => {
     const href = a.getAttribute("href") ?? "";
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(href) || /^mailto:/i.test(href)) return;
-    const ref = parseFileRef(href);
+    // リンク先は符号化されている(日本語や空白が %E8… や %20 になる)ので、戻してから読む
+    let decoded = href;
+    try { decoded = decodeURIComponent(href); } catch { /* 壊れた符号はそのまま読ませ、場所としては扱われない */ }
+    const ref = parseFileRef(decoded);
     if (ref) markRef(a, ref);
   });
   return el;
@@ -314,6 +317,8 @@ function clearHints() {
 // 表示中の会話の、いま画面に見えているファイルの場所に目印を重ね、(目印, 場所)の一覧を返す
 function showHints(): (FileRef & { label: string })[] {
   clearHints();
+  // 拡大ビューアが会話を覆っている間は、どの場所も見えていない
+  if (viewer.isOpen()) return [];
   if (!hintLayer) {
     hintLayer = document.createElement("div");
     hintLayer.id = "hints";

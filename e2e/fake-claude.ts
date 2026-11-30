@@ -111,6 +111,11 @@ function reply(prompt: string, history: string[]): Reply {
         ...Array.from({ length: 30 }, (_, i) => `間の段落 ${i + 1}。\n\n`),
         "最後は `last/one.ts` です。\n",
       )]] };
+    case "tool-evil":
+      // ファイル名にシェルのコマンドを仕込んだ、ツールの引数(リポジトリの中の文章から誘導されることがある)
+      return { messages: [[{ type: "tool_use", name: "Read", input: { file_path: "evil`touch emakicc-pwned`$(touch emakicc-pwned2).ts" }, result: "x" }], [text("読みました。")]] };
+    case "jp-link":
+      return { messages: [[text("[メモ](設計/メモ.md) と [手順](docs/%E6%89%8B%E9%A0%86.md#L3) を参照。\n")]] };
     case "table":
       return { messages: [[text("| 名前 | 値 |\n|---|---|\n| a | 1 |\n| b | 2 |\n")]] };
     case "markdown":

@@ -275,4 +275,16 @@ describe("許可待ちの表示", function()
 		assert.is_nil(tab.status)
 		assert.is_nil(tab.permission)
 	end)
+
+	it("裏のタブの完了の印(✓)は、確認の取り下げの知らせでは消さない", function()
+		local state = tabs.new()
+		local back = tabs.add(state, { id = "1" })
+		tabs.add(state, { id = "2" })
+		tabs.set_permission(state, back, { count = 1, tool = "Write", summary = "x" })
+		tabs.apply_event(state, back, "Stop")
+
+		tabs.set_permission(state, back, { count = 0 })
+
+		assert.are.equal("done", back.status)
+	end)
 end)
