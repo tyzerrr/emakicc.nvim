@@ -7,6 +7,7 @@ import { splitBlocks, type Block } from "./blocks";
 import { createViewer } from "./viewer-ui";
 import { permissionDetail } from "./permission";
 import { codeText, lastResponse } from "./copy";
+import { parseFileRef, type FileRef } from "./fileref";
 import { cssVariables, DEFAULT_PALETTE, mergePalette, mermaidConfig, type Palette } from "./theme";
 import type { Item } from "../host/conversation";
 
@@ -157,8 +158,35 @@ function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown)
     pre.replaceWith(box);
     box.append(pre, copyButton(() => codeText(pre.textContent ?? "")));
   });
+  // 文中のコード(`host/main.ts:42` など)とリンクのうち、ファイルの場所であるものは、押して Neovim で開けるようにする
+  el.querySelectorAll<HTMLElement>("code").forEach((code) => {
+    if (code.closest("pre")) return;
+    const ref = parseFileRef(code.textContent ?? "");
+    if (ref) markRef(code, ref);
+  });
+  el.querySelectorAll<HTMLAnchorElement>("a").forEach((a) => {
+    const href = a.getAttribute("href") ?? "";
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(href) || /^mailto:/i.test(href)) return;
+    const ref = parseFileRef(href);
+    if (ref) markRef(a, ref);
+  });
   return el;
 }
+
+// 押すと Neovim で開ける印を付ける(場所は data 属性に持たせる)
+function markRef(el: HTMLElement, ref: FileRef) {
+  el.classList.add("fileref");
+  el.dataset.path = ref.path;
+  if (ref.line) el.dataset.line = String(ref.line);
+  if (ref.col) el.dataset.col = String(ref.col);
+  el.title = "Neovim で開く";
+}
+
+const refOf = (el: HTMLElement) => ({
+  path: el.dataset.path!,
+  line: el.dataset.line ? Number(el.dataset.line) : undefined,
+  col: el.dataset.col ? Number(el.dataset.col) : undefined,
+});
 
 // Neovimのレジスタへコピーするボタン。押したことが分かるよう、少しの間だけ表示を変える。
 function copyButton(getText: () => string): HTMLButtonElement {
@@ -208,7 +236,9 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   el.innerHTML = `<div class="head"><span class="mark"></span><span class="name"></span><span class="summary"></span></div>`;
   el.querySelector(".mark")!.textContent = item.status === "done" ? "✓" : item.status === "error" ? "✗" : "…";
   el.querySelector(".name")!.textContent = item.name;
-  el.querySelector(".summary")!.textContent = toolSummary(item);
+  const summary = el.querySelector<HTMLElement>(".summary")!;
+  summary.textContent = toolSummary(item);
+  if (typeof item.input?.file_path === "string") markRef(summary, { path: item.input.file_path });
   if (item.result && item.status === "error") {
     const r = document.createElement("div");
     r.className = "result";
@@ -239,6 +269,7 @@ function renderPermission(tabId: string, el: HTMLElement, item: Extract<Item, { 
     const t = document.createElement("div");
     t.className = "path";
     t.textContent = detail.title;
+    markRef(t, { path: detail.title });
     box.appendChild(t);
   }
   for (const row of detail.rows) {
@@ -260,6 +291,51 @@ function renderPermission(tabId: string, el: HTMLElement, item: Extract<Item, { 
 // ページからホスト(そしてNeovim)へ知らせる。分割ウィンドウを広げるなど、ページの外の動作に使う。
 const notify = (message: unknown) => (window as any).emakiccNotify?.(JSON.stringify(message));
 const viewer = createViewer((open) => notify({ event: "viewer", open }));
+
+// ファイルの場所は Neovim で開く。リンクは、ここで開くとこのページが別のページに変わってしまうので、
+// ページはそのままにして、Webのリンクだけを Neovim 経由でブラウザに開かせる。
+chat.addEventListener("click", (e) => {
+  const target = e.target as HTMLElement;
+  const ref = target.closest<HTMLElement>(".fileref");
+  const link = target.closest<HTMLAnchorElement>("a");
+  if (link) e.preventDefault();
+  if (ref) notify({ event: "open", ...refOf(ref) });
+  else if (link && /^https?:\/\//i.test(link.href)) notify({ event: "link", url: link.href });
+});
+
+// ---- キーで開くための目印(Vimium のように、見えている場所に1文字ずつ重ねる) ----
+const HINT_KEYS = "sdweutpcmvbx";
+let hintLayer: HTMLElement | null = null;
+
+function clearHints() {
+  hintLayer?.replaceChildren();
+}
+
+// 表示中の会話の、いま画面に見えているファイルの場所に目印を重ね、(目印, 場所)の一覧を返す
+function showHints(): (FileRef & { label: string })[] {
+  clearHints();
+  if (!hintLayer) {
+    hintLayer = document.createElement("div");
+    hintLayer.id = "hints";
+    document.body.appendChild(hintLayer);
+  }
+  const found: (FileRef & { label: string })[] = [];
+  for (const el of tabOf(activeTab).root.querySelectorAll<HTMLElement>(".fileref")) {
+    if (found.length >= HINT_KEYS.length) break;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.bottom <= 0 || r.top >= window.innerHeight) continue;
+    const label = HINT_KEYS[found.length];
+    const badge = document.createElement("span");
+    badge.className = "hint";
+    badge.textContent = label;
+    // 場所の文字に被らないよう、少し左(行頭なら左端)の、行の中央に置く
+    badge.style.left = `${Math.max(0, r.left - 19)}px`;
+    badge.style.top = `${Math.max(0, r.top + r.height / 2 - 9)}px`;
+    hintLayer.appendChild(badge);
+    found.push({ label, ...refOf(el) });
+  }
+  return found;
+}
 
 // 画面の中央にいちばん近い図を返す(キー操作で拡大するときの対象)。裏に隠れている会話の図は対象にしない。
 function nearestDiagram(): SVGSVGElement | null {
@@ -396,6 +472,8 @@ const emakicc = {
     return viewer.isOpen();
   },
   closeViewer: () => viewer.close(),
+  fileRefs: showHints,
+  clearHints,
   // 画面の中央にいちばん近いコードブロック(mermaidの図なら、その元の記述)。キー操作でのコピーの対象。
   codeBlock(): string | null { return nearestCode(); },
   // 最後の質問に対する、Claudeの応答(markdownのまま)

@@ -17,6 +17,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Rendered responses.** Markdown, highlighted code, tables and mermaid diagrams. A diagram is drawn while it is still streaming and grows line by line.
 - **Zoom viewer for diagrams.** Open any diagram in a full-width viewer, then pan and zoom with the trackpad, the mouse or the keyboard. A minimap shows where you are.
 - **Sessions as tabs.** Start a new conversation, resume a past one from a list, or fork the current one into a new tab that keeps its context.
+- **Open files from the conversation.** A path such as `host/main.ts:42` in a response opens in your editor at that line, by click or by a Vimium-style key hint.
 - **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
 - **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
 - **Editor integration.** Send the visual selection to the prompt as `@file#L3-5`.
@@ -92,6 +93,19 @@ Past conversations are the ones Claude Code saved for the current working direct
 | Pane | `f` | Toggle between full width and the normal width |
 | Over the pane | Trackpad or wheel | Scroll, wherever the focus is |
 | Both | `q` | Hide the pane |
+
+### Opening files and links
+
+A path in the conversation is underlined when it looks like a file: inline code or a link such as `host/main.ts`, `host/main.ts:42`, `host/main.ts:42:7`, `host/main.ts#L42-50` or `@host/main.ts#L42`, and the file shown on a tool line or in a permission card. Relative paths are taken from the directory Neovim started in.
+
+| Where | Key | What it does |
+|---|---|---|
+| Prompt or pane (normal mode) | `gf` | Label every path in view with a letter, then press the letter to open it. If only one is in view it opens at once. `<Esc>` cancels. |
+| The path | Click | Open it |
+| Anywhere | `:EmakiccFollow` | Same as `gf`, for use from an editor window |
+| A web link | Click | Open it in your default browser |
+
+The file opens in the editor window you are in, or the one you were in before, and the cursor goes to the line. If the pane is the only window, a new window is made on the left. A path that does not exist gives a notification.
 
 ### Copying
 
@@ -213,6 +227,7 @@ Waiting time is dominated by Claude Code itself. In a comparison across five kin
 
 - **Claude cannot ask multiple-choice questions or ask you to approve a plan.** Permission prompts work, but the `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` tools have no screen yet, so they are turned off.
 - **The conversation is an image.** You cannot select its text or search it with Neovim. Code blocks and responses can be copied (see "Copying").
+- **Only paths in inline code or links are clickable.** A path written as plain text in a sentence is not detected, and only well-known file extensions count.
 - **Mouse precision is one cell.** Terminals report the pointer position in cells, so dragging moves in steps of one cell.
 - **Narrow panes shrink wide diagrams.** Use `f` or the zoom viewer.
 - **Not tried on Linux or inside tmux.**
