@@ -20,6 +20,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Open files from the conversation.** A path such as `host/main.ts:42` in a response opens in your editor at that line, by click or by a Vimium-style key hint.
 - **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
 - **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
+- **Search the conversation.** Press `/` in the pane to search, then `n` / `N` to move between matches.
 - **Status line.** Your Claude Code `statusLine` appears under the prompt with its colors, and the bar above the prompt shows the permission mode, the effort level and the model.
 - **Subagent progress.** While a subagent (the Agent tool) runs, its row lists the tools it uses and shows what it is doing, how many tools it has used and for how long.
 - **Task list.** When Claude keeps a task list, it stays pinned at the bottom of the pane with a mark for each item's state.
@@ -125,6 +126,16 @@ A path in the conversation is underlined when it looks like a file: inline code 
 | A web link | Click | Open it in your default browser |
 
 The file opens in the editor window you are in, or the one you were in before, and the cursor goes to the line. If the pane is the only window, a new window is made on the left. A path that does not exist gives a notification.
+
+### Searching
+
+| Where | Key | What it does |
+|---|---|---|
+| Pane | `/` | Ask for a word, highlight every match and jump to the first one below the top of the view |
+| Pane | `n` / `N` | Next / previous match (wraps around). While a permission prompt waits, `n` still denies. |
+| Anywhere | `:EmakiccSearch [word]` | Same as `/`, from any window |
+
+A notice shows which match you are on, such as 検索 2/11. The search ignores case unless the word has a capital letter (like Vim's `smartcase`). Text inside diagrams is not searched. Switching tabs clears the highlights.
 
 ### Copying
 
@@ -264,7 +275,7 @@ Waiting time is dominated by Claude Code itself. In a comparison across five kin
 ## Limitations
 
 - **Claude cannot ask multiple-choice questions or ask you to approve a plan.** Permission prompts work, but the `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` tools have no screen yet, so they are turned off.
-- **The conversation is an image.** You cannot select its text or search it with Neovim. Code blocks and responses can be copied (see "Copying").
+- **The conversation is an image.** You cannot select its text with Neovim. Code blocks and responses can be copied (see "Copying"), and the text can be searched (see "Searching").
 - **Only paths in inline code or links are clickable.** A path written as plain text in a sentence is not detected, and only well-known file extensions count.
 - **Mouse precision is one cell.** Terminals report the pointer position in cells, so dragging moves in steps of one cell.
 - **Narrow panes shrink wide diagrams.** Use `f` or the zoom viewer.

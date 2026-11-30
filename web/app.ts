@@ -12,6 +12,7 @@ import { cssVariables, DEFAULT_PALETTE, mergePalette, mermaidConfig, type Palett
 import type { Item, Task } from "../host/conversation";
 import { taskPanel } from "./tasks";
 import { subagentView, toolSummary } from "./tools";
+import { findMatches, firstIndex, step } from "./search";
 
 function configureMermaid(palette: Palette | null) {
   // モデルの出力をそのままHTMLにするので、スクリプトを実行できる要素は通さない
@@ -282,6 +283,64 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
 
 const RESOLVED = { allowed: "✓ 許可しました", always: "✓ 今後も許可しました", denied: "✗ 拒否しました", cancelled: "— 取り下げられました" } as const;
 
+// ---- 会話の中の検索 ----
+// 一致した所は CSS の Highlight で色を付ける(文書を書き換えないので、描画中の発言や図を壊さない)
+let searching: { query: string; ranges: Range[]; current: number } | null = null;
+
+function searchRanges(query: string): Range[] {
+  const root = tabs.get(activeTab)?.root;
+  if (!root) return [];
+  const nodes: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    // 図の中の文字は画像の一部で、位置へ移っても読めないので探さない
+    acceptNode: (n) => (n.parentElement?.closest("svg, .copy, .expand") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+  return findMatches(nodes.map((n) => n.data), query).map((m) => {
+    const r = document.createRange();
+    r.setStart(nodes[m.node], m.start);
+    r.setEnd(nodes[m.node], m.end);
+    return r;
+  });
+}
+
+function showSearch() {
+  const all = (CSS as any).highlights;
+  if (!all) return { count: 0, index: 0 };
+  if (!searching || !searching.ranges.length) {
+    all.delete("emakicc-search");
+    all.delete("emakicc-search-current");
+    return { count: 0, index: 0 };
+  }
+  const { ranges, current } = searching;
+  all.set("emakicc-search", new (window as any).Highlight(...ranges));
+  all.set("emakicc-search-current", new (window as any).Highlight(ranges[current]));
+  const rect = ranges[current].getBoundingClientRect();
+  window.scrollTo(0, window.scrollY + rect.top - window.innerHeight / 2);
+  return { count: ranges.length, index: current + 1 };
+}
+
+function search(query: string) {
+  viewer.close();
+  const ranges = searchRanges(query);
+  const tops = ranges.map((r) => r.getBoundingClientRect().top + window.scrollY);
+  searching = { query, ranges, current: firstIndex(tops, window.scrollY) };
+  return showSearch();
+}
+
+// 応答が流れている間に文字が増えることがあるので、移るたびに探し直す
+function searchNext(dir: 1 | -1) {
+  if (!searching) return { count: 0, index: 0 };
+  const ranges = searchRanges(searching.query);
+  searching = { query: searching.query, ranges, current: step(ranges.length, Math.min(searching.current, ranges.length - 1), dir) };
+  return showSearch();
+}
+
+function clearSearch() {
+  searching = null;
+  showSearch();
+}
+
 // やることリストは会話の流れとは別に、画面の下に固定して出す(長い応答の途中でも進み具合が見える)
 function renderTasks() {
   const el = document.getElementById("tasks")!;
@@ -494,6 +553,7 @@ const emakicc = {
     clearInterval(busyTimer);
     showBusy();
     if (to.busy) busyTimer = setInterval(showBusy, 1000);
+    clearSearch();
     renderTasks();
     if (to.stick) toBottom(); else window.scrollTo(0, to.scrollY);
   },
@@ -548,6 +608,9 @@ const emakicc = {
   closeViewer: () => viewer.close(),
   fileRefs: showHints,
   clearHints,
+  search,
+  searchNext,
+  clearSearch,
   // 画面の中央にいちばん近いコードブロック(mermaidの図なら、その元の記述)。キー操作でのコピーの対象。
   codeBlock(): string | null { return nearestCode(); },
   // 最後の質問に対する、Claudeの応答(markdownのまま)
