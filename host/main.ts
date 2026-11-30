@@ -102,6 +102,8 @@ type Session = {
   lastActivity: string | null;
   // Neovimに知らせた、答え待ちの確認(要求IDを連ねたもの)
   lastPermissions: string;
+  // ページに送った、やることリストの版
+  lastTasks: number;
   pendingRecvAt?: number;
   pendingVisual: boolean;
   turn: TurnRecord | null;
@@ -118,7 +120,7 @@ async function flush(s: Session) {
   if (s.flushing) return;
   s.flushing = true;
   const c = s.conversation;
-  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity || s.lastPermissions !== pendingPermissions(c).join())) {
+  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity || s.lastPermissions !== pendingPermissions(c).join() || s.lastTasks !== c.tasksVersion)) {
     const indexes = [...s.dirty].sort((a, b) => a - b);
     s.dirty.clear();
     let update: Update | null = null;
@@ -130,6 +132,10 @@ async function flush(s: Session) {
     s.pendingVisual = false;
     const tab = JSON.stringify(s.tab);
     const calls = indexes.map((i) => `emakicc.set(${tab}, ${i}, ${JSON.stringify(c.items[i])})`);
+    if (s.lastTasks !== c.tasksVersion) {
+      s.lastTasks = c.tasksVersion;
+      calls.push(`emakicc.tasks(${tab}, ${JSON.stringify(c.tasks)})`);
+    }
     if (s.lastBusy !== c.busy || s.lastActivity !== c.activity) {
       const busyChanged = s.lastBusy !== c.busy;
       s.lastBusy = c.busy;
@@ -184,7 +190,7 @@ function newSession(msg: { tab: string; sessionId?: string; resume?: string; for
   if (!chat || sessions.has(msg.tab)) return;
   const conversation = msg.loadFrom ? loadTranscript(readTranscript(chat.cwd, msg.loadFrom)) : create();
   const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt, permissionMode: chat.permissionMode });
-  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, lastPermissions: "", pendingVisual: false, turn: null, closed: false };
+  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, lastPermissions: "", lastTasks: 0, pendingVisual: false, turn: null, closed: false };
   sessions.set(msg.tab, s);
   claude.onSpawn = () => { startup.claudeSpawnAt ??= now(); };
   claude.onEvent = (event) => onClaudeEvent(s, event);

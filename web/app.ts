@@ -9,7 +9,8 @@ import { permissionDetail } from "./permission";
 import { codeText, lastResponse } from "./copy";
 import { parseFileRef, type FileRef } from "./fileref";
 import { cssVariables, DEFAULT_PALETTE, mergePalette, mermaidConfig, type Palette } from "./theme";
-import type { Item } from "../host/conversation";
+import type { Item, Task } from "../host/conversation";
+import { taskPanel, taskToolSummary } from "./tasks";
 
 function configureMermaid(palette: Palette | null) {
   // モデルの出力をそのままHTMLにするので、スクリプトを実行できる要素は通さない
@@ -37,6 +38,7 @@ type Tab = {
   // 表示していない間のスクロール位置。stick は「末尾に張り付いていたか」。
   scrollY: number;
   stick: boolean;
+  tasks: Task[];
 };
 const tabs = new Map<string, Tab>();
 let activeTab = "1";
@@ -48,7 +50,7 @@ function tabOf(id: string): Tab {
     root.className = "conv";
     root.hidden = id !== activeTab;
     chat.appendChild(root);
-    t = { root, els: [], rendered: new Map(), items: [], busy: false, activity: null, busySince: 0, scrollY: 0, stick: true };
+    t = { root, els: [], rendered: new Map(), items: [], busy: false, activity: null, busySince: 0, scrollY: 0, stick: true, tasks: [] };
     tabs.set(id, t);
   }
   return t;
@@ -230,6 +232,8 @@ function renderText(tab: Tab, i: number, el: HTMLElement, item: Extract<Item, { 
 
 function toolSummary(item: Extract<Item, { kind: "tool" }>): string {
   const input = item.input ?? {};
+  const task = taskToolSummary(item.name, input);
+  if (task !== null) return task;
   const v = input.command ?? input.file_path ?? input.pattern ?? input.path ?? input.url ?? input.query ?? input.description ?? input.prompt;
   return typeof v === "string" ? v : Object.keys(input).length ? JSON.stringify(input) : "";
 }
@@ -251,6 +255,31 @@ function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
 }
 
 const RESOLVED = { allowed: "✓ 許可しました", always: "✓ 今後も許可しました", denied: "✗ 拒否しました", cancelled: "— 取り下げられました" } as const;
+
+// やることリストは会話の流れとは別に、画面の下に固定して出す(長い応答の途中でも進み具合が見える)
+function renderTasks() {
+  const el = document.getElementById("tasks")!;
+  const { visible, title, rows } = taskPanel(tabs.get(activeTab)?.tasks ?? []);
+  const stick = atBottom();
+  el.hidden = !visible;
+  el.replaceChildren();
+  if (visible) {
+    const head = document.createElement("div");
+    head.className = "title";
+    head.textContent = title;
+    const list = document.createElement("ul");
+    for (const r of rows) {
+      const li = document.createElement("li");
+      li.className = r.status;
+      li.textContent = r.text;
+      list.appendChild(li);
+    }
+    el.append(head, list);
+  }
+  // 固定した欄が会話の末尾を隠さないよう、その高さだけ下に余白を空ける
+  document.body.style.paddingBottom = visible ? `${el.offsetHeight + 8}px` : "";
+  if (stick) toBottom();
+}
 
 // ツールの許可の確認。答えを待つ間はボタン付きのカード、答えた後は1行の記録にする。
 function renderPermission(tabId: string, el: HTMLElement, item: Extract<Item, { kind: "permission" }>) {
@@ -439,7 +468,12 @@ const emakicc = {
     clearInterval(busyTimer);
     showBusy();
     if (to.busy) busyTimer = setInterval(showBusy, 1000);
+    renderTasks();
     if (to.stick) toBottom(); else window.scrollTo(0, to.scrollY);
+  },
+  tasks(id: string, list: Task[]) {
+    tabOf(id).tasks = list;
+    if (id === activeTab) renderTasks();
   },
   drop(id: string) {
     tabs.get(id)?.root.remove();

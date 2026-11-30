@@ -20,6 +20,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Open files from the conversation.** A path such as `host/main.ts:42` in a response opens in your editor at that line, by click or by a Vimium-style key hint.
 - **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
 - **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
+- **Task list.** When Claude keeps a task list, it stays pinned at the bottom of the pane with a mark for each item's state.
 - **Completion in the prompt.** Type `/` for slash commands (built-in ones, your skills and plugin commands) and `@` for files, as in Claude Code's own prompt.
 - **Edited files reload.** When Claude changes a file you have open, the buffer reloads, even in the middle of a response.
 - **Editor integration.** Send the visual selection to the prompt as `@file#L3-5`.
@@ -133,6 +134,12 @@ The conversation is an image, so its text cannot be selected. Copy it instead. T
 | Prompt or pane (normal mode) | `gY` | The latest response, as markdown |
 | The code block or diagram | Click **コピー** | That block |
 | Anywhere | `:EmakiccYankCode` `:EmakiccYankResponse` | Same as `gy` `gY`, for use from an editor window |
+
+### Task list
+
+Claude Code can keep a task list while it works (the TaskCreate and TaskUpdate tools, or TodoWrite in older versions). emakicc pins the current list at the bottom of the pane: ☐ not started, ◐ in progress, ☑ done. Each tab has its own list. The list hides once every item is done.
+
+These tools are off by default under `claude -p`, so emakicc starts Claude Code with `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`. To keep them off, set `CLAUDE_CODE_ENABLE_TODO_TOOLS=0` in the environment Neovim starts with.
 
 ### Files Claude edits
 

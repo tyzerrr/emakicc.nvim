@@ -27,7 +27,7 @@ const fork = argv.includes("--fork-session");
 let sessionId = resume && !fork ? resume : option("--session-id") ?? crypto.randomUUID();
 const transcript = (id: string) => join(homedir(), ".claude", "projects", process.cwd().replace(/[^a-zA-Z0-9]/g, "-"), `${id}.jsonl`);
 
-log({ event: "start", argv, cwd: process.cwd(), sessionId });
+log({ event: "start", argv, cwd: process.cwd(), sessionId, todoTools: process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS });
 if (resume && !existsSync(transcript(resume))) {
   process.stderr.write(`No conversation found with session ID: ${resume}\n`);
   log({ event: "exit", code: 1 });
@@ -124,6 +124,19 @@ function reply(prompt: string, history: string[]): Reply {
         [{ type: "tool_use", name: "Write", input: { file_path: "edited.txt", content: "claude wrote this\n" }, result: "File created successfully", write: { path: "edited.txt", content: "claude wrote this\n" } }],
         [{ type: "text", chunks: ["書き", "ました", "。", "続けて", "説明", "します", "。"], delay: 300 }],
       ] };
+    case "tasks":
+    case "tasks-done": {
+      const done = scenario === "tasks-done";
+      return { messages: [
+        [{ type: "tool_use", name: "TaskCreate", input: { subject: "テストを書く", description: "失敗するテスト" }, result: "Task #1 created successfully: テストを書く" },
+         { type: "tool_use", name: "TaskCreate", input: { subject: "実装する" }, result: "Task #2 created successfully: 実装する" },
+         { type: "tool_use", name: "TaskCreate", input: { subject: "ドキュメントを直す" }, result: "Task #3 created successfully: ドキュメントを直す" }],
+        [{ type: "tool_use", name: "TaskUpdate", input: { taskId: "1", status: "completed" }, result: "Updated task #1 status" },
+         { type: "tool_use", name: "TaskUpdate", input: { taskId: "2", status: done ? "completed" : "in_progress" }, result: "Updated task #2 status" },
+         ...(done ? [{ type: "tool_use" as const, name: "TaskUpdate", input: { taskId: "3", status: "deleted" }, result: "Updated task #3 status" }] : [])],
+        [text("進めています。")],
+      ] };
+    }
     case "jp-link":
       return { messages: [[text("[メモ](設計/メモ.md) と [手順](docs/%E6%89%8B%E9%A0%86.md#L3) を参照。\n")]] };
     case "table":
