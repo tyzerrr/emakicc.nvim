@@ -154,6 +154,41 @@ T.describe("ファイルの場所を開く", function()
 
 		T.wait(function() return current_file() == "host/main.ts" end, "ファイルを開く")
 		T.eq(1, #T.wins().editors)
+		-- 会話画面から分けたウィンドウの設定(画像用の文字色・行番号なし)を引き継がない
+		T.eq("", vim.wo.winhighlight, "文字色の置き換え")
+		-- e2e の設定(e2e/nvim/init.lua)では行番号を出している
+		T.eq(true, vim.wo.number, "行番号")
+		T.eq(true, vim.wo.wrap, "折り返し(既定)")
+		T.eq("", vim.wo.winbar, "入力欄の上の表示")
+	end)
+
+	T.it("ファイル名にシェルのコマンドが書かれていても、実行しない", function()
+		T.open()
+		T.ask("scenario:tool-evil")
+
+		click(".conv:not([hidden]) .tool .summary.fileref", 0)
+
+		T.notified("ファイルが見つかりません")
+		T.sleep(300)
+		T.eq(nil, vim.uv.fs_stat("emakicc-pwned"), "バッククォートの中のコマンド")
+		T.eq(nil, vim.uv.fs_stat("emakicc-pwned2"), "$() の中のコマンド")
+	end)
+
+	T.it("ファイルの一覧やヘルプなどの特別なウィンドウではなく、ふつうのファイルのウィンドウで開く", function()
+		ask_refs()
+		T.normal()
+		local normal_win = T.wins().editors[1]
+		vim.cmd("topleft vnew")
+		local tree = vim.api.nvim_get_current_win()
+		local tree_buf = vim.api.nvim_get_current_buf()
+		vim.bo.buftype = "nofile"
+		vim.bo.filetype = "NvimTree"
+
+		click(".conv:not([hidden]) .fileref", 0)
+
+		T.wait(function() return current_file() == "host/main.ts" end, "ファイルを開く")
+		T.eq(normal_win, vim.api.nvim_get_current_win(), "ふつうのウィンドウ")
+		T.eq(tree_buf, vim.api.nvim_win_get_buf(tree), "ファイルの一覧はそのまま")
 	end)
 end)
 
@@ -237,6 +272,55 @@ T.describe("キーで開く(gf)", function()
 
 		local s = vim.api.nvim_buf_call(pane_buf, function() return vim.fn.maparg("s", "n", false, true) end)
 		T.ok(next(s) == nil, "目印用の割り当ては残っていない")
+	end)
+
+	T.it("目印を出した後に、目印以外のキーを押すと、目印はやめて、そのキーはふだんどおり働く", function()
+		ask_refs()
+		T.normal()
+		local input_buf = vim.api.nvim_win_get_buf(T.wins().input)
+		vim.api.nvim_buf_set_lines(input_buf, 0, -1, false, { "abc" })
+		local editor_file = function() return vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(T.wins().editors[1])) end
+		local before = editor_file()
+
+		T.keys("gf")
+		T.wait(function() return hints() == 4 end, "目印")
+		T.keys("0")
+		T.wait(function() return hints() == 0 end, "目印が消える")
+		T.keys("x")
+
+		T.eq({ "bc" }, vim.api.nvim_buf_get_lines(input_buf, 0, -1, false), "x は文字の削除として働く")
+		T.eq(before, editor_file(), "何も開いていない")
+		local s = vim.api.nvim_buf_call(input_buf, function() return vim.fn.maparg("s", "n", false, true) end)
+		T.ok(next(s) == nil, "目印用の割り当ては残っていない")
+	end)
+
+	T.it("目印の文字に、利用者のふつうのキー割り当てがあっても、それには手を付けない", function()
+		local called = 0
+		vim.keymap.set("n", "s", function() called = called + 1 end, { desc = "利用者の割り当て" })
+		ask_refs()
+		T.normal()
+		local input_buf = vim.api.nvim_win_get_buf(T.wins().input)
+
+		T.keys("gf")
+		T.wait(function() return hints() == 4 end, "目印")
+		T.keys("<Esc>")
+		T.wait(function() return hints() == 0 end, "目印が消える")
+
+		local s = vim.api.nvim_buf_call(input_buf, function() return vim.fn.maparg("s", "n", false, true) end)
+		T.eq(0, s.buffer, "残っているのは利用者の(バッファに限らない)割り当てだけ")
+		T.eq("利用者の割り当て", s.desc)
+		T.keys("s")
+		T.eq(1, called, "利用者の割り当てがそのまま働く")
+		vim.keymap.del("n", "s")
+	end)
+
+	T.it("会話画面を隠しているときは、目印を出さずに知らせる", function()
+		ask_refs()
+		emakicc.hide()
+
+		vim.cmd("EmakiccFollow")
+
+		T.notified("会話画面を開いてから")
 	end)
 
 	T.it("コマンド :EmakiccFollow でも使える", function()

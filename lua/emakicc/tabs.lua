@@ -40,14 +40,17 @@ function M.apply_event(state, tab, event)
 	end
 end
 
--- ツールの許可を待っているかどうかを覚える。待っているタブには注意の印を付け、答えたら外す。
+-- ツールの許可を待っているかどうかを覚える。待っているタブには注意の印を付け、待たなくなったら外す。
 function M.set_permission(state, tab, info)
 	if info.count > 0 then
 		tab.permission = info
 		M.apply_event(state, tab, "PermissionRequest")
 	else
 		tab.permission = nil
-		M.apply_event(state, tab, "UserPromptSubmit")
+		-- 外すのは許可待ちの印だけ。同じときに応答が終わっていれば、完了の印(✓)が付いているので残す。
+		if tab.status == "attention" then
+			tab.status = nil
+		end
 	end
 end
 

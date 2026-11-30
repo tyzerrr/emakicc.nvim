@@ -17,6 +17,46 @@ local DIAGRAM_PROMPT =
 	"図(シーケンス図、フローチャート、構成図など)を示すときは、必ず mermaid のコードブロックで書く。文字で描いた図は使わない。"
 
 local state = nil
+
+-- 会話画面のウィンドウの設定
+local PANE_WINDOW = {
+	number = false,
+	relativenumber = false,
+	signcolumn = "no",
+	foldcolumn = "0",
+	statuscolumn = "",
+	wrap = false,
+	list = false,
+	spell = false,
+	cursorline = false,
+	cursorcolumn = false,
+	colorcolumn = "",
+	conceallevel = 0,
+	winfixwidth = true,
+	-- 端末は「前景色の値」を画像IDとして読むので、このウィンドウの文字色をIDにする
+	winhighlight = "Normal:EmakiccImage,NormalNC:EmakiccImage,EndOfBuffer:EmakiccImage",
+}
+
+-- 入力欄のウィンドウの設定
+local INPUT_WINDOW = {
+	number = false,
+	relativenumber = false,
+	signcolumn = "no",
+	winfixheight = true,
+	wrap = true,
+	linebreak = true,
+	winhighlight = "",
+	-- 数行しかない入力欄では、桁の目印やカーソル列の強調は邪魔になるだけ
+	cursorcolumn = false,
+	colorcolumn = "",
+}
+
+-- ウィンドウの設定を、そのウィンドウのいまのバッファにだけ効かせる(:setlocal)。
+-- :set と同じ書き方(vim.wo[win])だと、ウィンドウが持つ全体の値まで変わり、そこから分けたウィンドウで別のファイルを開いても画像用の設定が残る。
+local function set_local(win, name, value)
+	vim.api.nvim_set_option_value(name, value, { win = win, scope = "local" })
+end
+
 -- 定義より前から呼ぶので、先に名前だけ用意する
 local on_viewer, close_with_last_editor
 
@@ -94,7 +134,7 @@ local function render_status()
 	local status = waiting or (tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中")
 	local model = keys and (keys .. " ") or (state.model and (state.model .. " ") or "")
 	-- タブの並びの後は、タブ用の地の色を引きずらない(カラースキームによっては文字が読めない色になる)
-	vim.wo[state.input_win].winbar = tabs.label(state.tabs) .. "%* " .. status .. "%=%#Comment#" .. model .. "%*"
+	set_local(state.input_win, "winbar", tabs.label(state.tabs) .. "%* " .. status .. "%=%#Comment#" .. model .. "%*")
 end
 
 local function on_frame(msg)
@@ -525,12 +565,12 @@ function M.yank_response()
 	yank_from_page("emakicc.lastResponse()", "コピーできる応答がありません")
 end
 
+-- ふつうのファイルを表示しているウィンドウか(会話画面・入力欄・フロート、ファイルの一覧やヘルプ・端末などの特別なものは除く)
 local function is_editor(win)
 	if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_config(win).relative ~= "" then
 		return false
 	end
-	local ft = vim.bo[vim.api.nvim_win_get_buf(win)].filetype
-	return ft ~= "emakicc" and ft ~= "emakicc-input"
+	return vim.bo[vim.api.nvim_win_get_buf(win)].buftype == ""
 end
 
 -- ファイルを開く先のウィンドウ。今いるのがエディタならそこ、そうでなければ直前にいたエディタ、なければ最初のエディタ。
@@ -550,13 +590,37 @@ local function editor_win()
 	end
 end
 
--- 会話に出てきたファイルの場所を、エディタのウィンドウで開く。ref = { path, line?, col? }
-function M.open_ref(ref)
-	local path = vim.fn.expand(ref.path)
-	if not path:match("^/") then
+-- 会話の中のパスを、ファイルの場所にする。パスは Claude の出力(ツールの引数を含む)なので、文字どおりに扱う。
+-- expand() は ` ` の中をシェルで実行し、$VAR や % も置き換えてしまうので使わず、~ だけを自分で置き換える。
+local function resolve_path(raw)
+	local path = raw
+	if path == "~" or vim.startswith(path, "~/") then
+		path = vim.env.HOME .. path:sub(2)
+	end
+	if not vim.startswith(path, "/") then
 		path = (state and state.cwd or vim.fn.getcwd()) .. "/" .. path
 	end
-	path = vim.fs.normalize(path)
+	return vim.fs.normalize(path, { expand_env = false })
+end
+
+-- 分割は元のウィンドウの設定を引き継ぐ。会話画面や入力欄から分けたときは、画像用の設定(文字色の置き換えなど)を、
+-- そのウィンドウが持つ全体の値(利用者の設定)に戻す(:setlocal {名前}< と同じ)。
+local function reset_window_options(win)
+	local names = { winbar = true }
+	for name in pairs(PANE_WINDOW) do
+		names[name] = true
+	end
+	for name in pairs(INPUT_WINDOW) do
+		names[name] = true
+	end
+	for name in pairs(names) do
+		set_local(win, name, vim.api.nvim_get_option_value(name, { win = win, scope = "global" }))
+	end
+end
+
+-- 会話に出てきたファイルの場所を、エディタのウィンドウで開く。ref = { path, line?, col? }
+function M.open_ref(ref)
+	local path = resolve_path(ref.path)
 	if not vim.uv.fs_stat(path) then
 		vim.notify("emakicc: ファイルが見つかりません: " .. ref.path, vim.log.levels.WARN)
 		return
@@ -566,8 +630,9 @@ function M.open_ref(ref)
 	if win then
 		vim.api.nvim_set_current_win(win)
 	else
-		-- エディタのウィンドウがなければ(会話画面と入力欄だけ)、左に作る
+		-- エディタのウィンドウがなければ(会話画面と入力欄だけなど)、左に作る
 		vim.cmd("topleft vsplit")
+		reset_window_options(vim.api.nvim_get_current_win())
 	end
 	local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(path))
 	if not ok then
@@ -586,27 +651,35 @@ local function end_hints()
 	if not (state and state.hints) then
 		return
 	end
-	for buf, saved in pairs(state.hints.saved) do
+	local hints = state.hints
+	state.hints = nil
+	vim.on_key(nil, hints.watcher)
+	for buf, saved in pairs(hints.saved) do
 		if vim.api.nvim_buf_is_valid(buf) then
 			vim.api.nvim_buf_call(buf, function()
 				for lhs, original in pairs(saved) do
 					pcall(vim.keymap.del, "n", lhs, { buffer = buf })
-					-- 元からあった割り当て(<Esc> など)は戻す
-					if next(original) then
+					-- 元からこのバッファにあった割り当て(<Esc> など)は戻す。利用者のふつうの割り当てには手を付けていない。
+					if original.buffer == 1 then
 						vim.fn.mapset("n", false, original)
 					end
 				end
 			end)
 		end
 	end
-	state.hints = nil
 	M.eval("emakicc.clearHints()")
 end
 
+local ESC = vim.keycode("<Esc>")
+
 -- 会話の中で、いま見えているファイルの場所に1文字ずつ目印を出し、押した文字の場所を開く(Vimium のように)。
--- 1つしか見えていなければ、目印なしでそのまま開く。<Esc> でやめる。
+-- 1つしか見えていなければ、目印なしでそのまま開く。<Esc> か、目印以外のキーでやめる。
 function M.follow()
 	if not state then
+		return
+	end
+	if not win_valid() then
+		vim.notify("emakicc: 会話画面を開いてから使ってください")
 		return
 	end
 	end_hints()
@@ -620,6 +693,7 @@ function M.follow()
 			M.open_ref(refs[1])
 			return
 		end
+		local labels = {}
 		state.hints = { saved = {} }
 		for _, buf in ipairs({ state.buf, state.input_buf }) do
 			local saved = {}
@@ -631,6 +705,7 @@ function M.follow()
 				vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
 			end
 			for _, ref in ipairs(refs) do
+				labels[ref.label] = true
 				set(ref.label, function()
 					end_hints()
 					M.open_ref(ref)
@@ -638,6 +713,12 @@ function M.follow()
 			end
 			set("<Esc>", end_hints)
 		end
+		-- 目印を無視して操作を続けたら、やめる。続けないと d や x などが目印のキーとして奪われたままになる。
+		state.hints.watcher = vim.on_key(function(_, typed)
+			if typed and typed ~= "" and not labels[typed] and typed ~= ESC then
+				vim.schedule(end_hints)
+			end
+		end)
 	end)
 end
 
@@ -768,24 +849,8 @@ local function show()
 	vim.cmd("botright " .. width .. "vsplit")
 	local win = vim.api.nvim_get_current_win()
 	vim.api.nvim_win_set_buf(win, state.buf)
-	for name, value in pairs({
-		number = false,
-		relativenumber = false,
-		signcolumn = "no",
-		foldcolumn = "0",
-		statuscolumn = "",
-		wrap = false,
-		list = false,
-		spell = false,
-		cursorline = false,
-		cursorcolumn = false,
-		colorcolumn = "",
-		conceallevel = 0,
-		winfixwidth = true,
-		-- 端末は「前景色の値」を画像IDとして読むので、このウィンドウの文字色をIDにする
-		winhighlight = "Normal:EmakiccImage,NormalNC:EmakiccImage,EndOfBuffer:EmakiccImage",
-	}) do
-		vim.wo[win][name] = value
+	for name, value in pairs(PANE_WINDOW) do
+		set_local(win, name, value)
 	end
 	state.win = win
 
@@ -794,19 +859,8 @@ local function show()
 		local input = vim.api.nvim_get_current_win()
 		vim.api.nvim_win_set_buf(input, state.input_buf)
 		-- 分割で引き継いだ「文字色=画像ID」の設定を外さないと、入力した文字が読めない色になる
-		for name, value in pairs({
-			number = false,
-			relativenumber = false,
-			signcolumn = "no",
-			winfixheight = true,
-			wrap = true,
-			linebreak = true,
-			winhighlight = "",
-			-- 数行しかない入力欄では、桁の目印やカーソル列の強調は邪魔になるだけ
-			cursorcolumn = false,
-			colorcolumn = "",
-		}) do
-			vim.wo[input][name] = value
+		for name, value in pairs(INPUT_WINDOW) do
+			set_local(input, name, value)
 		end
 		state.input_win = input
 	end

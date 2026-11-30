@@ -130,7 +130,7 @@ export function resolvePermission(c: Conversation, id: string, decision: Decisio
   let response: any;
   if (decision === "deny") {
     item.status = "denied";
-    // この文面は Claude に届く。拒否されたことと、勝手に別の手段で試さないことが伝わればよい。
+    // この文面は Claude に届き、拒否された理由として読まれる。Claude が読むので英語にしている。
     response = { behavior: "deny", message: "The user denied this tool use." };
   } else {
     const persist = decision === "always" && request.suggestions.length > 0;

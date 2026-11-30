@@ -119,6 +119,30 @@ describe("ファイルの場所とリンク", () => {
     await h.eval(`emakicc.clearHints()`);
   });
 
+  test("日本語を含むリンクの場所も読む(リンクの中では文字が符号化されている)", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "scenario:jp-link");
+    const from = h.messages.length;
+
+    expect(await refTexts()).toEqual(["メモ", "手順"]);
+    await click(`${V} .fileref`, 0);
+    await click(`${V} .fileref`, 1);
+
+    await h.until(() => pageEvents(from).length === 2, "知らせ");
+    expect(pageEvents(from).map((m) => [m.path, m.line])).toEqual([["設計/メモ.md", undefined], ["docs/手順.md", 3]]);
+  });
+
+  test("拡大ビューアを開いている間は、裏に隠れた場所に目印を付けない", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "scenario:refs");
+    await h.ask(tab, "scenario:flowchart");
+    expect(await h.eval(`emakicc.toggleViewer()`)).toBe(true);
+
+    expect(await h.eval(`emakicc.fileRefs()`)).toEqual([]);
+    expect(await h.eval(`document.querySelectorAll("#hints .hint").length`)).toBe(0);
+    await h.eval(`emakicc.closeViewer()`);
+  });
+
   test("場所がない会話では、目印の一覧は空", async () => {
     const tab = await h.tab();
     await h.ask(tab, "こんにちは");
