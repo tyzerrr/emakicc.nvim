@@ -1,0 +1,95 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { CLEAN, killStrays, startHost, type Host } from "./harness";
+
+afterAll(killStrays);
+
+// 受け取った情報の一部を、色付きの2行にして出す statusLine のスクリプト
+const SCRIPT = `#!/usr/bin/env python3
+import json, sys
+d = json.load(sys.stdin)
+open(__file__ + ".input.json", "w").write(json.dumps(d))
+model = d.get("model", {}).get("display_name", "-")
+ctx = d.get("context_window", {}).get("used_percentage", "-")
+week = d.get("rate_limits", {}).get("seven_day", {}).get("used_percentage", "-")
+print(f"\\x1b[38;2;255;0;0m{model}\\x1b[0m ctx {ctx}%")
+print(f"\\x1b[32m7d {week}%\\x1b[0m")
+`;
+
+function configure(h: Host, settings: Record<string, unknown>) {
+  mkdirSync(join(h.home, ".claude"), { recursive: true });
+  const script = join(h.home, "statusline.py");
+  writeFileSync(script, SCRIPT);
+  chmodSync(script, 0o755);
+  writeFileSync(join(h.home, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: script }, ...settings }));
+  return script;
+}
+
+describe("状態表示", () => {
+  let h: Host;
+  let script: string;
+  beforeAll(async () => {
+    h = await startHost();
+    script = configure(h, { effortLevel: "medium" });
+    await h.open();
+  });
+  afterAll(async () => { expect(await h.stop()).toEqual(CLEAN); });
+
+  const lastStatus = (tab: string) => h.messages.filter((m) => m.type === "status" && m.tab === tab).at(-1);
+
+  test("許可のモード・effort・モデルの表示名と、statusLine の出力(色付き)を Neovim に送る", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "こんにちは");
+
+    await h.until(() => lastStatus(tab)?.lines?.[0]?.[0]?.text === "Fake 1", "statusLine の出力");
+    expect(lastStatus(tab)).toEqual({
+      type: "status", tab, mode: "default", effort: "medium", model: "Fake 1",
+      lines: [
+        [{ text: "Fake 1", fg: "#ff0000" }, { text: " ctx 10%" }],
+        [{ text: "7d 25%", fg: { ansi: 2 } }],
+      ],
+    });
+  });
+
+  test("statusLine には、Claude Code と同じ形の情報を標準入力で渡す", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "こんにちは");
+    await h.until(() => lastStatus(tab)?.lines?.[0]?.[1]?.text === " ctx 10%", "statusLine の出力");
+
+    const input = JSON.parse(require("node:fs").readFileSync(script + ".input.json", "utf8"));
+    expect(input.model).toEqual({ id: "fake-claude-1", display_name: "Fake 1" });
+    expect(input.workspace).toEqual({ current_dir: h.cwd, project_dir: h.cwd });
+    expect(input.version).toBe("9.9.9");
+    expect(input.cost).toEqual({ total_cost_usd: 0.5 });
+    expect(input.context_window.used_percentage).toBe(10);
+    expect(input.rate_limits.seven_day.used_percentage).toBe(25);
+    expect(input.session_id).toBeString();
+    expect(input.transcript_path).toEndWith(`${input.session_id}.jsonl`);
+  });
+
+  test("/effort と /model で変えたら、表示も変える", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "こんにちは");
+    await h.ask(tab, "/effort high");
+    await h.until(() => lastStatus(tab)?.effort === "high", "effort の更新");
+
+    await h.ask(tab, "/model fake2");
+    await h.until(() => lastStatus(tab)?.model === "Fake 2", "モデルの更新");
+  });
+});
+
+describe("statusLine を設定していないとき", () => {
+  let h: Host;
+  beforeAll(async () => { h = await startHost(); await h.open(); });
+  afterAll(async () => { expect(await h.stop()).toEqual(CLEAN); });
+
+  test("statusLine の行は送らず、モードとモデルだけを送る(effort は分からない)", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "こんにちは");
+
+    await h.until(() => h.messages.some((m) => m.type === "status" && m.tab === tab && m.model === "Fake 1"), "状態");
+    const status = h.messages.filter((m) => m.type === "status" && m.tab === tab).at(-1);
+    expect(status).toEqual({ type: "status", tab, mode: "default", effort: null, model: "Fake 1", lines: null });
+  });
+});

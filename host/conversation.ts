@@ -33,6 +33,14 @@ export type Conversation = {
   activity: string | null;
   sessionId?: string;
   model?: string;
+  // 入力欄の上下に出す状態(statusLine の材料を含む)
+  permissionMode?: string;
+  version?: string;
+  outputStyle?: string;
+  effort?: string;
+  costUsd?: number;
+  contextTokens?: number;
+  contextWindow?: number;
   // ブロック番号は応答メッセージごとに0から振り直されるので、今のメッセージの分だけを覚える
   blocks: Map<number, { item: number; json: string }>;
   streamedMessages: Set<string>;
@@ -247,6 +255,9 @@ export function apply(c: Conversation, msg: any): number[] {
   if (msg.type === "system" && msg.subtype === "init") {
     c.sessionId = msg.session_id;
     c.model = msg.model;
+    if (typeof msg.permissionMode === "string") c.permissionMode = msg.permissionMode;
+    if (typeof msg.claude_code_version === "string") c.version = msg.claude_code_version;
+    if (typeof msg.output_style === "string") c.outputStyle = msg.output_style;
     return [];
   }
   if (msg.type === "conversation_reset") return notice(c, "ここから新しい会話です(それまでの内容は Claude に引き継がれません)");
@@ -254,6 +265,12 @@ export function apply(c: Conversation, msg: any): number[] {
   if (msg.type === "control_request") return onControlRequest(c, msg);
   if (msg.type === "control_cancel_request") return cancelPermissions(c, msg.request_id);
   if (msg.type === "result") {
+    if (typeof msg.total_cost_usd === "number") c.costUsd = msg.total_cost_usd;
+    const window = c.model ? msg.modelUsage?.[c.model]?.contextWindow : undefined;
+    if (typeof window === "number") c.contextWindow = window;
+    // effort は今の値を知らせてくれないので、/effort の結果の文から拾う
+    const effort = typeof msg.result === "string" ? msg.result.match(/^Set effort level to (\w+)/)?.[1] : undefined;
+    if (effort) c.effort = effort;
     const changed: number[] = cancelPermissions(c);
     c.pending = Math.max(0, c.pending - 1);
     c.busy = c.pending > 0;
@@ -272,6 +289,11 @@ export function apply(c: Conversation, msg: any): number[] {
   }
   if (msg.type === "tool_progress" && msg.parent_tool_use_id) return updateProgress(c, msg.parent_tool_use_id, { seconds: msg.elapsed_time_seconds });
   if (msg.parent_tool_use_id) return onSubagent(c, msg);
+  // 次の質問で送り直す量(入力とキャッシュ)と、この応答の出力の合計が、コンテキストに載っている量
+  const u = msg.type === "assistant" ? msg.message?.usage : undefined;
+  if (u && msg.message?.model !== "<synthetic>") {
+    c.contextTokens = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.output_tokens ?? 0);
+  }
   if (msg.type === "stream_event") return onStream(c, msg.event);
   if (msg.type === "assistant") {
     if (c.streamedMessages.has(msg.message.id)) return [];

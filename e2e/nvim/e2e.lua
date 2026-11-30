@@ -208,6 +208,8 @@ function M.wins()
 			out.pane = win
 		elseif ft == "emakicc-input" then
 			out.input = win
+		elseif ft == "emakicc-status" then
+			out.status = win
 		else
 			table.insert(out.editors, win)
 		end

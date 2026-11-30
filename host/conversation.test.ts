@@ -502,3 +502,41 @@ describe("サブエージェントの途中経過", () => {
     expect(apply(c, { type: "system", subtype: "task_progress", tool_use_id: "nope", usage: {} })).toEqual([]);
   });
 });
+
+describe("状態表示の材料", () => {
+  test("init から許可のモード・バージョン・出力スタイルを覚える", () => {
+    const c = create();
+    apply(c, { type: "system", subtype: "init", session_id: "s", model: "claude-opus-5-5", permissionMode: "auto", claude_code_version: "2.1.321", output_style: "default" });
+
+    expect([c.permissionMode, c.version, c.outputStyle]).toEqual(["auto", "2.1.321", "default"]);
+  });
+
+  test("最後の応答の使用量から、コンテキストに載っているトークン数を出す(サブエージェントの分は数えない)", () => {
+    const c = create();
+    const usage = { input_tokens: 2, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 50 };
+    apply(c, { type: "assistant", message: { id: "m1", content: [], usage }, parent_tool_use_id: null });
+    expect(c.contextTokens).toBe(1152);
+
+    apply(c, { type: "assistant", message: { id: "s1", content: [], usage: { input_tokens: 9, output_tokens: 9 } }, parent_tool_use_id: "agent" });
+    expect(c.contextTokens).toBe(1152);
+  });
+
+  test("result から料金とコンテキストの大きさを覚える", () => {
+    const c = create();
+    apply(c, { type: "system", subtype: "init", session_id: "s", model: "claude-opus-5-5" });
+    addUser(c, "x");
+
+    apply(c, { type: "result", subtype: "success", total_cost_usd: 0.27, modelUsage: { "claude-haiku-5-5": { contextWindow: 200000 }, "claude-opus-5-5": { contextWindow: 1000000 } } });
+
+    expect([c.costUsd, c.contextWindow]).toEqual([0.27, 1000000]);
+  });
+
+  test("/effort の結果から effort を覚える", () => {
+    const c = create();
+    addUser(c, "/effort high");
+
+    apply(c, { type: "result", subtype: "success", result: "Set effort level to high (this session only): Comprehensive" });
+
+    expect(c.effort).toBe("high");
+  });
+});

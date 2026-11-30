@@ -20,6 +20,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Open files from the conversation.** A path such as `host/main.ts:42` in a response opens in your editor at that line, by click or by a Vimium-style key hint.
 - **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
 - **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
+- **Status line.** Your Claude Code `statusLine` appears under the prompt with its colors, and the bar above the prompt shows the permission mode, the effort level and the model.
 - **Subagent progress.** While a subagent (the Agent tool) runs, its row lists the tools it uses and shows what it is doing, how many tools it has used and for how long.
 - **Task list.** When Claude keeps a task list, it stays pinned at the bottom of the pane with a mark for each item's state.
 - **Completion in the prompt.** Type `/` for slash commands (built-in ones, your skills and plugin commands) and `@` for files, as in Claude Code's own prompt.
@@ -136,6 +137,11 @@ The conversation is an image, so its text cannot be selected. Copy it instead. T
 | The code block or diagram | Click **コピー** | That block |
 | Anywhere | `:EmakiccYankCode` `:EmakiccYankResponse` | Same as `gy` `gY`, for use from an editor window |
 
+### Status
+
+- **Above the prompt (right end):** the permission mode (such as `auto`, `accept edits` or `plan`), the effort level and the model. The effort comes from `/effort`, the `effort` option or `effortLevel` in your settings, in that order. Claude Code does not report its default, so without any of them it reads 既定 (default). `/model` and `/effort` update it.
+- **Under the prompt:** if your Claude Code settings have a `statusLine` command, emakicc runs it the way Claude Code does. The command gets the session, model, workspace, cost, context use and plan rate limits as JSON on stdin, and its output appears under the prompt with its colors, one window row per line. It runs again when a response ends, when the model changes, when new rate limits arrive, and every 10 seconds, so a clock in it stays roughly current. Basic 16 colors follow your colorscheme's terminal colors.
+
 ### Task list
 
 Claude Code can keep a task list while it works (the TaskCreate and TaskUpdate tools, or TodoWrite in older versions). emakicc pins the current list at the bottom of the pane: ☐ not started, ◐ in progress, ☑ done. Each tab has its own list. The list hides once every item is done.
@@ -194,6 +200,7 @@ require("emakicc").setup({
   wheel_zoom = 0.03,        -- zoom change per Ctrl+scroll event (about 3%)
   viewer_fullwidth = true,  -- widen the pane while the zoom viewer is open
   append_system_prompt = nil, -- extra instruction for Claude; defaults to asking for mermaid diagrams
+  effort = nil,             -- effort level passed as --effort ("low" ... "max"); nil follows your settings
   permission_mode = nil,    -- Claude Code permission mode ("manual", "acceptEdits", ...); nil follows your settings
   claude_cmd = "claude",
   bun = "bun",

@@ -12,6 +12,7 @@ export type ClaudeOptions = {
   appendSystemPrompt?: string;
   // Claude Code の許可のモード。指定しなければ、ユーザーの設定(settings.json)に従う。
   permissionMode?: string;
+  effort?: string;
 };
 
 const INTERACTIVE_TOOLS = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
@@ -26,6 +27,7 @@ export function buildArgs(opts: ClaudeOptions): string[] {
   if (opts.sessionId && (!opts.resume || opts.fork)) args.push("--session-id", opts.sessionId);
   if (opts.appendSystemPrompt) args.push("--append-system-prompt", opts.appendSystemPrompt);
   if (opts.permissionMode) args.push("--permission-mode", opts.permissionMode);
+  if (opts.effort) args.push("--effort", opts.effort);
   return args;
 }
 
