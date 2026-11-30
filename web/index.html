@@ -39,6 +39,10 @@
   .diagram-box { position:relative; }
   .expand { display:none; position:absolute; top:8px; right:8px; height:28px; padding:0 10px; font:12px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--line); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
   .diagram-box.drawn .expand { display:block; }
+  .codebox { position:relative; }
+  .copy { position:absolute; top:8px; right:8px; height:24px; padding:0 9px; font:11.5px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--dim); background:var(--line); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
+  .diagram-box > .copy { display:none; right:96px; top:8px; height:28px; font-size:12px; color:var(--fg); }
+  .diagram-box.drawn > .copy { display:block; }
   #viewer { position:fixed; inset:0; background:var(--bg); z-index:10; }
   #viewer[hidden] { display:none; }
   #viewer .stage { position:absolute; inset:0; overflow:hidden; cursor:grab; }

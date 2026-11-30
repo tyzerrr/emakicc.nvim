@@ -6,6 +6,7 @@ import DOMPurify from "dompurify";
 import { splitBlocks, type Block } from "./blocks";
 import { createViewer } from "./viewer-ui";
 import { permissionDetail } from "./permission";
+import { codeText, lastResponse } from "./copy";
 import { cssVariables, DEFAULT_PALETTE, mergePalette, mermaidConfig, type Palette } from "./theme";
 import type { Item } from "../host/conversation";
 
@@ -27,6 +28,8 @@ type Tab = {
   root: HTMLElement;
   els: HTMLElement[];
   rendered: Map<number, Rendered[]>;
+  // 受け取った発言そのもの(直近の応答をそのまま取り出すために覚えておく)
+  items: Item[];
   busy: boolean;
   activity: string | null;
   busySince: number;
@@ -44,7 +47,7 @@ function tabOf(id: string): Tab {
     root.className = "conv";
     root.hidden = id !== activeTab;
     chat.appendChild(root);
-    t = { root, els: [], rendered: new Map(), busy: false, activity: null, busySince: 0, scrollY: 0, stick: true };
+    t = { root, els: [], rendered: new Map(), items: [], busy: false, activity: null, busySince: 0, scrollY: 0, stick: true };
     tabs.set(id, t);
   }
   return t;
@@ -69,6 +72,7 @@ function diagram(): Diagram {
   const outer = document.createElement("div");
   outer.className = "diagram-box";
   outer.innerHTML = `<div class="diagram pending"></div><button class="expand" title="拡大して見る">⤢ 拡大</button>`;
+  outer.appendChild(copyButton(() => outer.dataset.source ?? ""));
   const el = outer.querySelector<HTMLElement>(".diagram")!;
   const openViewer = () => { const svg = el.querySelector("svg"); if (svg) viewer.open(svg); };
   outer.querySelector(".expand")!.addEventListener("click", openViewer);
@@ -134,7 +138,7 @@ function diagram(): Diagram {
 
   const self: Diagram = {
     el: outer,
-    update(block) { last = next = block; run(); },
+    update(block) { last = next = block; outer.dataset.source = block.code; run(); },
     redraw() { if (last) { next = last; run(); } },
   };
   diagrams.add(self);
@@ -146,7 +150,28 @@ function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown)
   const html = marked.parser(Object.assign([block.token], { links }) as any);
   el.innerHTML = DOMPurify.sanitize(html);
   el.querySelectorAll("pre code").forEach((c) => hljs.highlightElement(c as HTMLElement));
+  // コードは、そのままコピーできるようにボタンを付ける(会話は画像なので、文字を選んでコピーはできない)
+  el.querySelectorAll("pre").forEach((pre) => {
+    const box = document.createElement("div");
+    box.className = "codebox";
+    pre.replaceWith(box);
+    box.append(pre, copyButton(() => codeText(pre.textContent ?? "")));
+  });
   return el;
+}
+
+// Neovimのレジスタへコピーするボタン。押したことが分かるよう、少しの間だけ表示を変える。
+function copyButton(getText: () => string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.className = "copy";
+  button.title = "Neovim のレジスタへコピー";
+  button.textContent = "コピー";
+  button.addEventListener("click", () => {
+    notify({ event: "copy", text: getText() });
+    button.textContent = "✓ コピーしました";
+    setTimeout(() => { button.textContent = "コピー"; }, 1500);
+  });
+  return button;
 }
 
 type Rendered = { key: string; el: HTMLElement; diagram?: Diagram };
@@ -248,6 +273,20 @@ function nearestDiagram(): SVGSVGElement | null {
   return best;
 }
 
+// 画面の中央にいちばん近いコードブロックの中身。裏に隠れている会話は対象にしない。
+function nearestCode(): string | null {
+  const mid = window.innerHeight / 2;
+  let best: { text: string; distance: number } | null = null;
+  tabOf(activeTab).root.querySelectorAll<HTMLElement>(".codebox, .diagram-box[data-source]").forEach((el) => {
+    const r = el.getBoundingClientRect();
+    const distance = r.top <= mid && r.bottom >= mid ? 0 : Math.min(Math.abs(r.top - mid), Math.abs(r.bottom - mid));
+    if (best && best.distance <= distance) return;
+    const text = el.dataset.source ?? codeText(el.querySelector("pre")?.textContent ?? "");
+    best = { text, distance };
+  });
+  return best ? (best as { text: string }).text : null;
+}
+
 let busyTimer: any;
 
 // 表示中の会話の状態(考え中・出力中・ツール実行中)と経過秒数を出す
@@ -273,6 +312,7 @@ const emakicc = {
   },
   apply(id: string, i: number, item: Item) {
     const tab = tabOf(id);
+    tab.items[i] = item;
     const visible = id === activeTab;
     const stick = visible && atBottom();
     while (tab.els.length <= i) {
@@ -356,6 +396,10 @@ const emakicc = {
     return viewer.isOpen();
   },
   closeViewer: () => viewer.close(),
+  // 画面の中央にいちばん近いコードブロック(mermaidの図なら、その元の記述)。キー操作でのコピーの対象。
+  codeBlock(): string | null { return nearestCode(); },
+  // 最後の質問に対する、Claudeの応答(markdownのまま)
+  lastResponse(): string | null { return lastResponse(tabOf(activeTab).items); },
   viewerState: () => viewer.state(),
   maxScroll() { return document.documentElement.scrollHeight - window.innerHeight; },
 };

@@ -115,6 +115,17 @@ local function on_frame(msg)
 	end
 end
 
+-- 会話の文字をレジスタへ入れる。会話は画像で、Neovim ではヤンクできないので、その代わりにこれを使う。
+-- コードや応答は行のまとまりなので、行単位で入れる(p でそのまま行ごと貼り付けられる)。
+local function copy_to_registers(text)
+	local lines = vim.split(text, "\n", { plain = true })
+	for _, name in ipairs({ '"', "0", "+" }) do
+		-- クリップボードの提供元がない環境では + に入れられない。ほかのレジスタには入るので続ける。
+		pcall(vim.fn.setreg, name, lines, "l")
+	end
+	vim.notify(("emakicc: %d 行をコピーしました"):format(#lines))
+end
+
 local function on_message(msg)
 	if msg.type == "frame" then
 		on_frame(msg)
@@ -155,6 +166,8 @@ local function on_message(msg)
 	elseif msg.type == "page" then
 		if msg.event == "viewer" then
 			on_viewer(msg.open)
+		elseif msg.event == "copy" and type(msg.text) == "string" then
+			copy_to_registers(msg.text)
 		end
 	elseif msg.type == "unconsumed" then
 		state.unconsumed = state.unconsumed + 1
@@ -443,6 +456,8 @@ local function map_keys(buf)
 	end)
 	map("<CR>", M.focus_input)
 	map("<C-c>", M.interrupt)
+	map("gy", M.yank_code)
+	map("gY", M.yank_response)
 	map_permission_keys(buf, { a = "<Cmd>lua require('emakicc').focus_input()<CR>" })
 end
 
@@ -483,6 +498,26 @@ function M.interrupt()
 	if tab then
 		send({ type = "interrupt", tab = tab.id })
 	end
+end
+
+local function yank_from_page(expr, nothing)
+	M.eval(expr, function(text)
+		if type(text) == "string" and text ~= "" then
+			copy_to_registers(text)
+		else
+			vim.notify("emakicc: " .. nothing)
+		end
+	end)
+end
+
+-- 画面の中央にいちばん近いコードブロック(mermaid の図ならその元の記述)をレジスタへコピーする
+function M.yank_code()
+	yank_from_page("emakicc.codeBlock()", "コピーできるコードブロックがありません")
+end
+
+-- 直近の応答を markdown のままレジスタへコピーする
+function M.yank_response()
+	yank_from_page("emakicc.lastResponse()", "コピーできる応答がありません")
 end
 
 -- 表示中のタブで待っている、いちばん古い許可の確認に答える。待っていなければ何もしない。
@@ -574,6 +609,8 @@ local function create_input_buffer()
 	map("n", "q", M.hide)
 	map("n", "<C-w>f", M.toggle_width)
 	map("n", "<C-w>z", M.toggle_viewer)
+	map("n", "gy", M.yank_code)
+	map("n", "gY", M.yank_response)
 	map_permission_keys(buf)
 	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = close_later })
 end

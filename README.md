@@ -17,6 +17,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Rendered responses.** Markdown, highlighted code, tables and mermaid diagrams. A diagram is drawn while it is still streaming and grows line by line.
 - **Zoom viewer for diagrams.** Open any diagram in a full-width viewer, then pan and zoom with the trackpad, the mouse or the keyboard. A minimap shows where you are.
 - **Sessions as tabs.** Start a new conversation, resume a past one from a list, or fork the current one into a new tab that keeps its context.
+- **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
 - **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
 - **Editor integration.** Send the visual selection to the prompt as `@file#L3-5`.
 - **Your colorscheme.** The pane, the code and the diagrams use the colors of the active Neovim colorscheme, and follow `:colorscheme` while it is open.
@@ -91,6 +92,17 @@ Past conversations are the ones Claude Code saved for the current working direct
 | Pane | `f` | Toggle between full width and the normal width |
 | Over the pane | Trackpad or wheel | Scroll, wherever the focus is |
 | Both | `q` | Hide the pane |
+
+### Copying
+
+The conversation is an image, so its text cannot be selected. Copy it instead. The text goes to the unnamed register, `"0` and `"+` (when your Neovim has a clipboard), as whole lines, so `p` pastes it as lines.
+
+| Where | Key | What it copies |
+|---|---|---|
+| Prompt or pane (normal mode) | `gy` | The code block nearest the middle of the pane. For a mermaid diagram, its source. |
+| Prompt or pane (normal mode) | `gY` | The latest response, as markdown |
+| The code block or diagram | Click **コピー** | That block |
+| Anywhere | `:EmakiccYankCode` `:EmakiccYankResponse` | Same as `gy` `gY`, for use from an editor window |
 
 ### Permission prompts
 
@@ -200,7 +212,7 @@ Waiting time is dominated by Claude Code itself. In a comparison across five kin
 ## Limitations
 
 - **Claude cannot ask multiple-choice questions or ask you to approve a plan.** Permission prompts work, but the `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` tools have no screen yet, so they are turned off.
-- **The conversation is an image.** You cannot yank or search its text with Neovim.
+- **The conversation is an image.** You cannot select its text or search it with Neovim. Code blocks and responses can be copied (see "Copying").
 - **Mouse precision is one cell.** Terminals report the pointer position in cells, so dragging moves in steps of one cell.
 - **Narrow panes shrink wide diagrams.** Use `f` or the zoom viewer.
 - **Not tried on Linux or inside tmux.**

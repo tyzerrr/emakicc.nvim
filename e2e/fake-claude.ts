@@ -101,6 +101,8 @@ function reply(prompt: string, history: string[]): Reply {
       return { messages: [[text(...Array.from({ length: 80 }, (_, i) => `段落 ${i + 1}。これは長い応答の一部です。\n\n`))]] };
     case "code":
       return { messages: [[text("```ts\n// 足し算\nexport function add(a: number, b: number): number {\n  return a + b;\n}\n```\n")]] };
+    case "two-codes":
+      return { messages: [[text("先に書いたコード:\n\n```ts\nconst a = 1;\n```\n\n", ...Array.from({ length: 30 }, (_, i) => `間の段落 ${i + 1}。\n\n`), "後に書いたコード:\n\n```ts\nconst b = 2;\n```\n")]] };
     case "table":
       return { messages: [[text("| 名前 | 値 |\n|---|---|\n| a | 1 |\n| b | 2 |\n")]] };
     case "markdown":
