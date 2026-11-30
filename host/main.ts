@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { ClaudeSession } from "./claude";
+import { commandList } from "./commands";
 import { addUser, apply, create, fail, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { listSessions, loadTranscript, readTranscript } from "./transcript";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
@@ -187,6 +188,7 @@ function newSession(msg: { tab: string; sessionId?: string; resume?: string; for
   sessions.set(msg.tab, s);
   claude.onSpawn = () => { startup.claudeSpawnAt ??= now(); };
   claude.onEvent = (event) => onClaudeEvent(s, event);
+  claude.onInitialize = (response) => { if (!s.closed) send({ type: "commands", tab: s.tab, commands: commandList(response) }); };
   claude.onExit = (code, stderr) => {
     if (!conversation.busy) return;
     // 応答の途中でプロセスが落ちたら、待ち続けないように理由を出して終わらせる

@@ -364,3 +364,33 @@ describe("確認の見出し", () => {
     expect(permissionSummary(c, "nope")).toBe("");
   });
 });
+
+describe("会話の切り替わり", () => {
+  test("/clear で会話が新しくなったら、そこからが新しい会話だと分かる印を入れる", () => {
+    const c = create();
+    addUser(c, "/clear");
+
+    const changed = apply(c, { type: "conversation_reset" });
+
+    expect(c.items.at(-1)).toEqual({ kind: "notice", text: "ここから新しい会話です(それまでの内容は Claude に引き継がれません)" });
+    expect(changed).toEqual([1]);
+  });
+
+  test("会話が要約されたら、その位置に印を入れる", () => {
+    const c = create();
+
+    const changed = apply(c, { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 1000 } });
+
+    expect(c.items).toEqual([{ kind: "notice", text: "ここまでの会話を要約しました" }]);
+    expect(changed).toEqual([0]);
+  });
+
+  test("/clear の後に届く新しいセッションIDに切り替える", () => {
+    const c = create();
+    apply(c, { type: "system", subtype: "init", session_id: "old", model: "m" });
+    apply(c, { type: "conversation_reset" });
+    apply(c, { type: "system", subtype: "init", session_id: "new", model: "m" });
+
+    expect(c.sessionId).toBe("new");
+  });
+});

@@ -1,0 +1,126 @@
+local complete = require("emakicc.complete")
+
+describe("complete.context", function()
+	it("1行目の先頭の / から打っている途中なら、コマンドの補完", function()
+		assert.are.same({ kind = "command", start = 1, query = "co" }, complete.context("/co", 3, 1))
+		assert.are.same({ kind = "command", start = 1, query = "" }, complete.context("/", 1, 1))
+		assert.are.same({ kind = "command", start = 1, query = "tdd:r" }, complete.context("/tdd:r", 6, 1))
+	end)
+
+	it("コマンドは質問の先頭にしか書けないので、2行目や文の途中の / は補完しない", function()
+		assert.is_nil(complete.context("/co", 3, 2))
+		assert.is_nil(complete.context("a/co", 4, 1))
+		-- 引数を書き始めたら、もうコマンド名ではない
+		assert.is_nil(complete.context("/compact 要", 12, 1))
+	end)
+
+	it("行頭か空白の後の @ から打っている途中なら、ファイルの補完(start は @ の位置)", function()
+		assert.are.same({ kind = "file", start = 1, query = "lua/em" }, complete.context("@lua/em", 7, 1))
+		-- 位置はバイトで数える(complete() に渡す桁と同じ)
+		assert.are.same({ kind = "file", start = 8, query = "" }, complete.context("見て @", 8, 3))
+		assert.are.same({ kind = "file", start = 3, query = "R" }, complete.context("x @R", 4, 1))
+	end)
+
+	it("メールアドレスのような、単語の途中の @ は補完しない", function()
+		assert.is_nil(complete.context("me@example", 10, 1))
+	end)
+
+	it("カーソルより後ろの文字は見ない", function()
+		assert.are.same({ kind = "file", start = 1, query = "a" }, complete.context("@abc", 2, 1))
+	end)
+end)
+
+describe("complete.command_items", function()
+	local commands = {
+		{ name = "compact", description = "Free up context by summarizing the conversation so far", argumentHint = "<instructions>", aliases = {} },
+		{ name = "context", description = "Show current context usage", argumentHint = "", aliases = {} },
+		{ name = "clear", description = "Start a new session", argumentHint = "[name]", aliases = { "reset", "new" } },
+		{ name = "tdd:red", description = "TDD赤フェーズ", argumentHint = "", aliases = {} },
+	}
+
+	it("何も打っていなければ全部を、届いた順に出す", function()
+		local words = vim.tbl_map(function(i)
+			return i.word
+		end, complete.command_items(commands, ""))
+		assert.are.same({ "/compact", "/context", "/clear", "/tdd:red" }, words)
+	end)
+
+	it("打った文字で絞り込み、候補には引数の書き方と説明を添える", function()
+		local items = complete.command_items(commands, "comp")
+		assert.are.same(1, #items)
+		assert.are.same({ word = "/compact", abbr = "/compact <instructions>", menu = "Free up context by summarizing the conversation so far", dup = 1 }, items[1])
+	end)
+
+	it("別名で打っても見つかる", function()
+		local items = complete.command_items(commands, "reset")
+		assert.are.same("/clear", items[1].word)
+		assert.are.same(1, #items)
+	end)
+
+	it("前方一致を先に、あいまいに一致するものを後に並べる", function()
+		local words = vim.tbl_map(function(i)
+			return i.word
+		end, complete.command_items(commands, "c"))
+		assert.are.same({ "/compact", "/context", "/clear" }, words)
+		assert.are.same("/tdd:red", complete.command_items(commands, "tr")[1].word)
+	end)
+
+	it("長い説明は一覧の幅に収まるよう切り詰める", function()
+		local long = { { name = "x", description = string.rep("あ", 80), argumentHint = "", aliases = {} } }
+		assert.are.same(string.rep("あ", 59) .. "…", complete.command_items(long, "")[1].menu)
+	end)
+end)
+
+describe("complete.file_items", function()
+	local files = { "README.md", "lua/emakicc/init.lua", "lua/emakicc/tabs.lua", "host/main.ts" }
+
+	it("ファイルに加えて、それを含むフォルダも候補にする(@lua/ のようにフォルダごと渡せる)", function()
+		local words = vim.tbl_map(function(i)
+			return i.word
+		end, complete.file_items(files, "", 50))
+		assert.are.same({ "@README.md", "@host/", "@host/main.ts", "@lua/", "@lua/emakicc/", "@lua/emakicc/init.lua", "@lua/emakicc/tabs.lua" }, words)
+	end)
+
+	it("あいまいに絞り込み、近いものから並べる", function()
+		local words = vim.tbl_map(function(i)
+			return i.word
+		end, complete.file_items(files, "tabs", 50))
+		assert.are.same("@lua/emakicc/tabs.lua", words[1])
+	end)
+
+	it("多すぎるときは数を絞る", function()
+		assert.are.same(2, #complete.file_items(files, "", 2))
+	end)
+end)
+
+describe("complete.list_files", function()
+	local dir
+
+	before_each(function()
+		dir = vim.uv.fs_realpath(vim.fn.tempname()) or vim.fn.tempname()
+		vim.fn.mkdir(dir .. "/src", "p")
+		vim.fn.writefile({ "x" }, dir .. "/src/a.ts")
+		vim.fn.writefile({ "x" }, dir .. "/README.md")
+	end)
+
+	it("git の管理下なら、無視するよう設定されたファイルを除いて、まだ登録していないファイルも返す", function()
+		vim.fn.mkdir(dir .. "/node_modules/pkg", "p")
+		vim.fn.writefile({ "x" }, dir .. "/node_modules/pkg/index.js")
+		vim.fn.writefile({ "node_modules/" }, dir .. "/.gitignore")
+		vim.system({ "git", "init", "-q" }, { cwd = dir }):wait()
+		vim.system({ "git", "add", "README.md" }, { cwd = dir }):wait()
+
+		local files = complete.list_files(dir)
+		table.sort(files)
+		assert.are.same({ ".gitignore", "README.md", "src/a.ts" }, files)
+	end)
+
+	it("git の管理下でなければ、フォルダをたどって集める(隠しフォルダは除く)", function()
+		vim.fn.mkdir(dir .. "/.cache", "p")
+		vim.fn.writefile({ "x" }, dir .. "/.cache/big")
+
+		local files = complete.list_files(dir)
+		table.sort(files)
+		assert.are.same({ "README.md", "src/a.ts" }, files)
+	end)
+end)

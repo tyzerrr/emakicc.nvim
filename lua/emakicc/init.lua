@@ -5,6 +5,7 @@ local terminal = require("emakicc.terminal")
 local tabs = require("emakicc.tabs")
 local mention = require("emakicc.mention")
 local reload = require("emakicc.reload")
+local complete = require("emakicc.complete")
 local uuid = require("emakicc.uuid")
 local theme = require("emakicc.theme")
 
@@ -234,6 +235,11 @@ local function on_message(msg)
 			M.open_ref({ path = msg.path, line = msg.line, col = msg.col })
 		elseif msg.event == "link" and type(msg.url) == "string" and msg.url:match("^https?://") then
 			vim.ui.open(msg.url)
+		end
+	elseif msg.type == "commands" then
+		local tab = tabs.find_by_id(state.tabs, msg.tab)
+		if tab then
+			tab.commands = msg.commands
 		end
 	elseif msg.type == "files" then
 		reload_files()
@@ -806,6 +812,41 @@ local function submit_input()
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, {})
 end
 
+-- 補完の一覧が出ているときの Enter と Tab は、候補を選ぶ(Claude Code の TUI と同じ)
+local function accept_or(fallback)
+	return function()
+		if vim.fn.pumvisible() == 1 then
+			vim.api.nvim_feedkeys(vim.keycode("<C-y>"), "n", false)
+		else
+			fallback()
+		end
+	end
+end
+
+-- 打った文字が / や @ の続きなら、候補を出し直す
+local function update_completion()
+	local buf = state and state.input_buf
+	if not buf or vim.api.nvim_get_current_buf() ~= buf or vim.fn.mode() ~= "i" then
+		return
+	end
+	local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+	local ctx = complete.context(vim.api.nvim_get_current_line(), col, row)
+	if not ctx then
+		return
+	end
+	local items
+	if ctx.kind == "command" then
+		local active = tabs.active(state.tabs)
+		items = complete.command_items(active and active.commands or {}, ctx.query)
+	else
+		if not state.files then
+			state.files = complete.list_files(state.cwd)
+		end
+		items = complete.file_items(state.files, ctx.query, 100)
+	end
+	vim.fn.complete(ctx.start, items)
+end
+
 -- バッファを消している最中に、ほかのバッファやウィンドウを消すことはできない(E937)。消し終わってから全体を閉じる。
 local function close_later()
 	vim.schedule(M.close)
@@ -821,7 +862,11 @@ local function create_input_buffer()
 	local function map(mode, lhs, fn)
 		vim.keymap.set(mode, lhs, fn, { buffer = buf, nowait = true })
 	end
-	map({ "n", "i" }, "<CR>", submit_input)
+	map("n", "<CR>", submit_input)
+	map("i", "<CR>", accept_or(submit_input))
+	map("i", "<Tab>", accept_or(function()
+		vim.api.nvim_feedkeys(vim.keycode("<Tab>"), "n", false)
+	end))
 	-- 改行はShift+Enter。Ghosttyの設定でShift+EnterをESC+CR(=Alt+Enter)として送っている場合にも効くよう両方に割り当てる。
 	map("i", "<S-CR>", "<CR>")
 	map("i", "<M-CR>", "<CR>")
@@ -839,6 +884,21 @@ local function create_input_buffer()
 	map("n", "gY", M.yank_response)
 	map("n", "gf", M.follow)
 	map_permission_keys(buf)
+	-- 候補はこちらで出すので、ほかの補完プラグイン(blink.cmp などが見る印)は止める。両方の一覧が重なってしまう。
+	vim.b[buf].completion = false
+	vim.bo[buf].completeopt = "menuone,noinsert"
+	vim.api.nvim_create_autocmd("InsertCharPre", {
+		group = "Emakicc",
+		buffer = buf,
+		callback = function()
+			-- @ を打つたびにファイルを集め直す(Claude が作ったばかりのファイルも出す)。続けて速く打たれると、
+			-- 候補を出す頃にはもう @ の後ろまで打たれているので、打った文字はここで見る。
+			if vim.v.char == "@" then
+				state.files = nil
+			end
+			vim.schedule(update_completion)
+		end,
+	})
 	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = close_later })
 end
 
@@ -1321,6 +1381,7 @@ function M.stats()
 		busy = state.busy,
 		visible = win_valid() == true,
 		active_tab = (tabs.active(state.tabs) or {}).id,
+		commands = #((tabs.active(state.tabs) or {}).commands or {}),
 		tabs = vim.tbl_map(function(t)
 			return { id = t.id, title = t.title, status = t.status, busy = t.busy, forked = t.forked, session_id = t.session_id, prompts = t.prompts }
 		end, state.tabs.items),

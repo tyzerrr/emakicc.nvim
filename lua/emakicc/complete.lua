@@ -1,0 +1,118 @@
+-- 入力欄の補完(/ のスラッシュコマンドと @ のファイル)。Neovim の画面には触らない部分だけを置く。
+local M = {}
+
+local MENU_WIDTH = 60
+local MAX_WALK = 20000
+
+-- line: カーソルのある行、col: カーソルより前のバイト数、row: 行番号(1始まり)
+function M.context(line, col, row)
+	local before = line:sub(1, col)
+	-- Claude Code がコマンドとして扱うのは、質問の先頭に書いたときだけ
+	local name = row == 1 and before:match("^/([^%s/]*)$")
+	if name then
+		return { kind = "command", start = 1, query = name }
+	end
+	local at, query = before:match("()@([^%s@]*)$")
+	-- メールアドレスなど、単語の途中の @ はファイルの指定ではない
+	if at and (at == 1 or before:sub(at - 1, at - 1):match("%s")) then
+		return { kind = "file", start = at, query = query }
+	end
+	return nil
+end
+
+local function truncate(text)
+	if vim.fn.strchars(text) <= MENU_WIDTH then
+		return text
+	end
+	return vim.fn.strcharpart(text, 0, MENU_WIDTH - 1) .. "…"
+end
+
+local function starts(text, prefix)
+	return text:sub(1, #prefix) == prefix
+end
+
+function M.command_items(commands, query)
+	local picked, seen = {}, {}
+	local function add(c)
+		if not seen[c.name] then
+			seen[c.name] = true
+			table.insert(picked, c)
+		end
+	end
+	for _, c in ipairs(commands) do
+		if starts(c.name, query) then
+			add(c)
+		end
+	end
+	for _, c in ipairs(commands) do
+		for _, alias in ipairs(c.aliases or {}) do
+			if starts(alias, query) then
+				add(c)
+			end
+		end
+	end
+	if query ~= "" then
+		for _, c in ipairs(vim.fn.matchfuzzy(commands, query, { key = "name" })) do
+			add(c)
+		end
+	end
+	return vim.tbl_map(function(c)
+		local hint = c.argumentHint ~= "" and " " .. c.argumentHint or ""
+		return { word = "/" .. c.name, abbr = "/" .. c.name .. hint, menu = truncate(c.description or ""), dup = 1 }
+	end, picked)
+end
+
+-- ファイルと、それを含むフォルダ(末尾に /)を並べる
+local function entries(files)
+	local set = {}
+	for _, f in ipairs(files) do
+		set[f] = true
+		local dir = vim.fs.dirname(f)
+		while dir and dir ~= "." and dir ~= "" and not set[dir .. "/"] do
+			set[dir .. "/"] = true
+			dir = vim.fs.dirname(dir)
+		end
+	end
+	local list = vim.tbl_keys(set)
+	table.sort(list)
+	return list
+end
+
+function M.file_items(files, query, limit)
+	local list = entries(files)
+	if query == "" then
+		list = vim.list_slice(list, 1, limit)
+	else
+		list = vim.fn.matchfuzzy(list, query, { limit = limit })
+	end
+	return vim.tbl_map(function(path)
+		return { word = "@" .. path, abbr = path, dup = 1 }
+	end, list)
+end
+
+-- 候補にするファイル(cwd からの相対パス)。git の管理下なら、無視する設定(.gitignore)に従う。
+function M.list_files(cwd)
+	local git = vim.system({ "git", "-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard" }, { cwd = cwd, text = true }):wait(3000)
+	if git.code == 0 then
+		return vim.tbl_filter(function(f)
+			return f ~= ""
+		end, vim.split(git.stdout or "", "\0", { plain = true }))
+	end
+	local files = {}
+	for name, kind in vim.fs.dir(cwd, {
+		depth = 8,
+		skip = function(dir)
+			return not dir:match("^%.") and dir ~= "node_modules"
+		end,
+	}) do
+		if kind == "file" and not vim.fs.basename(name):match("^%.") then
+			table.insert(files, name)
+			if #files >= MAX_WALK then
+				break
+			end
+		end
+	end
+	return files
+end
+
+return M
