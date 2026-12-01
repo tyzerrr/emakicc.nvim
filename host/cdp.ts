@@ -21,6 +21,19 @@ export function chromeArgs(opts: { profile: string; dpr: number }): string[] {
   ];
 }
 
+// Chrome はコマを並行して画像にするので、撮った順に届くとは限らない。大きいコマほど時間がかかり、
+// 幅を狭めた直後は、広かったときのコマが新しいコマの後に届く。それを最新として出すと、古い画面が残る。
+// 返す関数は、撮った時刻(timestamp)が、これまでに受け取ったどのコマよりも古くなければ真を返す。
+export function frameOrder(): (timestamp: number | undefined) => boolean {
+  let newest = -Infinity;
+  return (timestamp) => {
+    if (timestamp === undefined) return true;
+    if (timestamp < newest) return false;
+    newest = timestamp;
+    return true;
+  };
+}
+
 export class CdpHost {
   private proc!: ChildProcess;
   private ws!: WebSocket;
@@ -37,6 +50,7 @@ export class CdpHost {
   private dpr = 1;
   private running = false;
   private stopping = false;
+  private isNewest = frameOrder();
 
   async start(opts: { url: string; width: number; height: number; dpr: number }) {
     // 補助のプロセスは本体と別に終わるので、負荷が高いと本体の終了後もしばらく残る。
@@ -95,6 +109,7 @@ export class CdpHost {
       const receivedAt = performance.now();
       // 受け取りを知らせないと次のコマが送られてこない
       this.send("Page.screencastFrameAck", { sessionId: msg.params.sessionId }).catch(() => {});
+      if (!this.isNewest(msg.params.metadata?.timestamp)) return;
       this.onFrame({ data: Buffer.from(msg.params.data, "base64"), format: this.format, receivedAt });
     } else if (msg.method === "Runtime.bindingCalled" && msg.params.name === "emakiccNotify") {
       try { this.onNotify(JSON.parse(msg.params.payload)); } catch { /* ページが壊れた値を送っても落とさない */ }
