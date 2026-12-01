@@ -11,7 +11,7 @@ import base64, json, os, pty, select, shutil, signal, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "e2e", "nvim"))
-from run import Terminal, set_winsize, read_json_lines  # noqa: E402
+from run import Terminal, set_winsize, apply_ctl  # noqa: E402
 
 # 高精細な画面の端末を再現する(1マス 16x34 画素)。会話画面は2倍の解像度で描かれる。
 COLS, ROWS, CELL_W, CELL_H = 130, 36, 16, 34
@@ -54,11 +54,7 @@ def main():
                 terminal.feed(os.read(fd, 1 << 16))
             except OSError:
                 exited = True
-        commands = read_json_lines(ctl_path)
-        for command in commands[ctl_done:]:
-            if command["op"] == "write":
-                os.write(fd, base64.b64decode(command["data"]))
-        ctl_done = len(commands)
+        ctl_done = apply_ctl(fd, ctl_path, ctl_done)
         if os.waitpid(pid, os.WNOHANG)[0]:
             exited = True
         if time.time() > deadline:

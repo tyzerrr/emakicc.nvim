@@ -287,8 +287,11 @@ T.describe("過去のセッションの再開", function()
 
 	T.it("再開した会話で質問すると、Claude は過去のやり取りを覚えている", function()
 		write_transcript("bbbbbbbb-0000-0000-0000-000000000001", { "前回の質問" }, 60)
+		local first = #starts()
 		T.open()
 		T.normal()
+		-- 最初のタブの Claude Code は、開いた少し後に起動する。それを再開した会話の起動として数えない。
+		T.wait(function() return #starts() == first + 1 end, "最初のタブの Claude Code の起動")
 		local before = #starts()
 
 		T.keys(" ar")

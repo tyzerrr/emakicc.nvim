@@ -1,5 +1,9 @@
 .PHONY: test e2e e2e-host e2e-nvim web bench-page demo demo-video bench
 
+# e2eテストを同時にいくつ走らせるか。1つにつき Chrome などが数プロセス動くので、コアの数の半分にしておく
+# (コアの数だけ走らせると取り合いになり、待ち時間切れが出る)。make e2e E2E_JOBS=1 で1つずつ順に走らせる。
+E2E_JOBS ?= $(shell python3 -c "import os; print(max(1, (os.cpu_count() or 2) // 2))")
+
 # 単体テスト(数秒で終わる)
 test:
 	bunx tsc
@@ -10,12 +14,13 @@ test:
 e2e: e2e-host e2e-nvim
 
 # ホストまで: テストが Neovim と端末の役をして、端末へ送られる画像の中身まで確かめる
+# テストファイルごとに別のホスト・Chrome を使うので、ファイル単位で同時に走らせる
 e2e-host: web
-	bun test ./e2e --timeout 60000
+	bun test ./e2e --timeout 60000 --parallel=$(E2E_JOBS)
 
 # Neovim まで: 擬似端末の中で本物の Neovim を動かし、キー・マウス・端末への出力を確かめる
 e2e-nvim: web
-	python3 e2e/nvim/run.py
+	python3 e2e/nvim/run.py --jobs $(E2E_JOBS)
 
 # 会話画面(本物のClaude Codeの応答を描くページ)
 web:

@@ -73,8 +73,10 @@ export class ClaudeSession {
     // 終了したプロセスへ書き込んだときの失敗は、終了の知らせ(exit)のほうで扱う
     proc.stdin!.on("error", () => {});
     proc.stderr!.on("data", (d) => { stderr = (stderr + d.toString()).slice(-4000); });
+    // 長い行は読み込みの境目で1文字の途中で切れることがある。かたまりごとに文字へ直すと、そこが化ける。
+    proc.stdout!.setEncoding("utf8");
     proc.stdout!.on("data", (d) => {
-      this.buf += d.toString();
+      this.buf += d;
       let i;
       while ((i = this.buf.indexOf("\n")) >= 0) {
         const line = this.buf.slice(0, i);

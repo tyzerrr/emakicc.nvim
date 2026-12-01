@@ -398,8 +398,10 @@ async function turn(prompt: string) {
 // 質問は届いた順に1つずつ処理する。中断の要求だけは、処理の途中でも受け付ける。
 let queue: Promise<void> = Promise.resolve();
 let buf = "";
+// 長い行は読み込みの境目で1文字の途中で切れることがある。かたまりごとに文字へ直すと、そこが化ける。
+process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => {
-  buf += d.toString();
+  buf += d;
   let i;
   while ((i = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, i);

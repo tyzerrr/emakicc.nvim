@@ -55,8 +55,10 @@ export async function startHost(options: HostOptions = {}) {
   const send = (msg: Record<string, unknown>) => { proc.stdin!.write(JSON.stringify(msg) + "\n"); };
 
   let buf = "";
+  // 長い行は読み込みの境目で1文字の途中で切れることがある。かたまりごとに文字へ直すと、そこが化ける。
+  proc.stdout!.setEncoding("utf8");
   proc.stdout!.on("data", (d) => {
-    buf += d.toString();
+    buf += d;
     let i;
     while ((i = buf.indexOf("\n")) >= 0) {
       const msg = JSON.parse(buf.slice(0, i));

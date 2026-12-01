@@ -42,7 +42,8 @@ describe("状態表示", () => {
     const tab = await h.tab();
     await h.ask(tab, "こんにちは");
 
-    await h.until(() => lastStatus(tab)?.lines?.[0]?.[0]?.text === "Fake 1", "statusLine の出力");
+    // effort は別のプロセスに聞くので、statusLine の出力より後に届くことがある
+    await h.until(() => lastStatus(tab)?.lines?.[0]?.[0]?.text === "Fake 1" && lastStatus(tab)?.effort, "statusLine の出力と effort");
     expect(lastStatus(tab)).toEqual({
       type: "status", tab, mode: "default", effort: "medium", model: "Fake 1",
       lines: [
