@@ -26,6 +26,24 @@ describe("pinch.wheel_amount", function()
 	end)
 end)
 
+describe("pinch.enabled", function()
+	it("macOS では、設定しなくても有効", function()
+		assert.is_true(pinch.enabled({}, true))
+	end)
+
+	it("macOS 以外では、設定しなければ無効(受け取る手段がない)", function()
+		assert.is_false(pinch.enabled({}, false))
+	end)
+
+	it("設定で切れる", function()
+		assert.is_false(pinch.enabled({ pinch_zoom = false }, true))
+	end)
+
+	it("設定で有効にしていれば、macOS 以外でも試す(できない理由を知らせるため)", function()
+		assert.is_true(pinch.enabled({ pinch_zoom = true }, false))
+	end)
+end)
+
 describe("pinch.helper", function()
 	it("補助プログラムを指定していれば、それをそのまま使う", function()
 		local got

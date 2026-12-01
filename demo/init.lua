@@ -25,7 +25,8 @@ if vim.g.demo_dark == "habamax" then
 	vim.cmd.colorscheme("habamax")
 end
 
-require("emakicc").setup({ claude_cmd = root .. "/e2e/fake-claude.ts", width_percentage = 0.5 })
+-- 撮影中に、ピンチを受け取る本物の補助プログラム(macOS に許可を求める)を動かさない
+require("emakicc").setup({ claude_cmd = root .. "/e2e/fake-claude.ts", width_percentage = 0.5, pinch_zoom = false })
 
 local function emakicc(name)
 	return function()

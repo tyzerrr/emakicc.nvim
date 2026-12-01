@@ -209,7 +209,7 @@ Claude Code decides most tool uses from your own settings (`permissions` and the
 | Click **⤢** on a diagram, double-click the diagram, or press `z` | Open the viewer. `z` picks the diagram nearest the middle of the pane. |
 | Drag, two-finger scroll, or `h` `j` `k` `l` | Pan |
 | `Ctrl` + scroll, `i` / `o`, or the toolbar buttons | Zoom in and out. Scrolling zooms around the pointer. |
-| Pinch on the trackpad (off by default, see below) | Zoom in and out around the pointer |
+| Pinch on the trackpad (macOS, see below) | Zoom in and out around the pointer |
 | Click the minimap | Jump to that part of the diagram |
 | `r` or the toolbar button | Fit the whole diagram |
 | `q`, `Esc` or ✕ | Close the viewer |
@@ -220,10 +220,10 @@ While the viewer is open the pane takes the full width, and returns to its previ
 
 #### Pinch to zoom
 
-Terminals do not pass trackpad pinches to the programs running in them, so pinching does nothing by default. With `pinch_zoom = true`, emakicc reads pinches from macOS itself while the viewer is open:
+Terminals do not pass trackpad pinches to the programs running in them, so emakicc reads them from macOS itself while the viewer is open. This is on by default on macOS; set `pinch_zoom = false` to turn it off.
 
 - It runs a small helper (`macos/pinch.swift`) that watches gesture events for the whole screen. The helper is compiled the first time it is needed, which requires the Swift compiler (`xcode-select --install`).
-- macOS only allows this for apps with the **Input Monitoring** permission. The first time, macOS asks for it on behalf of your terminal app. Allow it in System Settings > Privacy & Security > Input Monitoring, then restart the terminal. The helper asks only for gesture events and does not receive key presses.
+- macOS only allows this for apps with the **Input Monitoring** permission. The first time, macOS asks for it on behalf of your terminal app. Allow it in System Settings > Privacy & Security > Input Monitoring, then restart the terminal. Until then, emakicc shows a notice each time you open the pane and use the viewer. The helper asks only for gesture events and does not receive key presses.
 - Pinches are used only while the viewer is open and the terminal is the frontmost app. The helper stops when the viewer closes.
 - In Rex, a pinch also zooms the Rex pane. Turn that off in Rex's settings if you use both.
 
@@ -238,7 +238,7 @@ require("emakicc").setup({
   wheel_step = nil,         -- pixels per wheel event; defaults to three lines
   wheel_zoom = 0.03,        -- zoom change per Ctrl+scroll event (about 3%)
   viewer_fullwidth = true,  -- widen the pane while the zoom viewer is open
-  pinch_zoom = false,       -- zoom the viewer with a trackpad pinch; needs the Input Monitoring permission (see "Pinch to zoom")
+  pinch_zoom = nil,         -- zoom the viewer with a trackpad pinch; on by default on macOS, needs the Input Monitoring permission (see "Pinch to zoom")
   append_system_prompt = nil, -- extra instruction for Claude; defaults to asking for mermaid diagrams
   effort = nil,             -- effort level passed as --effort ("low" ... "max"); nil follows your settings and the model default
   permission_mode = nil,    -- Claude Code permission mode ("manual", "acceptEdits", ...); nil follows your settings

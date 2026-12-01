@@ -590,9 +590,9 @@ end
 -- ピンチを受け取っている間は、始める前の 'mousemoveevent' の値を持つ
 local pinching = nil
 
--- ピンチを受け取るのは、拡大ビューアが見えている間だけ(pinch_zoom = true のとき)
+-- ピンチを受け取るのは、拡大ビューアが見えている間だけ
 local function update_pinch()
-	local want = state ~= nil and state.opts.pinch_zoom == true and state.viewer_open == true and win_valid() == true
+	local want = state ~= nil and pinch.enabled(state.opts, vim.fn.has("mac") == 1) and state.viewer_open == true and win_valid() == true
 	if want and not pinching then
 		pinching = { mousemoveevent = vim.o.mousemoveevent }
 		-- ポインタを動かしただけの位置も Neovim に届くようにして、そこを中心に拡大する

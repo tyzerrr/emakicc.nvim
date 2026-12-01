@@ -15,6 +15,14 @@ function M.wheel_amount(m)
 	return -math.log(1 + math.max(m, -0.5))
 end
 
+-- ピンチを受け取るか。受け取る手段があるのは macOS だけなので、設定しなければ macOS でだけ有効にする。
+function M.enabled(opts, is_mac)
+	if opts.pinch_zoom == nil then
+		return is_mac
+	end
+	return opts.pinch_zoom == true
+end
+
 -- 補助プログラムを起動するコマンドを cb(コマンド, 使えない理由) に渡す。
 -- 配っているのはソースだけなので、最初の1回(とソースが新しくなったとき)はここでコンパイルする。
 function M.helper(opts, cb)
@@ -51,7 +59,8 @@ local failed = false
 
 local function fail(message)
 	failed = true
-	vim.notify("emakicc: " .. message, vim.log.levels.WARN)
+	-- 既定で有効なので、使わない人には切り方も伝える
+	vim.notify("emakicc: " .. message .. "\nピンチを使わないなら、設定に pinch_zoom = false を入れてください。", vim.log.levels.WARN)
 end
 
 function M.running()

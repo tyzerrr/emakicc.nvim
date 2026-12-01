@@ -554,7 +554,7 @@ T.describe("ピンチでの拡大縮小", function()
 		file_seq = file_seq + 1
 		pinch_file = vim.env.EMAKICC_E2E_DIR .. "/pinch-" .. file_seq .. ".txt"
 		assert(io.open(pinch_file, "w")):close()
-		T.open(vim.tbl_extend("force", { pinch_zoom = true, pinch_cmd = { vim.env.EMAKICC_E2E_ROOT .. "/e2e/fake-pinch.sh", pinch_file } }, opts or {}))
+		T.open(vim.tbl_extend("force", { pinch_cmd = { vim.env.EMAKICC_E2E_ROOT .. "/e2e/fake-pinch.sh", pinch_file } }, opts or {}))
 		T.ask("scenario:wide")
 		enter_pane()
 	end
@@ -579,7 +579,10 @@ T.describe("ピンチでの拡大縮小", function()
 	T.it("ポインタの下にある図の点を動かさずに拡大する(クリックしていなくても、動かしただけの位置を使う)", function()
 		open_with_pinch()
 		open_viewer()
+		local fitted = viewer().scale
 		T.keys("ii")
+		-- 拡大が済む前の位置を基準にすると、ピンチの前後を比べられない
+		T.wait(function() return math.abs(viewer().scale - fitted * 1.25 * 1.25) < 1e-6 end, "キーでの拡大")
 		local origin = vim.fn.win_screenpos(T.wins().pane)
 		-- ボタンを押さずに動かす(35)。会話画面の左から30マス、上から10マスの位置。
 		T.mouse(35, origin[1] + 10, origin[2] + 30)
@@ -635,8 +638,8 @@ T.describe("ピンチでの拡大縮小", function()
 		T.near(before * 1.1, viewer().scale, before * 0.001, "前面でなかった間の分は入らない")
 	end)
 
-	T.it("設定しなければ、補助プログラムを動かさない", function()
-		T.open()
+	T.it("pinch_zoom = false なら、補助プログラムを動かさない", function()
+		T.open({ pinch_zoom = false, pinch_cmd = { vim.env.EMAKICC_E2E_ROOT .. "/e2e/fake-pinch.sh", vim.env.EMAKICC_E2E_DIR .. "/pinch-off.txt" } })
 		T.ask("scenario:wide")
 		enter_pane()
 		T.keys("z", 0)
@@ -648,7 +651,7 @@ T.describe("ピンチでの拡大縮小", function()
 
 	T.it("端末に「入力監視」の許可がなければ、そのことを知らせる", function()
 		-- 補助プログラムは、許可がないと終了コード 2 で終わる
-		T.open({ pinch_zoom = true, pinch_cmd = { "sh", "-c", "exit 2" } })
+		T.open({ pinch_cmd = { "sh", "-c", "exit 2" } })
 		T.ask("scenario:wide")
 		enter_pane()
 		T.keys("z", 0)
