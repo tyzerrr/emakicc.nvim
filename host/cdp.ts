@@ -8,6 +8,19 @@ const CHROME = process.env.EMAKICC_CHROME ?? "/Applications/Google Chrome.app/Co
 
 export type Frame = { data: Buffer; format: "png" | "jpeg"; receivedAt: number };
 
+export function chromeArgs(opts: { profile: string; dpr: number }): string[] {
+  return [
+    "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${opts.profile}`,
+    "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--disable-smooth-scrolling",
+    // 使い捨てのプロファイルなので保存する秘密は無い。キーチェーンを使うと、HOME を差し替えた e2e では
+    // macOS が「キーチェーンが見つかりません」を起動のたびに出し、普段も鍵の作成で確認が出ることがある。
+    "--use-mock-keychain",
+    // 画面の連続取り出しは、この起動時の倍率でしか高精細にならない(後から倍率だけ変えても等倍の画素数で届く)
+    `--force-device-scale-factor=${opts.dpr}`,
+    "about:blank",
+  ];
+}
+
 export class CdpHost {
   private proc!: ChildProcess;
   private ws!: WebSocket;
@@ -26,15 +39,9 @@ export class CdpHost {
   private stopping = false;
 
   async start(opts: { url: string; width: number; height: number; dpr: number }) {
-    this.proc = spawn(CHROME, [
-      "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${this.profile}`,
-      "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--disable-smooth-scrolling",
-      // 画面の連続取り出しは、この起動時の倍率でしか高精細にならない(後から倍率だけ変えても等倍の画素数で届く)
-      `--force-device-scale-factor=${opts.dpr}`,
-      "about:blank",
     // 補助のプロセスは本体と別に終わるので、負荷が高いと本体の終了後もしばらく残る。
     // 本体を自分専用のプロセスグループで起動し、補助のプロセスごとまとめて止められるようにする。
-    ], { stdio: ["ignore", "ignore", "pipe"], detached: true });
+    this.proc = spawn(CHROME, chromeArgs({ profile: this.profile, dpr: opts.dpr }), { stdio: ["ignore", "ignore", "pipe"], detached: true });
     this.running = true;
     if (this.proc.pid) this.onSpawn(this.proc.pid, this.profile);
     const port = await new Promise<string>((resolve, reject) => {
