@@ -450,7 +450,45 @@ T.describe("図の拡大ビューア", function()
 		T.wait(function() return not viewer().open end, "閉じる")
 	end)
 
+	T.it("拡大してから q で閉じると、端末の画像は元の幅の画面に戻る", function()
+		-- 高精細な画面では全幅のコマが大きく、Chrome から届くのが、幅を戻した後のコマより遅れることがある。
+		-- 遅れて届いた全幅のコマを出すと、元の幅の会話画面に横へつぶれた絵が残る。
+		emakicc.close()
+		T.normal()
+		T.resize_terminal(250, 70, 16, 34)
+		T.open()
+		T.ask("scenario:wide")
+		enter_pane()
+		local pane = T.wins().pane
+		local width, height = vim.api.nvim_win_get_width(pane), vim.api.nvim_win_get_height(pane)
+		local function last_image()
+			local term = T.term()
+			for i = #term, 1, -1 do
+				if term[i].a == "T" then
+					return { cols = term[i].c, size = term[i].size }
+				end
+			end
+		end
+
+		-- 数回に1回しか起きないので繰り返す
+		for _ = 1, 5 do
+			T.keys("z", 0)
+			T.wait(function() return viewer().open and viewer().stage.w > 1900 end, "全幅で開く")
+			T.keys("iii", 0)
+			T.wait(function() return viewer().scale > 1.3 end, "拡大")
+			T.keys("q", 0)
+			T.wait(function() return not viewer().open and vim.api.nvim_win_get_width(pane) == width end, "閉じて元の幅に戻る")
+
+			local expected = { cols = width, size = { width * 16, height * 34 } }
+			T.wait(function() return vim.deep_equal(expected, last_image()) end, "元の幅のコマ")
+			-- 遅れたコマは、正しいコマの後に届く
+			T.sleep(400)
+			T.eq(expected, last_image(), "その後も、元の幅のコマのまま")
+		end
+	end)
+
 	T.it("自分で全幅にしていたときは、ビューアを閉じても全幅のまま", function()
+
 		enter_pane()
 		local pane = T.wins().pane
 		T.keys("f", 300)
