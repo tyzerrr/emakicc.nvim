@@ -256,13 +256,18 @@ end
 
 -- 会話の文字をレジスタへ入れる。会話は画像で、Neovim ではヤンクできないので、その代わりにこれを使う。
 -- コードや応答は行のまとまりなので、行単位で入れる(p でそのまま行ごと貼り付けられる)。
-local function copy_to_registers(text)
+-- マウスで選んだ文字は文の途中のことが多いので、文字単位で入れる(p で行の途中に貼り付けられる)。
+local function copy_to_registers(text, charwise)
 	local lines = vim.split(text, "\n", { plain = true })
 	for _, name in ipairs({ '"', "0", "+" }) do
 		-- クリップボードの提供元がない環境では + に入れられない。ほかのレジスタには入るので続ける。
-		pcall(vim.fn.setreg, name, lines, "l")
+		pcall(vim.fn.setreg, name, lines, charwise and "v" or "l")
 	end
-	vim.notify(("emakicc: %d 行をコピーしました"):format(#lines))
+	if charwise then
+		vim.notify(("emakicc: %d 文字をコピーしました"):format(vim.fn.strchars(text)))
+	else
+		vim.notify(("emakicc: %d 行をコピーしました"):format(#lines))
+	end
 end
 
 -- 古い内容のまま保存すると、Claude の変更を消してしまう。書き換えられたファイルは開き直しておく。
@@ -327,7 +332,7 @@ local function on_message(msg)
 		if msg.event == "viewer" then
 			on_viewer(msg.open)
 		elseif msg.event == "copy" and type(msg.text) == "string" then
-			copy_to_registers(msg.text)
+			copy_to_registers(msg.text, msg.charwise == true)
 		elseif msg.event == "open" and type(msg.path) == "string" then
 			M.open_ref({ path = msg.path, line = msg.line, col = msg.col })
 		elseif msg.event == "link" and type(msg.url) == "string" and msg.url:match("^https?://") then
@@ -431,7 +436,13 @@ local WHEEL_KEYS = {
 	["<C-ScrollWheelDown>"] = { 0, 1, true },
 	["<C-ScrollWheelUp>"] = { 0, -1, true },
 }
-local MOUSE_KEYS = { "<LeftMouse>", "<2-LeftMouse>", "<LeftDrag>", "<LeftRelease>" }
+-- 続けて押したときは、ドラッグや離したときも <2-LeftRelease> のように回数が付いて届く。
+-- 2回で単語、3回で段落を選ぶ(ページの文字選択と同じ)。
+local MOUSE_KEYS = {
+	"<LeftMouse>", "<LeftDrag>", "<LeftRelease>",
+	"<2-LeftMouse>", "<2-LeftDrag>", "<2-LeftRelease>",
+	"<3-LeftMouse>", "<3-LeftDrag>", "<3-LeftRelease>",
+}
 local MOUSE_MODES = { "n", "i", "x" }
 
 -- 会話画面の外での操作は、開く前と同じ動きにする。利用者が自分の割り当てを持っていたらそれを、なければ既定の動作を行う。
@@ -486,12 +497,14 @@ local function on_mouse(key)
 		return pass_through(key)
 	end
 	local p = pointer()
-	if key == "<LeftMouse>" or key == "<2-LeftMouse>" then
+	local count, action = key:match("^<(%d)%-(%a+)>$")
+	action = action or key:match("^<(%a+)>$")
+	if action == "LeftMouse" then
 		if not p.inside then
 			return pass_through(key)
 		end
 		state.dragging = true
-		state.click_count = key == "<2-LeftMouse>" and 2 or 1
+		state.click_count = tonumber(count) or 1
 		send({ type = "mouse", action = "mousePressed", x = p.x, y = p.y, count = state.click_count })
 		-- 普通のウィンドウと同じく、クリックしたらそこへフォーカスを移す(以降のキー操作を会話画面に効かせるため)
 		vim.schedule(function()
@@ -506,7 +519,7 @@ local function on_mouse(key)
 	if not state.dragging then
 		return pass_through(key)
 	end
-	if key == "<LeftDrag>" then
+	if action == "LeftDrag" then
 		send({ type = "mouse", action = "mouseMoved", x = p.x, y = p.y })
 	else
 		state.dragging = false

@@ -153,3 +153,71 @@ T.describe("コードのコピー", function()
 		T.wait(function() return register('"')[1] == CODE[1] end, "レジスタへの反映")
 	end)
 end)
+
+T.describe("選んだ文字のコピー", function()
+	T.before_each(function()
+		vim.fn.setreg('"', "")
+		vim.fn.setreg("0", "")
+	end)
+
+	-- 応答の最初の段落の、左端と右端(見た目の画素)
+	local function paragraph()
+		return T.page([[(() => {
+			const p = [...document.querySelectorAll(".conv:not([hidden]) .item.text p")].at(-1);
+			const r = p.getBoundingClientRect();
+			return { left: r.left, right: r.right, y: r.top + r.height / 2, text: p.textContent };
+		})()]])
+	end
+
+	T.it("会話画面で文字をドラッグして離すと、選んだ文字を文字単位でコピーし、知らせる", function()
+		T.open()
+		T.ask("選んでコピーするための長めの文です")
+		local p = paragraph()
+		local row, from = cell_at(p.left + 1, p.y)
+		local _, to = cell_at(p.right - 1, p.y)
+
+		T.mouse(0, row, from)
+		T.mouse(32, row, math.floor((from + to) / 2))
+		T.mouse(32, row, to)
+		T.mouse(0, row, to, true)
+
+		T.wait(function() return register('"')[1] ~= "" end, "コピー")
+		local selected = T.page("window.getSelection().toString()")
+		T.ok(#selected > 0, "ページで文字が選ばれている")
+		T.eq({ selected }, register('"'), "選んだ文字")
+		T.eq({ selected }, register("0"))
+		T.ok(p.text:find(selected, 1, true) ~= nil, "段落の一部")
+		T.eq("v", vim.fn.getregtype('"'), "文字単位(p で行の途中に貼り付けられる)")
+		T.notified("文字をコピーしました")
+	end)
+
+	T.it("ダブルクリックで、その単語をコピーする", function()
+		T.open()
+		T.ask("選んでコピーするための長めの文です")
+		local p = paragraph()
+		local row, col = cell_at(p.left + 20, p.y)
+
+		T.mouse(0, row, col)
+		T.mouse(0, row, col, true)
+		T.mouse(0, row, col)
+		T.mouse(0, row, col, true)
+
+		T.wait(function() return register('"')[1] ~= "" end, "コピー")
+		local selected = T.page("window.getSelection().toString()")
+		T.eq({ selected }, register('"'))
+		T.ok(p.text:find(selected, 1, true) ~= nil and #selected < #p.text, "段落の中の一語")
+	end)
+
+	T.it("ただのクリックでは、レジスタを変えない", function()
+		T.open()
+		T.ask("選んでコピーするための長めの文です")
+		local p = paragraph()
+		local row, col = cell_at(p.left + 20, p.y)
+
+		T.mouse(0, row, col)
+		T.mouse(0, row, col, true)
+		T.sleep(300)
+
+		T.eq({ "" }, register('"'))
+	end)
+end)
