@@ -9,6 +9,7 @@ local complete = require("emakicc.complete")
 local statusline = require("emakicc.statusline")
 local uuid = require("emakicc.uuid")
 local theme = require("emakicc.theme")
+local pinch = require("emakicc.pinch")
 
 local M = {}
 
@@ -566,9 +567,48 @@ local function unmap_mouse(closing)
 	end
 end
 
+-- トラックパッドのピンチ。端末を通らずに届くので、ホイールと違ってポインタの位置もフォーカスも付いてこない。
+local function on_pinch(amount)
+	-- ほかのアプリの上でのピンチも届く。Neovim が前面にあるときだけ使う。
+	if not (state and state.focused and state.viewer_open and win_valid()) then
+		return
+	end
+	local w = state.wheel
+	local p = pointer()
+	if p.inside then
+		w.x, w.y = p.x, p.y
+	else
+		w.x, w.y = state.frame.cols * state.cell.width / 2, state.frame.rows * state.cell.height / 2
+	end
+	w.zoom = w.zoom + pinch.wheel_amount(amount)
+	if not w.busy then
+		w.busy = true
+		flush_wheel()
+	end
+end
+
+-- ピンチを受け取っている間は、始める前の 'mousemoveevent' の値を持つ
+local pinching = nil
+
+-- ピンチを受け取るのは、拡大ビューアが見えている間だけ(pinch_zoom = true のとき)
+local function update_pinch()
+	local want = state ~= nil and state.opts.pinch_zoom == true and state.viewer_open == true and win_valid() == true
+	if want and not pinching then
+		pinching = { mousemoveevent = vim.o.mousemoveevent }
+		-- ポインタを動かしただけの位置も Neovim に届くようにして、そこを中心に拡大する
+		vim.o.mousemoveevent = true
+		pinch.start(state.opts, on_pinch)
+	elseif not want and pinching then
+		vim.o.mousemoveevent = pinching.mousemoveevent
+		pinching = nil
+		pinch.stop()
+	end
+end
+
 -- 拡大ビューアを開いている間は分割ウィンドウを全幅にして、図を見る場所を確保する
 on_viewer = function(open)
 	state.viewer_open = open
+	update_pinch()
 	if state.opts.viewer_fullwidth == false or not win_valid() then
 		return
 	end
@@ -1239,6 +1279,7 @@ local function show()
 		send({ type = "refresh" })
 	end
 	render_status()
+	update_pinch()
 end
 
 -- 入力欄で打っている最中にウィンドウを閉じると、移った先のエディタが挿入モードのままになる
@@ -1265,6 +1306,7 @@ function M.hide()
 		state.win, state.input_win, state.saved_width, state.viewer_widened = nil, nil, nil, false
 		terminal.write(kitty.delete(IMAGE_ID))
 	end
+	update_pinch()
 end
 
 -- これから閉じるウィンドウのほかに、普通のウィンドウ(会話画面・入力欄・フロート・ターミナル以外)が残るかを調べる
@@ -1369,8 +1411,11 @@ function M.open(opts)
 		busy = false,
 		wheel = { dx = 0, dy = 0, zoom = 0, x = 0, y = 0, busy = false },
 		dragging = false,
+		-- 端末が前面にあるか。開く操作をしたのだから、最初は前面にある。
+		focused = true,
 	}
 	local group = vim.api.nvim_create_augroup("Emakicc", { clear = true })
+	pinch.retry()
 	set_image_highlight()
 	create_pane_buffer()
 	if chat then
@@ -1455,6 +1500,14 @@ function M.open(opts)
 
 	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = on_resize })
 	vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.close })
+	vim.api.nvim_create_autocmd({ "FocusGained", "FocusLost" }, {
+		group = group,
+		callback = function(args)
+			if state then
+				state.focused = args.event == "FocusGained"
+			end
+		end,
+	})
 	-- カラースキームを読み込み直すと独自の色は消されるので付け直し、会話画面の色も合わせ直す
 	vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = on_colorscheme })
 	-- 会話画面と入力欄は2つで1組。片方だけを手で閉じられたら、もう片方も隠す(会話は残る)。
@@ -1632,6 +1685,7 @@ function M.close()
 	leave_insert_in_input()
 	local closing = state
 	state = nil
+	update_pinch()
 	pcall(vim.api.nvim_del_augroup_by_name, "Emakicc")
 	unmap_mouse(closing)
 	if closing.job then
@@ -1660,6 +1714,8 @@ function M.stats()
 		ready = state.ready,
 		busy = state.busy,
 		visible = win_valid() == true,
+		focused = state.focused,
+		pinch = pinch.running(),
 		active_tab = (tabs.active(state.tabs) or {}).id,
 		commands = #((tabs.active(state.tabs) or {}).commands or {}),
 		tabs = vim.tbl_map(function(t)

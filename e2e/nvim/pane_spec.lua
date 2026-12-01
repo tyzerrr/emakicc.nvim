@@ -534,3 +534,137 @@ T.describe("図の拡大ビューア", function()
 		T.ok(T.wins().pane, "会話画面は出たまま")
 	end)
 end)
+
+T.describe("ピンチでの拡大縮小", function()
+	local file_seq = 0
+	local pinch_file
+
+	-- トラックパッドでの操作の代わりに、補助プログラムの代役へ「広げた量」を渡す
+	local function pinch(amount)
+		local f = assert(io.open(pinch_file, "a"))
+		f:write(string.format("m %.4f\n", amount))
+		f:close()
+	end
+
+	local function pinch_running()
+		return T.stats().pinch
+	end
+
+	local function open_with_pinch(opts)
+		file_seq = file_seq + 1
+		pinch_file = vim.env.EMAKICC_E2E_DIR .. "/pinch-" .. file_seq .. ".txt"
+		assert(io.open(pinch_file, "w")):close()
+		T.open(vim.tbl_extend("force", { pinch_zoom = true, pinch_cmd = { vim.env.EMAKICC_E2E_ROOT .. "/e2e/fake-pinch.sh", pinch_file } }, opts or {}))
+		T.ask("scenario:wide")
+		enter_pane()
+	end
+
+	local function open_viewer()
+		T.keys("z", 0)
+		T.wait(function() return viewer().open and viewer().stage.w > 1200 end, "全幅で開く")
+		T.wait(pinch_running, "ピンチを受け取り始める")
+	end
+
+	T.it("ビューアを開いている間、広げると拡大し、つまむと縮小する", function()
+		open_with_pinch()
+		open_viewer()
+		local before = viewer().scale
+
+		pinch(0.1)
+		T.wait(function() return math.abs(viewer().scale - before * 1.1) < before * 0.001 end, "1.1倍に拡大")
+		pinch(-0.2)
+		T.wait(function() return math.abs(viewer().scale - before * 1.1 * 0.8) < before * 0.001 end, "0.8倍に縮小")
+	end)
+
+	T.it("ポインタの下にある図の点を動かさずに拡大する(クリックしていなくても、動かしただけの位置を使う)", function()
+		open_with_pinch()
+		open_viewer()
+		T.keys("ii")
+		local origin = vim.fn.win_screenpos(T.wins().pane)
+		-- ボタンを押さずに動かす(35)。会話画面の左から30マス、上から10マスの位置。
+		T.mouse(35, origin[1] + 10, origin[2] + 30)
+		local px, py = 30.5 * 8, 10.5 * 17
+		local before = viewer()
+
+		pinch(0.2)
+
+		T.wait(function() return viewer().scale > before.scale * 1.19 end, "拡大")
+		local after = viewer()
+		T.near((px - before.x) / before.scale, (px - after.x) / after.scale, 0.5, "ポインタの下の点(横)")
+		T.near((py - before.y) / before.scale, (py - after.y) / after.scale, 0.5, "ポインタの下の点(縦)")
+	end)
+
+	T.it("ビューアを閉じたら受け取るのをやめ、動かしただけの位置を受け取る設定も元に戻す", function()
+		vim.o.mousemoveevent = false
+		open_with_pinch()
+		T.eq(false, pinch_running(), "開く前は動かさない")
+		open_viewer()
+		T.eq(true, vim.o.mousemoveevent, "開いている間は、動かしただけの位置を受け取る")
+
+		T.keys("q", 0)
+
+		T.wait(function() return not viewer().open and not pinch_running() end, "閉じて、受け取るのをやめる")
+		T.eq(false, vim.o.mousemoveevent, "元に戻す")
+	end)
+
+	T.it("会話画面を隠している間は受け取らず、出し直すとまた受け取る", function()
+		open_with_pinch()
+		open_viewer()
+
+		emakicc.hide()
+		T.wait(function() return not pinch_running() end, "受け取るのをやめる")
+		emakicc.toggle()
+
+		T.wait(pinch_running, "また受け取る")
+	end)
+
+	T.it("Neovim が前面にないときのピンチは使わない(ほかのアプリの上でのピンチも届くため)", function()
+		open_with_pinch()
+		open_viewer()
+		local before = viewer().scale
+
+		-- 端末が「前面でなくなった」と知らせる
+		T.raw("\27[O")
+		T.wait(function() return T.stats().focused == false end, "前面でなくなる")
+		pinch(0.3)
+		T.raw("\27[I")
+		T.wait(function() return T.stats().focused == true end, "前面に戻る")
+		pinch(0.1)
+
+		T.wait(function() return viewer().scale ~= before end, "前面に戻った後のピンチ")
+		T.near(before * 1.1, viewer().scale, before * 0.001, "前面でなかった間の分は入らない")
+	end)
+
+	T.it("設定しなければ、補助プログラムを動かさない", function()
+		T.open()
+		T.ask("scenario:wide")
+		enter_pane()
+		T.keys("z", 0)
+		T.wait(function() return viewer().open and viewer().stage.w > 1200 end, "全幅で開く")
+		T.sleep(200)
+
+		T.eq(false, pinch_running(), "動かさない")
+	end)
+
+	T.it("端末に「入力監視」の許可がなければ、そのことを知らせる", function()
+		-- 補助プログラムは、許可がないと終了コード 2 で終わる
+		T.open({ pinch_zoom = true, pinch_cmd = { "sh", "-c", "exit 2" } })
+		T.ask("scenario:wide")
+		enter_pane()
+		T.keys("z", 0)
+
+		T.notified("入力監視")
+		T.wait(function() return viewer().open end, "ビューアは開く")
+	end)
+
+	T.it("閉じると、補助プログラムを残さない", function()
+		open_with_pinch()
+		open_viewer()
+
+		emakicc.close()
+
+		T.wait(function()
+			return vim.trim(vim.fn.system({ "pgrep", "-f", pinch_file })) == ""
+		end, "補助プログラムの終了")
+	end)
+end)
