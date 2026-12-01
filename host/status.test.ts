@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { effortQuery, initialModel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput } from "./status";
+import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput } from "./status";
 
 describe("ANSI の色付き文字の読み取り", () => {
   test("色の指定ごとに区切り、24bit・256色・16色・太字を読む", () => {
@@ -60,6 +60,15 @@ describe("モデルの表示名", () => {
     expect(initialModel(models, "claude-opus-4-8")).toBe("claude-opus-4-8");
     expect(initialModel([...models, { value: "sonnet", resolvedModel: "claude-sonnet-5-5" }], "sonnet")).toBe("claude-sonnet-5-5");
     expect(initialModel(undefined, null)).toBeNull();
+  });
+
+  test("/model の答えの表示名から、モデルの ID を引く(既定に戻したときの \"(default)\" は外す)", () => {
+    const list = [...models, { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5" }];
+    expect(modelFromLabel(list, "Sonnet 5.5")).toBe("claude-sonnet-5-5");
+    expect(modelFromLabel(list, "Opus 5.5 (default)")).toBe("claude-opus-5-5");
+    // opusplan のように、一覧にない選び方は分からない
+    expect(modelFromLabel(list, "Opus in plan mode, else Sonnet")).toBeNull();
+    expect(modelFromLabel(undefined, "Sonnet 5.5")).toBeNull();
   });
 
   test("一覧にないモデルは ID のまま", () => {
