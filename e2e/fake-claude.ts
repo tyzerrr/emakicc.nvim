@@ -14,8 +14,13 @@ const option = (name: string) => { const i = argv.indexOf(name); return i >= 0 ?
 const DELAY = Number(process.env.FAKE_CLAUDE_DELAY_MS ?? 5);
 // /model で変わる
 let MODEL = process.env.FAKE_CLAUDE_MODEL ?? "fake-claude-1";
-const PERMISSION_MODE = option("--permission-mode") ?? "default";
-const init = () => emit({ type: "system", subtype: "init", session_id: sessionId, model: MODEL, cwd: process.cwd(), permissionMode: PERMISSION_MODE, claude_code_version: "9.9.9", output_style: "default" });
+const LAUNCH_MODE = option("--permission-mode") ?? "default";
+// 会話の途中で set_permission_mode により変わる
+let PERMISSION_MODE = LAUNCH_MODE;
+const init = () => {
+  log({ event: "init-mode", mode: PERMISSION_MODE });
+  emit({ type: "system", subtype: "init", session_id: sessionId, model: MODEL, cwd: process.cwd(), permissionMode: PERMISSION_MODE, claude_code_version: "9.9.9", output_style: "default" });
+};
 
 const log = (entry: Record<string, unknown>) => {
   if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, ...entry }) + "\n");
@@ -266,8 +271,9 @@ async function runSubagent(parent: string, tools: { name: string; input: unknown
 }
 
 const MODELS = [
-  { value: "default", resolvedModel: "fake-claude-1", displayName: "Default (recommended)" },
-  { value: "fake", resolvedModel: "fake-claude-1", displayName: "Fake 1" },
+  { value: "default", resolvedModel: "fake-claude-1", displayName: "Default (recommended)", supportsAutoMode: true },
+  { value: "fake", resolvedModel: "fake-claude-1", displayName: "Fake 1", supportsAutoMode: true },
+  // auto モードに対応していないモデル
   { value: "fake2", resolvedModel: "fake-claude-2", displayName: "Fake 2" },
 ];
 
@@ -409,6 +415,17 @@ process.stdin.on("data", (d) => {
         resolve({ behavior: "cancel" });
       }
       emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id } });
+    } else if (msg.type === "control_request" && msg.request?.subtype === "set_permission_mode") {
+      // 本物と同じく、起動時に許していなければ bypassPermissions は断り、変えたら status で知らせる
+      const mode = msg.request.mode;
+      log({ event: "set-permission-mode", mode });
+      if (mode === "bypassPermissions" && LAUNCH_MODE !== "bypassPermissions") {
+        emit({ type: "control_response", response: { subtype: "error", request_id: msg.request_id, error: "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions", error_code: "bypass_not_launched" } });
+      } else {
+        PERMISSION_MODE = mode;
+        emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { mode } } });
+        emit({ type: "system", subtype: "status", status: null, permissionMode: mode, session_id: sessionId });
+      }
     } else if (msg.type === "control_request" && msg.request?.subtype === "initialize") {
       log({ event: "initialize" });
       emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: COMMANDS, models: MODELS, current_permission_mode: PERMISSION_MODE } } });

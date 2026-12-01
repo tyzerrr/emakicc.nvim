@@ -9,6 +9,7 @@ import { ClaudeSession } from "./claude";
 import { commandList, modelChoices } from "./commands";
 import { addUser, apply, create, fail, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { listSessions, loadTranscript, readTranscript, transcriptPath } from "./transcript";
+import { autoModeAvailable, nextMode } from "./modes";
 import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "./status";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 
@@ -120,6 +121,8 @@ type Session = {
   statusTimer?: ReturnType<typeof setTimeout>;
   statusRunning: boolean;
   statusAgain: boolean;
+  // モードを変える命令の ID と、変える前のモード(断られたら戻す)
+  modeRequests?: Map<string, string>;
   // 閉じた後にも、止めたClaudeの最後の出力が届くことがある。それを画面に出すと、消した会話の表示が復活してしまう。
   closed: boolean;
 };
@@ -192,12 +195,22 @@ function onClaudeEvent(s: Session, event: any) {
       turn.reported = { ttftMs: event.ttft_ms, apiMs: event.duration_api_ms };
     }
   }
+  const pendingMode = event.type === "control_response" ? s.modeRequests?.get(event.response?.request_id) : undefined;
+  if (pendingMode !== undefined) {
+    s.modeRequests!.delete(event.response.request_id);
+    if (event.response.subtype === "error") {
+      s.conversation.permissionMode = pendingMode;
+      send({ type: "error", message: `モードを変えられませんでした: ${event.response.error ?? "unknown error"}` });
+      scheduleStatus(s);
+    }
+    return;
+  }
   // ブロックの終わりの合図は、たいてい見た目を変えない(書きかけの印が外れるだけ)
   mark(s, apply(s.conversation, event), !(event.type === "stream_event" && event.event?.type === "content_block_stop"));
   if (event.type === "rate_limit_event") {
     limits = rateLimits(limits, event);
     for (const other of sessions.values()) scheduleStatus(other);
-  } else if ((event.type === "system" && event.subtype === "init") || event.type === "result") scheduleStatus(s);
+  } else if ((event.type === "system" && (event.subtype === "init" || event.subtype === "status")) || event.type === "result") scheduleStatus(s);
   // ツールが終わった後は、ディスク上のファイルが変わっているかもしれない。Bash でも書き換えられるので、ツールの種類では絞らない。
   if (!s.closed && event.type === "user" && Array.isArray(event.message?.content) && event.message.content.some((b: any) => b?.type === "tool_result")) {
     send({ type: "files", tab: s.tab });
@@ -297,6 +310,27 @@ function refreshEffort(s: Session, model: string) {
   });
 }
 
+// /model で選んだ直後は、まだ前のモデルの init しか届いていない
+function currentModelId(s: Session, settingsModel: string | null): string | null {
+  const c = s.conversation;
+  return c.modelLabel ? modelFromLabel(s.models, c.modelLabel) : c.model ?? initialModel(s.models, settingsModel);
+}
+
+// mode を省くと、Shift+Tab と同じく次のモードにする。表示は Claude Code の知らせを待たずに変える。
+function changeMode(s: Session, mode: unknown) {
+  if (!chat) return;
+  const c = s.conversation;
+  const current = c.permissionMode ?? s.initialMode ?? "default";
+  const next = typeof mode === "string" ? mode : nextMode(current, {
+    // 起動時に許していなければ、Claude Code が断る
+    bypass: chat.permissionMode === "bypassPermissions" || s.initialMode === "bypassPermissions",
+    auto: autoModeAvailable(s.models, currentModelId(s, readSettings(chat.cwd, homedir()).model)),
+  });
+  (s.modeRequests ??= new Map()).set(s.claude.setPermissionMode(next), current);
+  c.permissionMode = next;
+  scheduleStatus(s);
+}
+
 async function updateStatus(s: Session) {
   if (s.closed || !chat) return;
   if (s.statusRunning) { s.statusAgain = true; return; }
@@ -304,8 +338,7 @@ async function updateStatus(s: Session) {
   try {
     const c = s.conversation;
     const settings = readSettings(chat.cwd, homedir());
-    // /model で選んだ直後は、まだ前のモデルの init しか届いていない
-    const modelId = c.modelLabel ? modelFromLabel(s.models, c.modelLabel) : c.model ?? initialModel(s.models, settings.model);
+    const modelId = currentModelId(s, settings.model);
     const model = modelId ? modelName(s.models, modelId) : c.modelLabel ?? null;
     if (modelId) refreshEffort(s, modelId);
     // どのモデルか引けなかったら(opusplan など)、前のモデルの effort は出さない
@@ -447,6 +480,11 @@ async function handle(msg: any) {
       turns.push(turn);
       mark(s, addUser(s.conversation, msg.text));
       s.claude.prompt(msg.text);
+      break;
+    }
+    case "mode": {
+      const s = target(msg);
+      if (s) changeMode(s, msg.mode);
       break;
     }
     case "interrupt":

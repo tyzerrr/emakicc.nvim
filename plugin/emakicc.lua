@@ -23,6 +23,15 @@ command("EmakiccYankCode", "yank_code")
 command("EmakiccYankResponse", "yank_response")
 command("EmakiccFollow", "follow")
 command("EmakiccDiff", "open_diff")
+-- モードを渡せばそれに、省けば Shift+Tab と同じく次のモードにする
+vim.api.nvim_create_user_command("EmakiccMode", function(args)
+	require("emakicc").cycle_mode(args.args ~= "" and args.args or nil)
+end, {
+	nargs = "?",
+	complete = function()
+		return { "default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions" }
+	end,
+})
 -- 言葉を渡せばそれを探し、省けば聞く
 vim.api.nvim_create_user_command("EmakiccSearch", function(args)
 	require("emakicc").search(args.args ~= "" and args.args or nil)

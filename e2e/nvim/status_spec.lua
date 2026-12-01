@@ -88,6 +88,36 @@ T.describe("状態表示", function()
 		T.eq("EmakiccModePlan", T.winbar_group("⏸ plan"))
 	end)
 
+	T.it("Shift+Tab で、Claude Code と同じ順番にモードを切り替える(入力欄でも会話画面でも)", function()
+		configure(false)
+		T.open()
+		local function wait_mode(label)
+			T.wait(function()
+				return T.winbar_rendered().text:find(label .. "  ✻", 1, true) ~= nil
+			end, label)
+		end
+		wait_mode("default")
+		vim.api.nvim_set_current_win(T.wins().input)
+		vim.cmd("startinsert")
+		T.sleep(40)
+
+		T.keys("<S-Tab>")
+		wait_mode("⏵⏵ accept edits")
+		T.eq("i", vim.fn.mode(), "挿入モードのまま")
+		T.eq({ "" }, vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(T.wins().input), 0, -1, false), "入力欄には何も入れない")
+
+		T.keys("<S-Tab>")
+		wait_mode("⏸ plan")
+
+		T.normal()
+		vim.api.nvim_set_current_win(T.wins().pane)
+		T.keys("<S-Tab>")
+		wait_mode("⏵⏵ auto")
+
+		vim.cmd("EmakiccMode default")
+		wait_mode("default")
+	end)
+
 	T.it("カラースキームを読み込み直しても、色を保つ", function()
 		configure(false)
 		T.open()

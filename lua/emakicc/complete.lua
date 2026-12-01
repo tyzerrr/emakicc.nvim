@@ -102,13 +102,22 @@ function M.model_items(models, query)
 	end, pick(models, query, "value"))
 end
 
--- auto はモデルの既定に戻す
-local EFFORTS = { "low", "medium", "high", "xhigh", "max", "auto" }
+-- Claude Code の /effort が受け付けるもの。説明は "/effort help" の答えから取った。
+local EFFORTS = {
+	{ word = "low", menu = "Quick, straightforward implementation" },
+	{ word = "medium", menu = "Balanced approach with standard testing" },
+	{ word = "high", menu = "Comprehensive implementation with extensive testing" },
+	{ word = "xhigh", menu = "Extended reasoning with thorough analysis (on supported models)" },
+	{ word = "max", menu = "Maximum capability with deepest reasoning (on supported models)" },
+	{ word = "auto", menu = "Use the default effort level for your model" },
+	{ word = "ultracode on", menu = "Dynamic workflows on every task (this session only)" },
+	{ word = "ultracode off", menu = "Turn ultracode off" },
+}
 
 function M.effort_items(query)
 	return vim.tbl_map(function(e)
-		return { word = e, dup = 1 }
-	end, pick(EFFORTS, query))
+		return { word = e.word, menu = truncate(e.menu), dup = 1 }
+	end, pick(EFFORTS, query, "word"))
 end
 
 -- ファイルと、それを含むフォルダ(末尾に /)を並べる
