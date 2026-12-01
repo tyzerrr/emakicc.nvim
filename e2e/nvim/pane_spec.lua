@@ -488,7 +488,6 @@ T.describe("図の拡大ビューア", function()
 	end)
 
 	T.it("自分で全幅にしていたときは、ビューアを閉じても全幅のまま", function()
-
 		enter_pane()
 		local pane = T.wins().pane
 		T.keys("f", 300)
