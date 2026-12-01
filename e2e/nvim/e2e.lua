@@ -5,6 +5,9 @@ local M = { notifications = {} }
 
 local dir = vim.env.EMAKICC_E2E_DIR
 local filter = vim.env.EMAKICC_E2E_FILTER or ""
+-- "2/3" なら、3組に分けたうちの2組目のテストだけを実行する(ランナーが、テストの多いspecを分けて同時に走らせる)
+local shard, shards = (vim.env.EMAKICC_E2E_SHARD or "1/1"):match("^(%d+)/(%d+)$")
+shard, shards = tonumber(shard) or 1, tonumber(shards) or 1
 local tests, scopes, exit_hooks = {}, {}, {}
 local results = { tests = {}, current = vim.NIL, done = false }
 local co
@@ -123,15 +126,29 @@ end
 
 -- 端末から届くバイト列をそのまま送る。Ctrl-C のように、API 経由(nvim_input)だと本物と違う扱いになるキーに使う。
 function M.raw(bytes, settle)
-	M.ctl({ op = "write", data = vim.base64.encode(bytes) })
+	M.write(bytes)
 	M.sleep(settle or 120)
 end
 
 -- ランナー(端末の代役)への頼み
+local ctl_sent = 0
 function M.ctl(command)
 	local f = assert(io.open(dir .. "/ctl.jsonl", "a"))
 	f:write(vim.json.encode(command) .. "\n")
 	f:close()
+	ctl_sent = ctl_sent + 1
+end
+
+-- 端末からの入力としてバイト列を送り、Neovim に渡るまで待つ。
+-- ランナーは頼みをまとめて読むので、渡る前に次を頼むと、続けて送ったはずの入力が一度に届く。マウスの位置は
+-- 最後に届いたものしか読めないため、押す・動かす・離すが一度に届くと、押した位置が動かした後の位置になってしまう。
+function M.write(bytes)
+	M.ctl({ op = "write", data = vim.base64.encode(bytes) })
+	local sent = ctl_sent
+	M.wait(function()
+		local ok, lines = pcall(vim.fn.readfile, dir .. "/ctl.jsonl.done")
+		return ok and (tonumber(lines[1]) or 0) >= sent
+	end, "端末からの入力が Neovim に渡る")
 end
 
 -- 端末の大きさを変える。cell_w, cell_h は1マスの画素数。
@@ -147,8 +164,7 @@ end
 -- 端末が送ってくるのと同じ形(SGR)でマウスの操作を送る。row, col は画面上のマス(1始まり)。
 -- button: 0=左 / 32=左を押したまま移動 / 64=ホイール上 / 65=ホイール下 / +16 でCtrl
 function M.mouse(button, row, col, release)
-	local bytes = string.format("\27[<%d;%d;%d%s", button, col, row, release and "m" or "M")
-	M.ctl({ op = "write", data = vim.base64.encode(bytes) })
+	M.write(string.format("\27[<%d;%d;%d%s", button, col, row, release and "m" or "M"))
 	M.sleep(80)
 end
 
@@ -347,6 +363,7 @@ end
 
 -- ---- 実行 ----
 local function reset()
+	local was_open = emakicc.stats() ~= nil
 	pcall(emakicc.close)
 	-- モードの切り替えは、Neovim に制御を返してから効く。落ち着く前に次のテストが始まると、最初のキーが違うモードで解釈される。
 	vim.api.nvim_input("<C-\\><C-n>")
@@ -355,6 +372,14 @@ local function reset()
 	M.wait(function()
 		return vim.api.nvim_get_mode().mode == "n"
 	end, "ノーマルモードへ戻る")
+	-- 端末の記録は少し遅れて書かれる。閉じたときの「画像を消す」命令が記録されるまで待たないと、
+	-- 次のテストが、このテストの画像や命令を自分のものとして数えてしまう。
+	if was_open then
+		M.wait(function()
+			local term = M.term()
+			return #term > 0 and term[#term].a == "d"
+		end, "端末が画像を消す命令を受け取る")
+	end
 	vim.cmd("silent! tabonly")
 	vim.cmd("silent! only")
 	vim.cmd("silent! %bwipeout!")
@@ -426,11 +451,11 @@ local function run_one(test)
 			host = M.host_pids(),
 		}, { newline = " ", indent = "" })
 	end
-	table.insert(results.tests, { name = test.name, ok = ok, err = ok and vim.NIL or err, ms = vim.uv.now() - started })
+	table.insert(results.tests, { name = test.name, index = test.index, ok = ok, err = ok and vim.NIL or err, ms = vim.uv.now() - started })
 	write_results()
 	local reset_ok, reset_err = xpcall(reset, debug.traceback)
 	if not reset_ok then
-		table.insert(results.tests, { name = test.name .. " (後始末)", ok = false, err = short(reset_err) })
+		table.insert(results.tests, { name = test.name .. " (後始末)", index = test.index, ok = false, err = short(reset_err) })
 	end
 end
 
@@ -457,8 +482,9 @@ function M.run()
 	co = coroutine.create(function()
 		local ok, err = xpcall(function()
 			reset()
-			for _, test in ipairs(tests) do
-				if filter == "" or test.name:find(filter, 1, true) then
+			for index, test in ipairs(tests) do
+				test.index = index
+				if (index - 1) % shards == shard - 1 and (filter == "" or test.name:find(filter, 1, true)) then
 					run_one(test)
 				end
 			end

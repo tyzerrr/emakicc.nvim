@@ -42,7 +42,8 @@ let lastFrame: Frame | null = null;
 let appliedKey = 0;
 const written = new Map<number, { path: string; receivedAt: number; writtenAt: number }>();
 // 端末が読むのを待つ時間。端末の処理が遅れているときに、読まれる前のファイルを消してしまうと画像が出なくなる。
-const UNREAD_GRACE_MS = 5000;
+// e2eテストは、この待ち時間だけを環境変数で短くして同じ流れを確かめる。
+const UNREAD_GRACE_MS = Number(process.env.EMAKICC_UNREAD_GRACE_MS) || 5000;
 
 function emit(f: Frame) {
   awaitingAck = true;
@@ -556,8 +557,10 @@ async function shutdown(code = 0) {
 }
 
 let buf = "";
+// 長い行は読み込みの境目で1文字の途中で切れることがある。かたまりごとに文字へ直すと、そこが化ける。
+process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => {
-  buf += d.toString();
+  buf += d;
   let i;
   while ((i = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, i);

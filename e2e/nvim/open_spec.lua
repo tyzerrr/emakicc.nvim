@@ -5,12 +5,16 @@ local emakicc = require("emakicc")
 local IMAGE_ID = 0x57500
 local PLACEHOLDER = vim.fn.nr2char(0x10EEEE)
 
--- 端末が最後に受け取った「画像を表示する」命令
-local function last_image()
-	local images = vim.tbl_filter(function(c)
-		return c.a == "T"
-	end, T.term())
-	return images[#images]
+-- 端末が最後に受け取った「画像を表示する」命令。from 番目までの命令は数えない。
+-- 端末の記録は前のテストの分も残っている。開いた直後は今回の画像がまだ記録されていないことがあり、
+-- そのとき前のテストの画像を今回のものとして返してしまわないようにする。
+local function last_image(from)
+	local term = T.term()
+	for i = #term, from + 1, -1 do
+		if term[i].a == "T" then
+			return term[i]
+		end
+	end
 end
 
 T.describe("会話画面を開く", function()
@@ -87,11 +91,12 @@ T.describe("会話画面を開く", function()
 	end)
 
 	T.it("端末へ、ウィンドウのマス数に合わせて画像を表示する命令を送る", function()
+		local seen = #T.term()
 		T.open()
 
 		local pane = T.wins().pane
 		local cols, rows = vim.api.nvim_win_get_width(pane), vim.api.nvim_win_get_height(pane)
-		local image = T.wait(last_image, "画像の命令")
+		local image = T.wait(function() return last_image(seen) end, "画像の命令")
 		T.eq(
 			{ a = "T", U = 1, i = IMAGE_ID, c = cols, r = rows, f = 100, t = "t", q = 2 },
 			{ a = image.a, U = image.U, i = image.i, c = image.c, r = image.r, f = image.f, t = image.t, q = image.q },
@@ -102,11 +107,12 @@ T.describe("会話画面を開く", function()
 	end)
 
 	T.it("画像の画素数は、ウィンドウのマス数×1マスの画素数", function()
+		local seen = #T.term()
 		T.open()
 
 		local pane = T.wins().pane
 		local cols, rows = vim.api.nvim_win_get_width(pane), vim.api.nvim_win_get_height(pane)
-		local image = T.wait(last_image, "画像の命令")
+		local image = T.wait(function() return last_image(seen) end, "画像の命令")
 		T.eq({ cols * 8, rows * 17 }, image.size, "画像の画素数")
 		T.eq({ cols * 8, rows * 17, 1 }, T.page("[innerWidth, innerHeight, devicePixelRatio]"), "ページの大きさ")
 	end)
@@ -114,21 +120,23 @@ T.describe("会話画面を開く", function()
 	T.it("1マスの画素数は、端末から実際の値を読む(決め打ちの値を使わない)", function()
 		T.resize_terminal(160, 48, 9, 20)
 
+		local seen = #T.term()
 		T.open()
 
 		local pane = T.wins().pane
 		local cols, rows = vim.api.nvim_win_get_width(pane), vim.api.nvim_win_get_height(pane)
-		T.eq({ cols * 9, rows * 20 }, T.wait(last_image, "画像の命令").size, "画像の画素数")
+		T.eq({ cols * 9, rows * 20 }, T.wait(function() return last_image(seen) end, "画像の命令").size, "画像の画素数")
 	end)
 
 	T.it("高精細な画面(1マスの画素数が多い)では、同じ見た目の大きさで画素数だけ2倍にする", function()
 		T.resize_terminal(160, 48, 16, 34)
 
+		local seen = #T.term()
 		T.open()
 
 		local pane = T.wins().pane
 		local cols, rows = vim.api.nvim_win_get_width(pane), vim.api.nvim_win_get_height(pane)
-		local image = T.wait(last_image, "画像の命令")
+		local image = T.wait(function() return last_image(seen) end, "画像の命令")
 		T.eq({ cols * 16, rows * 34 }, image.size, "画像の画素数")
 		T.eq({ cols * 8, rows * 17, 2 }, T.page("[innerWidth, innerHeight, devicePixelRatio]"), "ページの大きさ")
 		T.eq(2, T.stats().frame.dpr, "倍率")

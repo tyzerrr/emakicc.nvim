@@ -6,9 +6,12 @@
 画像ファイルを開いて大きさを確かめ、本物の端末と同じようにそのファイルを消す。受け取った命令は
 ファイルに記録し、テストから読めるようにする。テストの終了後は、プロセスや一時ファイルが残っていないかを調べる。
 
-使い方: python3 e2e/nvim/run.py [-v] [--keep] [--filter 文字列] [specファイル...]
+specファイルは互いに別の一時ディレクトリ(HOME・TMPDIR)で動くので、いくつかを同時に走らせる。結果は終わった順ではなく、
+specファイルの順に出す。
+
+使い方: python3 e2e/nvim/run.py [-v] [--keep] [--filter 文字列] [--jobs 数] [specファイル...]
 """
-import argparse, base64, fcntl, glob, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
+import argparse, base64, concurrent.futures, fcntl, glob, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 COLS, ROWS, CELL_W, CELL_H = 160, 48, 8, 17
@@ -16,6 +19,8 @@ PLACEHOLDER = "\U0010EEEE".encode()
 APC_START, APC_END = b"\x1b_G", b"\x1b\\"
 # 画像のID(0x057500)を表す文字色。Neovim は 38;2;R;G;B か 38:2:R:G:B の形で書く。
 IMAGE_FG = re.compile(rb"38[;:]2[;:]{1,2}5[;:]117[;:]0")
+# 1つの Neovim で走らせるテストの数の目安。これより多いspecファイルは分けて走らせる。
+TESTS_PER_SHARD = 12
 SAMPLE = "".join(f"local line_{i} = {i}\n" for i in range(1, 41))
 
 
@@ -144,7 +149,25 @@ def read_json_lines(path):
     return out
 
 
+def apply_ctl(fd, ctl_path, done):
+    """テストからの頼み(端末の大きさを変える、マウスなどの生の入力を送る)を実行し、済ませた数を返す。"""
+    commands = read_json_lines(ctl_path)
+    for command in commands[done:]:
+        if command["op"] == "resize":
+            set_winsize(fd, command["cols"], command["rows"], command.get("cell_w", CELL_W), command.get("cell_h", CELL_H))
+        elif command["op"] == "write":
+            os.write(fd, base64.b64decode(command["data"]))
+    if len(commands) > done:
+        # どこまで済ませたかをテストに知らせる。テストは、入力が Neovim に渡ってから次の入力を頼む。
+        with open(ctl_path + ".done.tmp", "w") as f:
+            f.write(str(len(commands)))
+        os.replace(ctl_path + ".done.tmp", ctl_path + ".done")
+    return len(commands)
+
+
 def run_spec(spec, args):
+    """specファイル(分けて走らせるときは、そのうちの1組)を実行し、テストの結果などを返す。"""
+    started = time.time()
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="emk-", dir="/tmp"))
     home, work = os.path.join(tmp, "home"), os.path.join(tmp, "work")
     os.makedirs(home)
@@ -157,7 +180,7 @@ def run_spec(spec, args):
         "HOME": home, "TMPDIR": tmp, "TERM": "xterm-256color", "COLORTERM": "truecolor",
         "FAKE_CLAUDE_LOG": os.path.join(tmp, "claude.log"),
         "EMAKICC_E2E_DIR": tmp, "EMAKICC_E2E_SPEC": os.path.abspath(spec), "EMAKICC_E2E_ROOT": ROOT,
-        "EMAKICC_E2E_FILTER": args.filter or "",
+        "EMAKICC_E2E_FILTER": args.filter or "", "EMAKICC_E2E_SHARD": args.shard,
     })
     pid, fd = pty.fork()
     if pid == 0:
@@ -173,14 +196,7 @@ def run_spec(spec, args):
                 terminal.feed(os.read(fd, 1 << 16))
             except OSError:
                 exited = True
-        # テストからの頼み(端末の大きさを変える、マウスなどの生の入力を送る)
-        commands = read_json_lines(ctl_path)
-        for command in commands[ctl_done:]:
-            if command["op"] == "resize":
-                set_winsize(fd, command["cols"], command["rows"], command.get("cell_w", CELL_W), command.get("cell_h", CELL_H))
-            elif command["op"] == "write":
-                os.write(fd, base64.b64decode(command["data"]))
-        ctl_done = len(commands)
+        ctl_done = apply_ctl(fd, ctl_path, ctl_done)
         if os.waitpid(pid, os.WNOHANG)[0]:
             exited = True
         if time.time() > deadline:
@@ -211,7 +227,6 @@ def run_spec(spec, args):
         time.sleep(0.05)
     leaks += [f"画像ファイル {os.path.basename(p)}" for p in glob.glob(os.path.join(tmp, "tty-graphics-protocol*"))]
     leaks += [f"Chromeのプロファイル {os.path.basename(p)}" for p in glob.glob(os.path.join(tmp, "emakicc-chrome-*"))]
-    tests.append({"name": "終了後に、プロセスや一時ファイルを残さない", "ok": not leaks, "err": "\n".join(leaks)})
     for p in pids:
         if alive(p):
             os.kill(p, signal.SIGKILL)
@@ -220,23 +235,64 @@ def run_spec(spec, args):
             os.kill(int(line.split()[0]), signal.SIGKILL)
         except (OSError, ValueError):
             pass
+    failed = leaks or any(not t["ok"] for t in tests)
+    screen = terminal.screen_text() if failed else ""
+    if not args.keep:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return {"tests": tests, "leaks": leaks, "screen": screen, "tmp": tmp, "seconds": time.time() - started}
 
-    name = os.path.basename(spec)
+
+def report(spec, parts, args):
+    """1つのspecファイルの結果(分けて走らせたときは全部の組)をまとめて出力し、(成功の数, 失敗の数) を返す。"""
+    # 分けて走らせても、specファイルに書いてある順に出す
+    tests = sorted((t for part in parts for t in part["tests"]), key=lambda t: t.get("index", 1 << 30))
+    leaks = [leak for part in parts for leak in part["leaks"]]
+    tests.append({"name": "終了後に、プロセスや一時ファイルを残さない", "ok": not leaks, "err": "\n".join(leaks)})
     failed = [t for t in tests if not t["ok"]]
     for t in tests:
         if args.verbose or not t["ok"]:
             print(f"  {'ok  ' if t['ok'] else 'FAIL'} {t['name']}" + (f"  ({t['ms']}ms)" if args.verbose and "ms" in t else ""))
             if not t["ok"]:
                 print("       " + str(t.get("err", "")).replace("\n", "\n       "))
-    print(f"{'ok  ' if not failed else 'FAIL'} {name}: {len(tests) - len(failed)} pass, {len(failed)} fail")
-    if failed and args.verbose:
-        print("  --- 端末に最後に出ていた文字 ---\n  " + terminal.screen_text().replace("\n", "\n  "))
-    if args.keep:
-        print(f"  一時ディレクトリ: {tmp}")
-    else:
-        shutil.rmtree(tmp, ignore_errors=True)
+    seconds = " + ".join(f"{part['seconds']:.1f}s" for part in parts)
+    print(f"{'ok  ' if not failed else 'FAIL'} {os.path.basename(spec)}: {len(tests) - len(failed)} pass, {len(failed)} fail" + (f"  ({seconds})" if args.verbose else ""))
+    for part in parts:
+        if part["screen"] and args.verbose:
+            print("  --- 端末に最後に出ていた文字 ---\n  " + part["screen"].replace("\n", "\n  "))
+        if args.keep:
+            print(f"  一時ディレクトリ: {part['tmp']}")
     sys.stdout.flush()
     return len(tests) - len(failed), len(failed)
+
+
+def run_in_child(spec, shard, args):
+    # 1組ごとに別のプロセスで実行する。擬似端末を作る fork は、スレッドのあるプロセスの中では安全に使えない。
+    command = [sys.executable, os.path.abspath(__file__), "--child", "--shard", shard, "--timeout", str(args.timeout), spec]
+    command += (["--keep"] if args.keep else []) + (["--filter", args.filter] if args.filter else [])
+    done = subprocess.run(command, capture_output=True, text=True)
+    try:
+        return json.loads(done.stdout.strip().split("\n")[-1])
+    except (ValueError, IndexError):
+        err = f"ランナーが異常終了しました (code {done.returncode})\n{done.stdout[-2000:]}\n{done.stderr[-2000:]}"
+        return {"tests": [{"name": f"(ランナー) {shard}", "ok": False, "err": err}], "leaks": [], "screen": "", "tmp": "", "seconds": 0}
+
+
+def default_jobs():
+    # 1組につき Neovim・ホスト・Chrome(数プロセス)・Claudeの代役が動く。コアの数だけ走らせると
+    # 取り合いになって待ち時間切れが出るので、半分にしておく。
+    cores = os.cpu_count() or 2
+    jobs = max(1, cores // 2)
+    # ほかの作業でマシンがすでにひどく混んでいるときは、さらに減らす(Chrome が時間内に起動しないことがあった)
+    if os.getloadavg()[0] > cores * 4:
+        jobs = max(1, jobs // 2)
+    return jobs
+
+
+def shards_for(spec, jobs):
+    """テストの多いspecファイルは、いくつかの Neovim に分けて走らせる(1つだけ長くかかって全体が延びるのを避ける)。"""
+    with open(spec, encoding="utf-8") as f:
+        count = len(re.findall(r"^\s*T\.it\(", f.read(), re.M))
+    return max(1, min(jobs, -(-count // TESTS_PER_SHARD)))
 
 
 def main():
@@ -245,15 +301,32 @@ def main():
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--keep", action="store_true", help="一時ディレクトリを消さずに残す(調査用)")
     parser.add_argument("--filter", help="名前にこの文字列を含むテストだけを実行する")
-    parser.add_argument("--timeout", type=float, default=240, help="specファイル1つあたりの制限時間(秒)")
+    parser.add_argument("--timeout", type=float, default=240, help="1組(specファイル、またはそれを分けたもの)あたりの制限時間(秒)")
+    parser.add_argument("--jobs", type=int, default=default_jobs(), help="同時に走らせる組の数。1 にすると、分けずに1つずつ順に走らせる")
+    parser.add_argument("--print-jobs", action="store_true", help="同時に走らせる数の既定値を出して終わる(Makefile が e2e-host にも同じ数を使う)")
+    parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--shard", default="1/1", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.print_jobs:
+        print(default_jobs())
+        return
     specs = args.specs or sorted(glob.glob(os.path.join(ROOT, "e2e/nvim/*_spec.lua")))
     if not os.path.exists(os.path.join(ROOT, "web/dist/app.js")):
         sys.exit("会話画面がビルドされていません。先に make web を実行してください。")
+    if args.child:
+        print(json.dumps(run_spec(specs[0], args)))
+        return
+    jobs = max(1, args.jobs)
     passed = failed = 0
-    for spec in specs:
-        p, f = run_spec(spec, args)
-        passed, failed = passed + p, failed + f
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        running = {}
+        # テストの多いspecから始める(最後に長いものが1つだけ残ると、その分だけ全体が延びる)
+        for spec in sorted(specs, key=lambda spec: shards_for(spec, jobs), reverse=True):
+            n = shards_for(spec, jobs)
+            running[spec] = [pool.submit(run_in_child, spec, f"{k}/{n}", args) for k in range(1, n + 1)]
+        for spec in specs:
+            p, f = report(spec, [part.result() for part in running[spec]], args)
+            passed, failed = passed + p, failed + f
     print(f"\n{passed} pass, {failed} fail ({len(specs)} files)")
     sys.exit(1 if failed else 0)
 
