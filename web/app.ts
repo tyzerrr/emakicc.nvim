@@ -445,12 +445,27 @@ const viewer = createViewer((open) => notify({ event: "viewer", open }));
 // ファイルの場所は Neovim で開く。リンクは、ここで開くとこのページが別のページに変わってしまうので、
 // ページはそのままにして、Webのリンクだけを Neovim 経由でブラウザに開かせる。
 chat.addEventListener("click", (e) => {
+  // 文字を選ぶためのドラッグが、たまたまリンクの上で終わっただけのときは開かない
+  if (selectedText()) return;
   const target = e.target as HTMLElement;
   const ref = target.closest<HTMLElement>(".fileref");
   const link = target.closest<HTMLAnchorElement>("a");
   if (link) e.preventDefault();
   if (ref) notify({ event: "open", ...refOf(ref) });
   else if (link && /^https?:\/\//i.test(link.href)) notify({ event: "link", url: link.href });
+});
+
+// 会話は画像なので、端末の範囲選択では文字を取れない。ページで選んだ文字を、離したときに Neovim のレジスタへ送る
+// (端末の「選んだらコピー」と同じ使い方)。
+function selectedText(): string {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !chat.contains(selection.anchorNode)) return "";
+  return selection.toString();
+}
+
+document.addEventListener("mouseup", () => {
+  const text = selectedText();
+  if (text.trim()) notify({ event: "copy", text, charwise: true });
 });
 
 // ---- キーで開くための目印(Vimium のように、見えている場所に1文字ずつ重ねる) ----

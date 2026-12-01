@@ -18,7 +18,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Zoom viewer for diagrams.** Open any diagram in a full-width viewer, then pan and zoom with the trackpad, the mouse or the keyboard. A minimap shows where you are.
 - **Sessions as tabs.** Start a new conversation, resume a past one from a list, or fork the current one into a new tab that keeps its context.
 - **Open files from the conversation.** A path such as `host/main.ts:42` in a response opens in your editor at that line, by click or by a Vimium-style key hint.
-- **Copy.** Copy a code block, a diagram's source or a whole response into Neovim's registers with a key or a click.
+- **Copy.** Drag over text in the pane to copy it, or copy a code block, a diagram's source or a whole response with a key or a click. It goes into Neovim's registers.
 - **Permission prompts.** When Claude asks to write a file or run a command, a card shows what it will do. Answer with a key (`y` / `a` / `n`) or a click.
 - **Search the conversation.** Press `/` in the pane to search, then `n` / `N` to move between matches.
 - **Edit diffs.** Each edit Claude makes shows as a diff with line numbers under its row. `gd` opens the whole change in Neovim's diff view.
@@ -142,10 +142,11 @@ A notice shows which match you are on, such as 検索 2/11. The search ignores c
 
 ### Copying
 
-The conversation is an image, so its text cannot be selected. Copy it instead. The text goes to the unnamed register, `"0` and `"+` (when your Neovim has a clipboard), as whole lines, so `p` pastes it as lines.
+The text goes to the unnamed register, `"0` and `"+` (when your Neovim has a clipboard). Text you drag over goes in as characters, so `p` pastes it inside a line. The others go in as whole lines, so `p` pastes them as lines.
 
 | Where | Key | What it copies |
 |---|---|---|
+| Pane | Drag over text with the mouse. Double-click for a word, triple-click for a paragraph | The selected text, as soon as you release the button |
 | Prompt or pane (normal mode) | `gy` | The code block nearest the middle of the pane. For a mermaid diagram, its source. |
 | Prompt or pane (normal mode) | `gY` | The latest response, as markdown |
 | The code block or diagram | Click **コピー** | That block |
@@ -298,7 +299,7 @@ Waiting time is dominated by Claude Code itself. In a comparison across five kin
 ## Limitations
 
 - **Claude cannot ask multiple-choice questions or ask you to approve a plan.** Permission prompts work, but the `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` tools have no screen yet, so they are turned off.
-- **The conversation is an image.** You cannot select its text with Neovim. Code blocks and responses can be copied (see "Copying"), and the text can be searched (see "Searching").
+- **The conversation is an image.** Neovim's `v` and the terminal's own selection cannot select its text. Drag with the mouse in the pane instead, or use the copy keys (see "Copying"). The text can be searched (see "Searching").
 - **Only paths in inline code or links are clickable.** A path written as plain text in a sentence is not detected, and only well-known file extensions count.
 - **Mouse precision is one cell.** Terminals report the pointer position in cells, so dragging moves in steps of one cell.
 - **Narrow panes shrink wide diagrams.** Use `f` or the zoom viewer.

@@ -125,7 +125,8 @@ export class CdpHost {
   mouse(type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number, clickCount = 1) {
     const pressed = type !== "mouseReleased";
     return this.send("Input.dispatchMouseEvent", {
-      type, x: x / this.dpr, y: y / this.dpr, button: type === "mouseMoved" ? "none" : "left",
+      // 移動は押したままのドラッグとしてしか送らない。ボタンを "none" にすると、Chrome は文字の範囲選択を広げない。
+      type, x: x / this.dpr, y: y / this.dpr, button: "left",
       buttons: pressed ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : clickCount,
     });
   }
