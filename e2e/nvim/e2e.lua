@@ -386,7 +386,7 @@ local function reset()
 	vim.cmd("silent! edit sample.lua")
 	vim.cmd("silent! colorscheme default")
 	vim.o.background = "dark"
-	emakicc.setup({ claude_cmd = vim.env.EMAKICC_E2E_ROOT .. "/e2e/fake-claude.ts", width_percentage = 0.45 })
+	emakicc.setup({ claude_cmd = vim.env.EMAKICC_E2E_ROOT .. "/e2e/fake-claude.ts", width_percentage = 0.45, pinch_cmd = { "cat" } })
 	if resized then
 		resized = false
 		M.resize_terminal(160, 48, 8, 17)

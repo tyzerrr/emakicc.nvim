@@ -12,7 +12,8 @@ vim.opt.more = false
 vim.g.mapleader = " "
 vim.cmd("runtime plugin/emakicc.lua")
 
-require("emakicc").setup({ claude_cmd = root .. "/e2e/fake-claude.ts", width_percentage = 0.45 })
+-- ピンチは macOS では既定で有効。本物の補助プログラムは macOS に許可を求めるので、何も出力しない代役(cat)に差し替える。
+require("emakicc").setup({ claude_cmd = root .. "/e2e/fake-claude.ts", width_percentage = 0.45, pinch_cmd = { "cat" } })
 
 -- README に載せているのと同じ割り当て
 local function emakicc(name)
