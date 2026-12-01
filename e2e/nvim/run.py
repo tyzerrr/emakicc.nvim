@@ -280,7 +280,12 @@ def run_in_child(spec, shard, args):
 def default_jobs():
     # 1組につき Neovim・ホスト・Chrome(数プロセス)・Claudeの代役が動く。コアの数だけ走らせると
     # 取り合いになって待ち時間切れが出るので、半分にしておく。
-    return max(1, (os.cpu_count() or 2) // 2)
+    cores = os.cpu_count() or 2
+    jobs = max(1, cores // 2)
+    # ほかの作業でマシンがすでにひどく混んでいるときは、さらに減らす(Chrome が時間内に起動しないことがあった)
+    if os.getloadavg()[0] > cores * 4:
+        jobs = max(1, jobs // 2)
+    return jobs
 
 
 def shards_for(spec, jobs):
@@ -298,9 +303,13 @@ def main():
     parser.add_argument("--filter", help="名前にこの文字列を含むテストだけを実行する")
     parser.add_argument("--timeout", type=float, default=240, help="1組(specファイル、またはそれを分けたもの)あたりの制限時間(秒)")
     parser.add_argument("--jobs", type=int, default=default_jobs(), help="同時に走らせる組の数。1 にすると、分けずに1つずつ順に走らせる")
+    parser.add_argument("--print-jobs", action="store_true", help="同時に走らせる数の既定値を出して終わる(Makefile が e2e-host にも同じ数を使う)")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--shard", default="1/1", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.print_jobs:
+        print(default_jobs())
+        return
     specs = args.specs or sorted(glob.glob(os.path.join(ROOT, "e2e/nvim/*_spec.lua")))
     if not os.path.exists(os.path.join(ROOT, "web/dist/app.js")):
         sys.exit("会話画面がビルドされていません。先に make web を実行してください。")

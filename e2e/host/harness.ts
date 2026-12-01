@@ -93,7 +93,11 @@ export async function startHost(options: HostOptions = {}) {
         const errors = messages.filter((m) => m.type === "error").map((m) => m.message);
         throw new Error(`待ち時間切れ: ${label}\n最後の値: ${last instanceof Error ? last.message : JSON.stringify(last)}\nホストのエラー: ${JSON.stringify(errors)}\nstderr: ${stderr.slice(-800)}`);
       }
-      if (exit) throw new Error(`ホストが終了しました (code ${exit.code}) : ${label}\nstderr: ${stderr.slice(-800)}`);
+      if (exit) {
+        // 終了の理由(Chrome が起動しなかった、など)は stderr ではなくメッセージで届く
+        const fatal = messages.filter((m) => m.type === "fatal").map((m) => m.message);
+        throw new Error(`ホストが終了しました (code ${exit.code}) : ${label}\n理由: ${JSON.stringify(fatal)}\nstderr: ${stderr.slice(-800)}`);
+      }
       await sleep(15);
     }
   }

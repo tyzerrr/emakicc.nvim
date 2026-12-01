@@ -1,8 +1,8 @@
 .PHONY: test e2e e2e-host e2e-nvim web bench-page demo demo-video bench
 
-# e2eテストを同時にいくつ走らせるか。1つにつき Chrome などが数プロセス動くので、コアの数の半分にしておく
-# (コアの数だけ走らせると取り合いになり、待ち時間切れが出る)。make e2e E2E_JOBS=1 で1つずつ順に走らせる。
-E2E_JOBS ?= $(shell python3 -c "import os; print(max(1, (os.cpu_count() or 2) // 2))")
+# e2eテストを同時にいくつ走らせるか。既定はコアの数の半分で、マシンが混んでいるときはさらに減らす(e2e/nvim/run.py)。
+# make e2e E2E_JOBS=1 で1つずつ順に走らせる。
+E2E_JOBS ?= $(shell python3 e2e/nvim/run.py --print-jobs)
 
 # 単体テスト(数秒で終わる)
 test:
