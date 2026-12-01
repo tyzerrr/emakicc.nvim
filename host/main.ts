@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { ClaudeSession } from "./claude";
-import { commandList } from "./commands";
+import { commandList, modelChoices } from "./commands";
 import { addUser, apply, create, fail, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { listSessions, loadTranscript, readTranscript, transcriptPath } from "./transcript";
 import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "./status";
@@ -215,7 +215,7 @@ function newSession(msg: { tab: string; sessionId?: string; resume?: string; for
   claude.onEvent = (event) => onClaudeEvent(s, event);
   claude.onInitialize = (response) => {
     if (s.closed) return;
-    send({ type: "commands", tab: s.tab, commands: commandList(response) });
+    send({ type: "commands", tab: s.tab, commands: commandList(response), models: modelChoices(response) });
     s.models = response?.models;
     if (typeof response?.current_permission_mode === "string") s.initialMode = response.current_permission_mode;
     scheduleStatus(s);

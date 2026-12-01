@@ -348,6 +348,7 @@ local function on_message(msg)
 		local tab = tabs.find_by_id(state.tabs, msg.tab)
 		if tab then
 			tab.commands = msg.commands
+			tab.models = msg.models
 		end
 	elseif msg.type == "files" then
 		reload_files()
@@ -1056,12 +1057,20 @@ local function update_completion()
 	local row, col = unpack(vim.api.nvim_win_get_cursor(0))
 	local ctx = complete.context(vim.api.nvim_get_current_line(), col, row)
 	if not ctx then
+		-- / や @ まで消したら、前の一覧を残さない
+		if vim.fn.pumvisible() == 1 then
+			vim.fn.complete(col + 1, {})
+		end
 		return
 	end
 	local items
+	local active = tabs.active(state.tabs)
 	if ctx.kind == "command" then
-		local active = tabs.active(state.tabs)
 		items = complete.command_items(active and active.commands or {}, ctx.query)
+	elseif ctx.kind == "model" then
+		items = complete.model_items(active and active.models or {}, ctx.query)
+	elseif ctx.kind == "effort" then
+		items = complete.effort_items(ctx.query)
 	else
 		if not state.files then
 			state.files = complete.list_files(state.cwd)
@@ -1092,6 +1101,14 @@ local function create_input_buffer()
 		vim.api.nvim_feedkeys(vim.keycode("<Tab>"), "n", false)
 	end))
 	-- 改行はShift+Enter。Ghosttyの設定でShift+EnterをESC+CR(=Alt+Enter)として送っている場合にも効くよう両方に割り当てる。
+	-- Backspace は InsertCharPre が起きないので、実際に消えた後(TextChangedI)に出し直す
+	vim.keymap.set("i", "<BS>", function()
+		state.erased = true
+		return "<BS>"
+	end, { buffer = buf, expr = true })
+	-- 閉じた一覧を出し直す。端末によって Ctrl-Space は NUL(<C-@>)として届く。
+	map("i", "<C-Space>", update_completion)
+	map("i", "<C-@>", update_completion)
 	map("i", "<S-CR>", "<CR>")
 	map("i", "<M-CR>", "<CR>")
 	map("n", "<C-c>", M.interrupt)
@@ -1122,6 +1139,16 @@ local function create_input_buffer()
 				state.files = nil
 			end
 			vim.schedule(update_completion)
+		end,
+	})
+	vim.api.nvim_create_autocmd("TextChangedI", {
+		group = "Emakicc",
+		buffer = buf,
+		callback = function()
+			if state.erased then
+				state.erased = false
+				update_completion()
+			end
 		end,
 	})
 	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = close_later })

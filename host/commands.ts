@@ -12,3 +12,14 @@ export function commandList(response: any): Command[] {
     return [{ name, description: str(c.description), argumentHint: str(c.argumentHint), aliases: Array.isArray(c.aliases) ? c.aliases.filter((a: unknown) => typeof a === "string") : [] }];
   });
 }
+
+// /model の後ろに書ける値(入力欄の補完に使う)
+export type ModelChoice = { value: string; displayName: string; description: string };
+
+export function modelChoices(response: any): ModelChoice[] {
+  if (!Array.isArray(response?.models)) return [];
+  return response.models.flatMap((m: any): ModelChoice[] => {
+    const value = str(m?.value);
+    return value ? [{ value, displayName: str(m.displayName), description: str(m.description) }] : [];
+  });
+}

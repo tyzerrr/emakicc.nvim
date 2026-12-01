@@ -106,9 +106,11 @@ Past conversations are the ones Claude Code saved for the current working direct
 | Type | You get |
 |---|---|
 | `/` at the start of the prompt | The slash commands Claude Code accepts: built-in commands such as `/compact`, `/context` and `/model`, your skills, and plugin commands. Each shows its arguments and description. |
+| `/model ` | The models you can switch to, with their names and descriptions. |
+| `/effort ` | `low`, `medium`, `high`, `xhigh`, `max` and `auto`. |
 | `@` at the start of a word | Files and folders in the working directory. In a git repository, files that `.gitignore` excludes are left out. |
 
-Typing narrows the list (fuzzy). `Enter` or `Tab` picks the highlighted item, and a second `Enter` sends. `<C-n>` / `<C-p>` move and `<C-e>` closes the list.
+Typing narrows the list (fuzzy), and so does `Backspace`. `Enter` or `Tab` picks the highlighted item, and a second `Enter` sends. `<C-n>` / `<C-p>` move, `<C-e>` closes the list, and `<C-Space>` opens it again.
 
 - **Where the list comes from:** emakicc asks Claude Code for its list when Claude Code starts, so the list matches your version and setup.
 - **`/clear`:** a divider marks where the new conversation starts. Earlier messages stay on screen, but Claude no longer sees them.

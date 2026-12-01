@@ -12,6 +12,11 @@ function M.context(line, col, row)
 	if name then
 		return { kind = "command", start = 1, query = name }
 	end
+	-- /model と /effort は、後ろに書く値も選べるようにする(Claude Code の TUI では選ぶ画面が出る)
+	local command, arg = before:match("^/(%a+) (%S*)$")
+	if row == 1 and (command == "model" or command == "effort") then
+		return { kind = command, start = #before - #arg + 1, query = arg }
+	end
 	local at, query = before:match("()@([^%s@]*)$")
 	-- メールアドレスなど、単語の途中の @ はファイルの指定ではない
 	if at and (at == 1 or before:sub(at - 1, at - 1):match("%s")) then
@@ -60,6 +65,50 @@ function M.command_items(commands, query)
 		local hint = c.argumentHint ~= "" and " " .. c.argumentHint or ""
 		return { word = "/" .. c.name, abbr = "/" .. c.name .. hint, menu = truncate(c.description or ""), dup = 1 }
 	end, picked)
+end
+
+-- 前方一致を先に、あいまいに一致するものを後に並べる
+local function pick(list, query, key)
+	if query == "" then
+		return list
+	end
+	local function name(x)
+		return key and x[key] or x
+	end
+	local picked, seen = {}, {}
+	local function add(x)
+		-- matchfuzzy は表の写しを返すので、名前で同じものかを見る
+		if not seen[name(x)] then
+			seen[name(x)] = true
+			table.insert(picked, x)
+		end
+	end
+	for _, x in ipairs(list) do
+		if starts(name(x), query) then
+			add(x)
+		end
+	end
+	local fuzzy = key and vim.fn.matchfuzzy(list, query, { key = key }) or vim.fn.matchfuzzy(list, query)
+	for _, x in ipairs(fuzzy) do
+		add(x)
+	end
+	return picked
+end
+
+function M.model_items(models, query)
+	return vim.tbl_map(function(m)
+		local menu = m.displayName ~= "" and m.description ~= "" and (m.displayName .. " · " .. m.description) or m.displayName
+		return { word = m.value, abbr = m.value, menu = truncate(menu or ""), dup = 1 }
+	end, pick(models, query, "value"))
+end
+
+-- auto はモデルの既定に戻す
+local EFFORTS = { "low", "medium", "high", "xhigh", "max", "auto" }
+
+function M.effort_items(query)
+	return vim.tbl_map(function(e)
+		return { word = e, dup = 1 }
+	end, pick(EFFORTS, query))
 end
 
 -- ファイルと、それを含むフォルダ(末尾に /)を並べる
