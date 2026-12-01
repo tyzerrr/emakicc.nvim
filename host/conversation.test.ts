@@ -552,6 +552,16 @@ describe("状態表示の材料", () => {
   });
 });
 
+describe("モードの切り替え", () => {
+  test("会話の途中でモードを変えた知らせ(system status)で、今のモードを書き換える", () => {
+    const c = create();
+    apply(c, { type: "system", subtype: "init", session_id: "s", model: "m", permissionMode: "default" });
+
+    expect(apply(c, { type: "system", subtype: "status", status: null, permissionMode: "plan", session_id: "s" })).toEqual([]);
+    expect(c.permissionMode).toBe("plan");
+  });
+});
+
 describe("/model で選んだモデル", () => {
   test("答えの表示名を覚えておき、次の init で本物の ID に置き換える", () => {
     const c = create();

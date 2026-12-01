@@ -270,6 +270,11 @@ export function apply(c: Conversation, msg: any): number[] {
     if (typeof msg.output_style === "string") c.outputStyle = msg.output_style;
     return [];
   }
+  // Shift+Tab などで会話の途中にモードを変えると、次の質問の init を待たずに知らせが届く
+  if (msg.type === "system" && msg.subtype === "status") {
+    if (typeof msg.permissionMode === "string") c.permissionMode = msg.permissionMode;
+    return [];
+  }
   if (msg.type === "conversation_reset") return notice(c, "ここから新しい会話です(それまでの内容は Claude に引き継がれません)");
   if (msg.type === "system" && msg.subtype === "compact_boundary") return notice(c, "ここまでの会話を要約しました");
   if (msg.type === "control_request") return onControlRequest(c, msg);

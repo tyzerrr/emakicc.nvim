@@ -161,11 +161,22 @@ describe("complete.model_items", function()
 end)
 
 describe("complete.effort_items", function()
+	it("Claude Code の /effort が受け付けるものを全部、説明を添えて出す", function()
+		local items = complete.effort_items("")
+		assert.are.same(
+			{ "low", "medium", "high", "xhigh", "max", "auto", "ultracode on", "ultracode off" },
+			vim.tbl_map(function(i)
+				return i.word
+			end, items)
+		)
+		assert.are.same({ word = "auto", menu = "Use the default effort level for your model", dup = 1 }, items[6])
+		assert.are.same("Dynamic workflows on every task (this session only)", items[7].menu)
+	end)
+
 	it("effort の値を、打った文字で絞り込んで出す", function()
-		local all = vim.tbl_map(function(i)
+		assert.are.same({ "ultracode on", "ultracode off" }, vim.tbl_map(function(i)
 			return i.word
-		end, complete.effort_items(""))
-		assert.are.same({ "low", "medium", "high", "xhigh", "max", "auto" }, all)
+		end, complete.effort_items("ul")))
 		-- 前方一致を先に、あいまいに一致するものを後に
 		assert.are.same({ "high", "xhigh" }, vim.tbl_map(function(i)
 			return i.word

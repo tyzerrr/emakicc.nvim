@@ -95,6 +95,7 @@ Past conversations are the ones Claude Code saved for the current working direct
 | Prompt (insert) | `Shift+Enter` | New line |
 | Prompt (normal) | `<C-d>` `<C-u>` `<C-e>` `<C-y>` | Scroll the conversation |
 | Prompt (normal) | `<C-c>` | Interrupt the response |
+| Prompt or pane | `Shift+Tab` | Switch the permission mode, as in Claude Code (see "Status") |
 | Pane | `j` `k` `<C-d>` `<C-u>` `gg` `G` | Scroll |
 | Pane | `i` / `Enter` | Go to the prompt |
 | Pane | `f` | Toggle between full width and the normal width |
@@ -107,7 +108,7 @@ Past conversations are the ones Claude Code saved for the current working direct
 |---|---|
 | `/` at the start of the prompt | The slash commands Claude Code accepts: built-in commands such as `/compact`, `/context` and `/model`, your skills, and plugin commands. Each shows its arguments and description. |
 | `/model ` | The models you can switch to, with their names and descriptions. |
-| `/effort ` | `low`, `medium`, `high`, `xhigh`, `max` and `auto`. |
+| `/effort ` | Everything Claude Code's `/effort` accepts: `low`, `medium`, `high`, `xhigh`, `max`, `auto`, `ultracode on` and `ultracode off`, with what each means. |
 | `@` at the start of a word | Files and folders in the working directory. In a git repository, files that `.gitignore` excludes are left out. |
 
 Typing narrows the list (fuzzy), and so does `Backspace`. `Enter` or `Tab` picks the highlighted item, and a second `Enter` sends. `<C-n>` / `<C-p>` move, `<C-e>` closes the list, and `<C-Space>` opens it again.
@@ -155,6 +156,7 @@ The text goes to the unnamed register, `"0` and `"+` (when your Neovim has a cli
 ### Status
 
 - **Above the prompt (right end):** the permission mode with Claude Code's marks (such as `⏵⏵ auto`, `⏵⏵ accept edits` or `⏸ plan`), then `✻ Opus 5.5 Medium`: the model and the effort level. They show before your first prompt, and `/model` and `/effort` update them.
+  - **Switching the mode:** `Shift+Tab` in the prompt (insert or normal mode) or the pane goes to the next mode in Claude Code's order: `default` → `acceptEdits` → `plan` → `bypassPermissions` → `auto` → `default`. `bypassPermissions` is in the cycle only when Claude Code was started in that mode, and `auto` only when the current model supports it. `:EmakiccMode plan` picks a mode by name, including `dontAsk`, and `:EmakiccMode` alone works like `Shift+Tab`. The new mode applies right away, even in the middle of a response, and stays after Claude Code restarts. If Claude Code refuses a mode, the bar goes back and a message says why.
   - **Effort:** Claude Code does not report the effort it uses. emakicc asks a separate `claude -p --no-session-persistence "/effort status"`, which costs nothing, writes no session and runs no hooks. Asking inside the conversation would add the answer to Claude's context and to the resume list. The answer follows your settings and the model's own default, and is asked again when the model changes and every few minutes. A level you pick with `/effort` wins.
 - **Under the prompt:** if your Claude Code settings have a `statusLine` command, emakicc runs it the way Claude Code does. The command gets the session, model, workspace, cost, context use and plan rate limits as JSON on stdin, and its output appears under the prompt with its colors, one window row per line. It runs again when a response ends, when the model changes, when new rate limits arrive, and every 10 seconds, so a clock in it stays roughly current. Basic 16 colors follow your colorscheme's terminal colors.
 

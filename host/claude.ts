@@ -50,6 +50,9 @@ export class ClaudeSession {
   // initialize の答え(使えるスラッシュコマンドなど)
   onInitialize: (response: any) => void = () => {};
   private initializeId: string | undefined;
+  // 会話の途中で選んだモード。落ちて起動し直すと起動時のモードに戻るので、送り直すために覚えておく。
+  // 起動の引数を変えないのは、bypassPermissions を許して起動したことを失わないため。
+  private mode: string | undefined;
 
   constructor(private opts: ClaudeOptions) {}
 
@@ -92,6 +95,9 @@ export class ClaudeSession {
     // コマンドの一覧は、TUI と違って聞かないと届かない。最初の質問より前に補完で使いたいので、起動したらすぐ聞く。
     this.initializeId = `emakicc-${++this.requestSeq}`;
     proc.stdin!.write(JSON.stringify({ type: "control_request", request_id: this.initializeId, request: { subtype: "initialize" } }) + "\n");
+    if (this.mode && this.mode !== this.opts.permissionMode) {
+      proc.stdin!.write(JSON.stringify(this.modeRequest(this.mode)) + "\n");
+    }
     this.onSpawn();
     return proc;
   }
@@ -112,6 +118,18 @@ export class ClaudeSession {
   // 許可の確認(control_request)への答え
   respond(requestId: string, response: unknown) {
     this.write({ type: "control_response", response: { subtype: "success", request_id: requestId, response } });
+  }
+
+  private modeRequest(mode: string) {
+    return { type: "control_request", request_id: `emakicc-${++this.requestSeq}`, request: { subtype: "set_permission_mode", mode } };
+  }
+
+  // 返す ID で、断られたとき(control_response の error)を見分ける
+  setPermissionMode(mode: string): string {
+    this.mode = mode;
+    const request = this.modeRequest(mode);
+    this.write(request);
+    return request.request_id;
   }
 
   interrupt() {

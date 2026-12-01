@@ -616,6 +616,7 @@ local function map_keys(buf)
 	local function page()
 		return state.frame.height
 	end
+	map("<S-Tab>", function() M.cycle_mode() end)
 	map("j", function() M.scroll(60) end)
 	map("k", function() M.scroll(-60) end)
 	map("<C-e>", function() M.scroll(20) end)
@@ -699,6 +700,14 @@ function M.prompt(text)
 	tab.title = tab.title or tabs.title_from_prompt(text)
 	send({ type = "prompt", tab = tab.id, text = text })
 	render_status()
+end
+
+-- mode を省くと、Claude Code の Shift+Tab と同じく次のモードにする(順番はホストが決める)
+function M.cycle_mode(mode)
+	local tab = state and tabs.active(state.tabs)
+	if tab then
+		send({ type = "mode", tab = tab.id, mode = mode })
+	end
 end
 
 function M.interrupt()
@@ -1125,6 +1134,8 @@ local function create_input_buffer()
 	map("i", "<S-CR>", "<CR>")
 	map("i", "<M-CR>", "<CR>")
 	map("n", "<C-c>", M.interrupt)
+	-- Claude Code と同じく、打っている途中でも切り替えられるようにする
+	map({ "n", "i" }, "<S-Tab>", function() M.cycle_mode() end)
 	map("n", "<C-d>", function() M.scroll(state.frame.height / 2) end)
 	map("n", "<C-u>", function() M.scroll(-state.frame.height / 2) end)
 	map("n", "<C-e>", function() M.scroll(60) end)
