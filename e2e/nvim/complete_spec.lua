@@ -145,6 +145,45 @@ T.describe("入力欄の補完", function()
 		clear_input()
 	end)
 
+	T.it("/model と /effort の後ろでは、選べる値を一覧に出す", function()
+		open()
+
+		T.keys("/model ")
+		T.eq({ "default", "fake", "fake2" }, candidates())
+		T.keys("fake2<C-e>")
+		clear_input()
+
+		T.keys("/effort xh")
+		T.eq({ "xhigh" }, candidates())
+		T.keys("<C-e>")
+		clear_input()
+	end)
+
+	T.it("Backspace で消しても、一覧を出し直す", function()
+		open()
+
+		T.keys("/con")
+		T.eq({ "/context" }, candidates())
+		T.keys("<BS>")
+		T.eq({ "/compact", "/context" }, candidates())
+		T.keys("<C-e>")
+		clear_input()
+	end)
+
+	T.it("閉じた一覧は Ctrl-Space で出し直せる", function()
+		open()
+
+		T.keys("/co")
+		candidates()
+		T.keys("<C-e>")
+		T.eq(0, vim.fn.pumvisible())
+
+		T.keys("<C-Space>")
+		T.eq({ "/compact", "/context" }, candidates())
+		T.keys("<C-e>")
+		clear_input()
+	end)
+
 	T.it("入力欄では、ほかの補完プラグイン(blink.cmp など)を止める", function()
 		open()
 

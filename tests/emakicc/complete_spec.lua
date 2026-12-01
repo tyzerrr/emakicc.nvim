@@ -21,6 +21,15 @@ describe("complete.context", function()
 		assert.are.same({ kind = "file", start = 3, query = "R" }, complete.context("x @R", 4, 1))
 	end)
 
+	it("/model と /effort の後ろの1語目は、選べる値の補完(start はその語の先頭)", function()
+		assert.are.same({ kind = "model", start = 8, query = "" }, complete.context("/model ", 7, 1))
+		assert.are.same({ kind = "model", start = 8, query = "so" }, complete.context("/model so", 9, 1))
+		assert.are.same({ kind = "effort", start = 9, query = "h" }, complete.context("/effort h", 9, 1))
+		-- 2語目や、2行目では出さない
+		assert.is_nil(complete.context("/model sonnet x", 15, 1))
+		assert.is_nil(complete.context("/model so", 9, 2))
+	end)
+
 	it("メールアドレスのような、単語の途中の @ は補完しない", function()
 		assert.is_nil(complete.context("me@example", 10, 1))
 	end)
@@ -122,5 +131,44 @@ describe("complete.list_files", function()
 		local files = complete.list_files(dir)
 		table.sort(files)
 		assert.are.same({ "README.md", "src/a.ts" }, files)
+	end)
+end)
+
+describe("complete.model_items", function()
+	local models = {
+		{ value = "default", displayName = "Default (recommended)", description = "Opus 5.5 · Best for everyday, complex tasks" },
+		{ value = "opus", displayName = "Opus 5.5", description = "For complex work and everyday tasks" },
+		{ value = "sonnet", displayName = "Sonnet 5.5", description = "Most efficient for simpler tasks" },
+		{ value = "claude-opus-4-8", displayName = "Opus 4.8", description = "" },
+	}
+	local function words(items)
+		return vim.tbl_map(function(i)
+			return i.word
+		end, items)
+	end
+
+	it("何も打っていなければ全部を、届いた順に出し、表示名と説明を添える", function()
+		local items = complete.model_items(models, "")
+		assert.are.same({ "default", "opus", "sonnet", "claude-opus-4-8" }, words(items))
+		assert.are.same({ word = "sonnet", abbr = "sonnet", menu = "Sonnet 5.5 · Most efficient for simpler tasks", dup = 1 }, items[3])
+		assert.are.same("Opus 4.8", items[4].menu)
+	end)
+
+	it("打った文字で絞り込む(前方一致を先に)", function()
+		assert.are.same({ "opus" }, vim.list_slice(words(complete.model_items(models, "op")), 1, 1))
+		assert.are.same({ "sonnet" }, words(complete.model_items(models, "son")))
+	end)
+end)
+
+describe("complete.effort_items", function()
+	it("effort の値を、打った文字で絞り込んで出す", function()
+		local all = vim.tbl_map(function(i)
+			return i.word
+		end, complete.effort_items(""))
+		assert.are.same({ "low", "medium", "high", "xhigh", "max", "auto" }, all)
+		-- 前方一致を先に、あいまいに一致するものを後に
+		assert.are.same({ "high", "xhigh" }, vim.tbl_map(function(i)
+			return i.word
+		end, complete.effort_items("h")))
 	end)
 end)

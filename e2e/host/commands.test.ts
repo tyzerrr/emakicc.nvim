@@ -17,6 +17,8 @@ describe("スラッシュコマンド", () => {
     const { commands } = commandsFor(tab)[0];
     expect(commands.map((c: any) => c.name)).toEqual(["compact", "context", "clear", "tdd:red"]);
     expect(commands.find((c: any) => c.name === "clear")).toEqual({ name: "clear", description: "Start a new session with empty context", argumentHint: "[name]", aliases: ["reset", "new"] });
+    // /model の後ろに書けるモデルも一緒に送る
+    expect(commandsFor(tab)[0].models.map((m: any) => m.value)).toEqual(["default", "fake", "fake2"]);
     expect(h.claudeLog().filter((e) => e.event === "initialize").length).toBe(1);
   });
 
