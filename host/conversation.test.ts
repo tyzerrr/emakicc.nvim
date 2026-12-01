@@ -552,6 +552,28 @@ describe("状態表示の材料", () => {
   });
 });
 
+describe("/model で選んだモデル", () => {
+  test("答えの表示名を覚えておき、次の init で本物の ID に置き換える", () => {
+    const c = create();
+    apply(c, { type: "system", subtype: "init", session_id: "s", model: "claude-opus-5-5" });
+    addUser(c, "/model sonnet");
+
+    apply(c, { type: "result", subtype: "success", result: "Set model to `Sonnet 5.5` for this session only" });
+    expect(c.modelLabel).toBe("Sonnet 5.5");
+
+    apply(c, { type: "system", subtype: "init", session_id: "s", model: "claude-sonnet-5-5" });
+    expect(c.model).toBe("claude-sonnet-5-5");
+    expect(c.modelLabel).toBeUndefined();
+  });
+
+  test("モデルが見つからなかったときは、何も変えない", () => {
+    const c = create();
+    addUser(c, "/model nope");
+    apply(c, { type: "result", subtype: "success", result: "Model 'nope' not found" });
+    expect(c.modelLabel).toBeUndefined();
+  });
+});
+
 describe("編集の差分", () => {
   const toolUse = (id: string, name: string, input: any) => ({ type: "assistant", message: { id: "m-" + id, content: [{ type: "tool_use", id, name, input }] }, parent_tool_use_id: null });
   const toolResult = (id: string, content: string, toolUseResult: any, is_error = false) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] }, parent_tool_use_id: null, tool_use_result: toolUseResult });

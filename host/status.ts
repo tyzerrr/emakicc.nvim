@@ -83,6 +83,15 @@ export function modelName(models: any[] | undefined, id: string): string {
   return typeof found?.displayName === "string" ? found.displayName : id;
 }
 
+// /model の答えには ID ではなく表示名が入る。新しいモデルの init は次の質問まで届かないので、表示名から引いておく。
+export function modelFromLabel(models: any[] | undefined, label: string): string | null {
+  const list = Array.isArray(models) ? models : [];
+  const name = label.replace(/ \(default\)$/, "");
+  const found = list.find((m) => m?.value !== "default" && m?.displayName === name);
+  if (!found) return null;
+  return typeof found.resolvedModel === "string" ? found.resolvedModel : found.value;
+}
+
 // -p では init が最初の質問の後にしか届かないので、それまでは起動時に使われるはずのモデルを出しておく
 export function initialModel(models: any[] | undefined, settingsModel: string | null): string | null {
   const list = Array.isArray(models) ? models : [];

@@ -9,7 +9,7 @@ import { ClaudeSession } from "./claude";
 import { commandList } from "./commands";
 import { addUser, apply, create, fail, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { listSessions, loadTranscript, readTranscript, transcriptPath } from "./transcript";
-import { effortQuery, initialModel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "./status";
+import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "./status";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 
 const send = (msg: any) => process.stdout.write(JSON.stringify(msg) + "\n");
@@ -304,14 +304,17 @@ async function updateStatus(s: Session) {
   try {
     const c = s.conversation;
     const settings = readSettings(chat.cwd, homedir());
-    const modelId = c.model ?? initialModel(s.models, settings.model);
-    const model = modelId ? modelName(s.models, modelId) : null;
+    // /model で選んだ直後は、まだ前のモデルの init しか届いていない
+    const modelId = c.modelLabel ? modelFromLabel(s.models, c.modelLabel) : c.model ?? initialModel(s.models, settings.model);
+    const model = modelId ? modelName(s.models, modelId) : c.modelLabel ?? null;
     if (modelId) refreshEffort(s, modelId);
+    // どのモデルか引けなかったら(opusplan など)、前のモデルの effort は出さない
+    else { s.effortKey = undefined; s.baseEffort = undefined; }
     let lines = null;
     if (settings.statusLine) {
       const input = statusInput({
         sessionId: c.sessionId, transcriptPath: c.sessionId ? transcriptPath(chat.cwd, c.sessionId) : undefined, cwd: chat.cwd,
-        model: c.model, modelName: model ?? undefined, version: c.version, outputStyle: c.outputStyle,
+        model: modelId ?? undefined, modelName: model ?? undefined, version: c.version, outputStyle: c.outputStyle,
         costUsd: c.costUsd, contextTokens: c.contextTokens, contextWindow: c.contextWindow, rateLimits: limits,
       });
       const out = await runStatusLine(settings.statusLine, JSON.stringify(input), chat.cwd);

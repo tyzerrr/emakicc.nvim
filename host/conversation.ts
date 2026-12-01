@@ -35,6 +35,8 @@ export type Conversation = {
   activity: string | null;
   sessionId?: string;
   model?: string;
+  // /model で選んだモデルの表示名。新しいモデルの init が届くまでの間だけ持つ。
+  modelLabel?: string;
   // 入力欄の上下に出す状態(statusLine の材料を含む)
   permissionMode?: string;
   version?: string;
@@ -262,6 +264,7 @@ export function apply(c: Conversation, msg: any): number[] {
   if (msg.type === "system" && msg.subtype === "init") {
     c.sessionId = msg.session_id;
     c.model = msg.model;
+    c.modelLabel = undefined;
     if (typeof msg.permissionMode === "string") c.permissionMode = msg.permissionMode;
     if (typeof msg.claude_code_version === "string") c.version = msg.claude_code_version;
     if (typeof msg.output_style === "string") c.outputStyle = msg.output_style;
@@ -279,6 +282,8 @@ export function apply(c: Conversation, msg: any): number[] {
     // "auto" はモデルの既定に戻すという意味で、具体的な値は別に聞く
     const m = typeof msg.result === "string" ? msg.result.match(/^(?:Set effort level to|Effort level set to) (\w+)/) : null;
     if (m) c.effort = m[1];
+    const chosen = typeof msg.result === "string" ? msg.result.match(/^Set model to `(.+)`/) : null;
+    if (chosen) c.modelLabel = chosen[1];
     const changed: number[] = cancelPermissions(c);
     c.pending = Math.max(0, c.pending - 1);
     c.busy = c.pending > 0;

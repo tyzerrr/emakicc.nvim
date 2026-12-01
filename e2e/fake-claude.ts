@@ -289,12 +289,20 @@ async function turn(prompt: string) {
   }
   const local = prompt.trim().match(/^\/(effort|model) (\S+)$/);
   if (local) {
-    const text = local[1] === "effort" ? `Set effort level to ${local[2]} (this session only)` : `Set model to \`${local[2]}\` for this session only`;
-    if (local[1] === "model") MODEL = MODELS.find((m) => m.value === local[2])?.resolvedModel ?? local[2];
+    let text = `Set effort level to ${local[2]} (this session only)`;
+    if (local[1] === "model") {
+      // 本物と同じく、答えには ID ではなく表示名を入れる。既定に戻したときは "(default)" を付ける。
+      const chosen = MODELS.find((m) => m.value === local[2] || m.resolvedModel === local[2]);
+      const label = !chosen ? null : chosen.value === "default" ? `${MODELS.find((m) => m.value !== "default" && m.resolvedModel === chosen.resolvedModel)?.displayName} (default)` : chosen.displayName;
+      text = label ? `Set model to \`${label}\` for this session only` : `Model '${local[2]}' not found`;
+      if (chosen) {
+        MODEL = chosen.resolvedModel;
+        // 本物は新しいモデルの init を、次の質問の始まりまで出さない
+        initialized = false;
+      }
+    }
     emit({ type: "assistant", message: { id: `local-${++messageSeq}`, role: "assistant", model: "<synthetic>", content: [{ type: "text", text }] }, session_id: sessionId, parent_tool_use_id: null });
     emit({ type: "result", subtype: "success", is_error: false, result: text, session_id: sessionId, total_cost_usd: 0, duration_api_ms: 0, ttft_ms: 0 });
-    // 本物も、次の質問の前に新しいモデルで init を出し直す
-    if (local[1] === "model") init();
     return;
   }
   if (prompt.trim() === "/clear") {
