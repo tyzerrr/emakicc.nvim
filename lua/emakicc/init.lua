@@ -1106,7 +1106,7 @@ local function submit_input()
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, {})
 end
 
--- 補完の一覧が出ているときの Enter と Tab は、候補を選ぶ(Claude Code の TUI と同じ)
+-- 補完の一覧が出ているときの Tab は、候補を入れるだけ(Claude Code の TUI と同じ)
 local function accept_or(fallback)
 	return function()
 		if vim.fn.pumvisible() == 1 then
@@ -1115,6 +1115,29 @@ local function accept_or(fallback)
 			fallback()
 		end
 	end
+end
+
+-- 補完の一覧が出ているときの Enter は、Claude Code の TUI と同じく、選んでいる候補を入れてそのまま送る。
+-- 「入れるだけ」だと、/resume と最後まで打って Enter を押しても何も起きないように見える。
+-- ファイル(@)の候補だけは、文の途中に入れるものなので、入れるだけにする(続きを書いてから送る)。
+local function submit_or_accept()
+	if vim.fn.pumvisible() == 0 then
+		return submit_input()
+	end
+	local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+	local ctx = complete.context(vim.api.nvim_get_current_line(), col, row)
+	if not ctx or ctx.kind == "file" then
+		return vim.api.nvim_feedkeys(vim.keycode("<C-y>"), "n", false)
+	end
+	-- 候補を入れるキー(Ctrl-Y)を送って待つと、その間に一覧の出し直しが挟まることがある。ここで自分で入れてから送る。
+	local info = vim.fn.complete_info({ "selected", "items" })
+	local item = info.items[info.selected + 1]
+	if item then
+		vim.api.nvim_buf_set_text(state.input_buf, row - 1, ctx.start - 1, row - 1, col, { item.word })
+	end
+	submit_input()
+	-- 送ると入力欄は空になる。出たままの一覧を閉じる。
+	vim.fn.complete(1, {})
 end
 
 -- このディレクトリの過去の会話を、新しい順に cb へ渡す
@@ -1191,16 +1214,11 @@ local function create_input_buffer()
 		vim.keymap.set(mode, lhs, fn, { buffer = buf, nowait = true })
 	end
 	map("n", "<CR>", submit_input)
-	map("i", "<CR>", accept_or(submit_input))
+	map("i", "<CR>", submit_or_accept)
 	map("i", "<Tab>", accept_or(function()
 		vim.api.nvim_feedkeys(vim.keycode("<Tab>"), "n", false)
 	end))
 	-- 改行はShift+Enter。Ghosttyの設定でShift+EnterをESC+CR(=Alt+Enter)として送っている場合にも効くよう両方に割り当てる。
-	-- Backspace は InsertCharPre が起きないので、実際に消えた後(TextChangedI)に出し直す
-	vim.keymap.set("i", "<BS>", function()
-		state.erased = true
-		return "<BS>"
-	end, { buffer = buf, expr = true })
 	-- 閉じた一覧を出し直す。端末によって Ctrl-Space は NUL(<C-@>)として届く。
 	map("i", "<C-Space>", update_completion)
 	map("i", "<C-@>", update_completion)
@@ -1238,14 +1256,18 @@ local function create_input_buffer()
 			vim.schedule(update_completion)
 		end,
 	})
-	vim.api.nvim_create_autocmd("TextChangedI", {
+	-- 消したときは InsertCharPre が起きないので、文字が減ったのを見て出し直す。
+	-- Backspace に割り当てて見張る方法は使えない: nvim-autopairs などが、後からこのバッファの Backspace を割り当て直す。
+	-- 一覧が出ている間の変化は TextChangedP、出ていない間は TextChangedI で届く。
+	vim.api.nvim_create_autocmd({ "TextChangedI", "TextChangedP" }, {
 		group = "Emakicc",
 		buffer = buf,
 		callback = function()
-			if state.erased then
-				state.erased = false
-				update_completion()
+			local size = vim.api.nvim_buf_get_offset(buf, vim.api.nvim_buf_line_count(buf))
+			if size < (state.input_size or 0) then
+				vim.schedule(update_completion)
 			end
+			state.input_size = size
 		end,
 	})
 	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = close_later })

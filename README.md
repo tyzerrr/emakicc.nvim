@@ -133,7 +133,7 @@ Past conversations are the ones Claude Code saved for the current working direct
 | `/resume ` | Past conversations in this directory, by title. Picking one puts its ID after `/resume`. |
 | `@` at the start of a word | Files and folders in the working directory. In a git repository, files that `.gitignore` excludes are left out. |
 
-Typing narrows the list (fuzzy), and so does `Backspace`. `Enter` or `Tab` picks the highlighted item, and a second `Enter` sends. `<C-n>` / `<C-p>` move, `<C-e>` closes the list, and `<C-Space>` opens it again.
+Typing narrows the list (fuzzy), and so does `Backspace`. `Enter` puts in the highlighted item and sends it at once, as in Claude Code. `Tab` only puts it in, so you can add arguments. For a file (`@`), `Enter` also only puts it in. `<C-n>` / `<C-p>` move, `<C-e>` closes the list, and `<C-Space>` opens it again.
 
 - **Where the list comes from:** emakicc asks Claude Code for its list when Claude Code starts, so the list matches your version and setup.
 - **`/resume`:** Claude Code does not offer this command when it runs without its terminal UI, so emakicc runs it itself. Alone, it shows the list of past conversations (the same as `resume_session()`). With a conversation ID, or a word from a title that matches only one conversation, it resumes that one at once. The conversation opens in a new tab; if you have not asked anything in the current tab yet, it takes that tab's place.
