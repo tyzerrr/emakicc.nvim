@@ -326,6 +326,20 @@ T.describe("過去のセッションの再開", function()
 		T.eq(1, T.stats().tabs[1].prompts, "元のタブの質問の数には数えない")
 	end)
 
+	T.it("入力欄で /resume と打って Enter を1回押すと、一覧が出る", function()
+		write_transcript("ffffffff-0000-0000-0000-000000000008", { "打って再開する会話" }, 60)
+		T.open()
+
+		T.keys("/resume")
+		T.wait(function() return vim.fn.pumvisible() == 1 end, "補完の一覧")
+		T.keys("<CR>")
+		T.wait_picker()
+		T.keys("1<CR>", 300)
+
+		T.wait(function() return #T.stats().tabs == 1 and #T.items() == 2 end, "再開した会話の表示")
+		T.eq({ "打って再開する会話", "過去の答え1" }, T.texts(), "過去の会話")
+	end)
+
 	T.it("まだ何も質問していないタブで /resume を使うと、空のタブを残さない", function()
 		write_transcript("ffffffff-0000-0000-0000-000000000002", { "空のタブから再開する会話" }, 60)
 		T.open()
