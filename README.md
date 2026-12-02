@@ -240,6 +240,7 @@ require("emakicc").setup({
   viewer_fullwidth = true,  -- widen the pane while the zoom viewer is open
   pinch_zoom = nil,         -- zoom the viewer with a trackpad pinch; on by default on macOS, needs the Input Monitoring permission (see "Pinch to zoom")
   append_system_prompt = nil, -- extra instruction for Claude; defaults to asking for mermaid diagrams
+  model = nil,              -- model passed as --model, an alias ("opus") or a full ID ("claude-opus-5-5"); nil follows your Claude Code settings
   effort = nil,             -- effort level passed as --effort ("low" ... "max"); nil follows your settings and the model default
   permission_mode = nil,    -- Claude Code permission mode ("manual", "acceptEdits", ...); nil follows your settings
   claude_cmd = "claude",

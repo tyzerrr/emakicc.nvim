@@ -68,6 +68,26 @@ T.describe("状態表示", function()
 		T.eq("EmakiccModeDefault", T.winbar_group("default"), "モードの色")
 	end)
 
+	T.it("設定でモデルと effort を指定すると、その2つで Claude Code を起動して表示する", function()
+		configure(true)
+		T.open({ model = "fake2", effort = "high" })
+
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "✻ Fake 2 High ")
+		end, "指定したモデルと effort")
+		-- 記録には前のテストの起動も残っているので、最後の起動を見る
+		local function last_start()
+			local log = T.claude_log()
+			for i = #log, 1, -1 do
+				if log[i].event == "start" then
+					return table.concat(log[i].argv, " ")
+				end
+			end
+		end
+		T.wait(function() return (last_start() or ""):find("--model fake2", 1, true) end, "--model fake2 での起動")
+		T.contains(last_start(), "--effort high")
+	end)
+
 	T.it("/effort で変えると、表示も変わる", function()
 		configure(true)
 		T.open()

@@ -110,3 +110,30 @@ describe("statusLine を設定していないとき", () => {
     expect(h.claudeLog().find((e) => e.event === "effort-status").argv).toContain("fake-claude-1");
   });
 });
+
+describe("モデルを指定して開いたとき", () => {
+  let h: Host;
+  // 別名(fake2)でも、モデルのID(fake-claude-2)でも指定できる
+  beforeAll(async () => { h = await startHost({ chat: { model: "fake2" } }); await h.open(); });
+  afterAll(async () => { expect(await h.stop()).toEqual(CLEAN); });
+
+  test("そのモデルで Claude Code を起動し、質問する前から、そのモデルと effort を出す", async () => {
+    const tab = await h.tab();
+
+    await h.until(() => h.messages.some((m) => m.type === "status" && m.tab === tab && m.effort === "xhigh"), "状態");
+    const status = h.messages.filter((m) => m.type === "status" && m.tab === tab).at(-1);
+    expect(status).toEqual({ type: "status", tab, mode: "default", effort: "xhigh", model: "Fake 2", lines: null });
+    const argv: string[] = h.claudeLog().find((e) => e.event === "start").argv;
+    expect(argv.slice(argv.indexOf("--model"), argv.indexOf("--model") + 2)).toEqual(["--model", "fake2"]);
+  });
+
+  test("質問した後も、指定したモデルのまま", async () => {
+    const tab = await h.tab();
+
+    await h.ask(tab, "こんにちは");
+
+    await h.until(() => h.messages.some((m) => m.type === "state" && m.tab === tab && m.model === "fake-claude-2"), "応答したモデル");
+    // 状態の知らせは少し遅れて届く
+    await h.until(() => h.messages.filter((m) => m.type === "status" && m.tab === tab).at(-1)?.model === "Fake 2", "モデルの表示");
+  });
+});

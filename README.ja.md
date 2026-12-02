@@ -240,6 +240,7 @@ require("emakicc").setup({
   viewer_fullwidth = true,  -- 拡大ビューアを開いている間、会話画面を全幅にする
   pinch_zoom = nil,         -- トラックパッドのピンチでビューアを拡大縮小する。macOS では既定で有効。「入力監視」の許可が必要（「ピンチでの拡大縮小」を参照）
   append_system_prompt = nil, -- Claude への追加の指示。既定は「図は mermaid で書く」
+  model = nil,              -- --model で渡すモデル。別名（"opus"）でも ID（"claude-opus-5-5"）でもよい。nil なら Claude Code の設定に従う
   effort = nil,             -- --effort で渡す effort（"low" から "max"）。nil なら設定とモデルの既定に従う
   permission_mode = nil,    -- Claude Code の許可のモード（"manual"、"acceptEdits" など）。nil なら設定に従う
   claude_cmd = "claude",
