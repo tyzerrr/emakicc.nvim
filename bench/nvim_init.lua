@@ -8,18 +8,7 @@ vim.opt.shadafile = "NONE"
 vim.g.mapleader = " "
 vim.cmd("runtime plugin/emakicc.lua")
 
--- claudecode.nvim で使っていたのと同じキーで操作できるようにする
-local function emakicc(name)
-	return function()
-		require("emakicc")[name]()
-	end
+-- lazy.nvim で入れたときと同じキーにする(プラグイン同梱の定義 lazy.lua を、そのまま割り当てる)
+for _, key in ipairs(dofile(root .. "/lazy.lua").keys) do
+	vim.keymap.set(key.mode or "n", key[1], key[2], { desc = key.desc })
 end
-vim.keymap.set("n", "<leader>ac", emakicc("toggle"), { desc = "会話画面を出す・隠す" })
-vim.keymap.set("n", "<leader>an", emakicc("new_session"), { desc = "新しい会話を始める" })
-vim.keymap.set("n", "<leader>ar", emakicc("resume_session"), { desc = "過去の会話を選んで再開する" })
-vim.keymap.set("n", "<leader>ad", emakicc("fork_session"), { desc = "今の会話の文脈を引き継いで新しい会話を始める" })
-vim.keymap.set("n", "<leader>ax", emakicc("close_tab"), { desc = "今の会話のタブを閉じる" })
-vim.keymap.set("n", "<leader>af", emakicc("toggle_width"), { desc = "会話画面の幅を切り替える" })
-vim.keymap.set("n", "]a", emakicc("next_tab"), { desc = "次の会話" })
-vim.keymap.set("n", "[a", emakicc("prev_tab"), { desc = "前の会話" })
-vim.keymap.set("v", "<C-l>", emakicc("send_selection"), { desc = "選択範囲を会話に入れる" })

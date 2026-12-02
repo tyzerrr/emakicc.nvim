@@ -41,32 +41,53 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 
 ## Installation
 
-With lazy.nvim:
+emakicc is installed with [lazy.nvim](https://github.com/folke/lazy.nvim). Other plugin managers are not supported.
+
+```lua
+{ "tyzerrr/emakicc.nvim", opts = {} }
+```
+
+That is the whole spec. The plugin ships its own `lazy.lua`, which lazy.nvim merges into yours. It provides:
+
+- the build step (`bun install && make web`), which bundles the chat page into `web/dist`,
+- lazy loading on the first `:Emakicc…` command or mapped key,
+- the keys below.
+
+| Key | What it does |
+|---|---|
+| `<leader>ac` | Show or hide the pane |
+| `<leader>an` | Start a new session |
+| `<leader>ar` | Resume a past session |
+| `<leader>ad` | Fork the current session |
+| `<leader>ax` | Close the session tab |
+| `<leader>af` | Toggle the pane width |
+| `<leader>az` | Open the nearest diagram in the zoom viewer |
+| `<leader>as` | Search the conversation |
+| `]a` / `[a` | Next / previous session |
+| `<C-l>` (visual) | Put the selection into the prompt |
+
+Options go in `opts` (see "Configuration"). For example, to choose the model and effort:
+
+```lua
+{ "tyzerrr/emakicc.nvim", opts = { model = "opus", effort = "high" } }
+```
+
+To change a key, map your own in the spec. To remove a default, set it to `false`:
 
 ```lua
 {
   "tyzerrr/emakicc.nvim",
-  build = "bun install && make web",
   opts = {},
   keys = {
-    { "<leader>ac", function() require("emakicc").toggle() end, desc = "Toggle Claude Code" },
-    { "<leader>an", function() require("emakicc").new_session() end, desc = "New session" },
-    { "<leader>ar", function() require("emakicc").resume_session() end, desc = "Resume a session" },
-    { "<leader>ad", function() require("emakicc").fork_session() end, desc = "Fork the current session" },
-    { "<leader>ax", function() require("emakicc").close_tab() end, desc = "Close the session tab" },
-    { "<leader>af", function() require("emakicc").toggle_width() end, desc = "Toggle pane width" },
-    { "]a", function() require("emakicc").next_tab() end, desc = "Next session" },
-    { "[a", function() require("emakicc").prev_tab() end, desc = "Previous session" },
-    { "<C-l>", function() require("emakicc").send_selection() end, mode = "v", desc = "Send selection" },
+    { "<leader>ac", false },
+    { "<leader>cc", function() require("emakicc").toggle() end, desc = "Toggle Claude Code" },
   },
 }
 ```
 
-The repository is private for now. For a local clone, replace the first line with `dir = "~/path/to/emakicc.nvim"` and run `:Lazy build emakicc.nvim` once.
+The repository is private for now. For a local clone, use `dir = "~/path/to/emakicc.nvim"` instead of the name. lazy.nvim does not install or update a local clone, so run `:Lazy build emakicc.nvim` yourself, once at first and again after you pull. After a pull, `:Lazy pkg` makes lazy.nvim read the plugin's `lazy.lua` again. If the page has not been built, opening the pane reports the command to run.
 
-The `build` step bundles the chat page into `web/dist`. If the page has not been built, opening the pane reports the command to run.
-
-To try it without touching your config, clone the repository and run `make demo` inside a supported terminal. It starts Neovim with a minimal config that has the key mappings above.
+To try it without touching your config, clone the repository and run `make demo` inside a supported terminal. It starts Neovim with a minimal config that has the same keys.
 
 ## Usage
 
