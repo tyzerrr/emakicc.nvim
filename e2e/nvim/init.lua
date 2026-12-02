@@ -15,22 +15,10 @@ vim.cmd("runtime plugin/emakicc.lua")
 -- ピンチは macOS では既定で有効。本物の補助プログラムは macOS に許可を求めるので、何も出力しない代役(cat)に差し替える。
 require("emakicc").setup({ claude_cmd = root .. "/e2e/fake-claude.ts", width_percentage = 0.45, pinch_cmd = { "cat" } })
 
--- README に載せているのと同じ割り当て
-local function emakicc(name)
-	return function()
-		require("emakicc")[name]()
-	end
+-- lazy.nvim で入れたときと同じキーにする(プラグイン同梱の定義 lazy.lua を、そのまま割り当てる)
+for _, key in ipairs(dofile(root .. "/lazy.lua").keys) do
+	vim.keymap.set(key.mode or "n", key[1], key[2], { desc = key.desc })
 end
-vim.keymap.set("n", "<leader>ac", emakicc("toggle"))
-vim.keymap.set("n", "<leader>an", emakicc("new_session"))
-vim.keymap.set("n", "<leader>ar", emakicc("resume_session"))
-vim.keymap.set("n", "<leader>ad", emakicc("fork_session"))
-vim.keymap.set("n", "<leader>ax", emakicc("close_tab"))
-vim.keymap.set("n", "<leader>af", emakicc("toggle_width"))
-vim.keymap.set("n", "<leader>az", emakicc("toggle_viewer"))
-vim.keymap.set("n", "]a", emakicc("next_tab"))
-vim.keymap.set("n", "[a", emakicc("prev_tab"))
-vim.keymap.set("v", "<C-l>", emakicc("send_selection"))
 
 vim.api.nvim_create_autocmd("VimEnter", {
 	once = true,

@@ -41,32 +41,53 @@ Neovim の分割ウィンドウの中で、Claude Code を TUI ではなく GUI 
 
 ## インストール
 
-lazy.nvim の場合:
+[lazy.nvim](https://github.com/folke/lazy.nvim) で入れます。ほかのプラグインマネージャには対応していません。
+
+```lua
+{ "tyzerrr/emakicc.nvim", opts = {} }
+```
+
+書くのはこれだけです。プラグインに `lazy.lua` が入っていて、lazy.nvim がそれを自分の定義に重ねます。次のものがそこで用意されます。
+
+- 会話画面を `web/dist` にまとめる処理（`bun install && make web`）
+- 最初に `:Emakicc…` のコマンドか割り当てたキーを使ったときに読み込む設定
+- 下のキー
+
+| キー | 動作 |
+|---|---|
+| `<leader>ac` | 会話画面を出す・隠す |
+| `<leader>an` | 新しい会話を始める |
+| `<leader>ar` | 過去の会話を再開する |
+| `<leader>ad` | 今の会話の文脈を引き継いで新しい会話を始める |
+| `<leader>ax` | 会話のタブを閉じる |
+| `<leader>af` | 会話画面の幅を切り替える |
+| `<leader>az` | いちばん近い図を拡大ビューアで開く |
+| `<leader>as` | 会話の中を検索する |
+| `]a` / `[a` | 次の会話 / 前の会話 |
+| `<C-l>`（ビジュアルモード） | 選択範囲を入力欄に入れる |
+
+設定は `opts` に書きます（「設定」を参照）。たとえば、モデルと effort を決めるにはこう書きます。
+
+```lua
+{ "tyzerrr/emakicc.nvim", opts = { model = "opus", effort = "high" } }
+```
+
+キーを変えるときは、自分の定義に割り当てを書きます。既定のキーを外すときは `false` を割り当てます。
 
 ```lua
 {
   "tyzerrr/emakicc.nvim",
-  build = "bun install && make web",
   opts = {},
   keys = {
-    { "<leader>ac", function() require("emakicc").toggle() end, desc = "Claude Code を出す・隠す" },
-    { "<leader>an", function() require("emakicc").new_session() end, desc = "新しい会話" },
-    { "<leader>ar", function() require("emakicc").resume_session() end, desc = "過去の会話を再開" },
-    { "<leader>ad", function() require("emakicc").fork_session() end, desc = "文脈を引き継いで新しい会話" },
-    { "<leader>ax", function() require("emakicc").close_tab() end, desc = "会話のタブを閉じる" },
-    { "<leader>af", function() require("emakicc").toggle_width() end, desc = "会話画面の幅を切り替える" },
-    { "]a", function() require("emakicc").next_tab() end, desc = "次の会話" },
-    { "[a", function() require("emakicc").prev_tab() end, desc = "前の会話" },
-    { "<C-l>", function() require("emakicc").send_selection() end, mode = "v", desc = "選択範囲を会話に入れる" },
+    { "<leader>ac", false },
+    { "<leader>cc", function() require("emakicc").toggle() end, desc = "Claude Code を出す・隠す" },
   },
 }
 ```
 
-リポジトリは今のところ private です。ローカルに clone したものを使うときは、1 行目を `dir = "~/path/to/emakicc.nvim"` に置き換え、`:Lazy build emakicc.nvim` を 1 回実行してください。
+リポジトリは今のところ private です。ローカルに clone したものを使うときは、名前の代わりに `dir = "~/path/to/emakicc.nvim"` と書きます。lazy.nvim はローカルの clone を入れたり更新したりしないので、`:Lazy build emakicc.nvim` を自分で実行してください。最初に 1 回と、pull した後に必要です。pull した後は、`:Lazy pkg` でプラグインの `lazy.lua` を読み直せます。まとめる前に会話画面を開くと、実行すべきコマンドがエラーとして表示されます。
 
-`build` は、会話画面を `web/dist` にまとめる処理です。まとめる前に会話画面を開くと、実行すべきコマンドがエラーとして表示されます。
-
-自分の設定を変えずに試すには、リポジトリを clone して、対応している端末の中で `make demo` を実行します。上と同じキーを割り当てた最小の設定で Neovim が起動します。
+自分の設定を変えずに試すには、リポジトリを clone して、対応している端末の中で `make demo` を実行します。同じキーを割り当てた最小の設定で Neovim が起動します。
 
 ## 使い方
 

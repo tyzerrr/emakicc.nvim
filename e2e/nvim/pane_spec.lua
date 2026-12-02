@@ -480,10 +480,13 @@ T.describe("図の拡大ビューア", function()
 			T.wait(function() return not viewer().open and vim.api.nvim_win_get_width(pane) == width end, "閉じて元の幅に戻る")
 
 			local expected = { cols = width, size = { width * 16, height * 34 } }
-			T.wait(function() return vim.deep_equal(expected, last_image()) end, "元の幅のコマ")
-			-- 遅れたコマは、正しいコマの後に届く
-			T.sleep(400)
-			T.eq(expected, last_image(), "その後も、元の幅のコマのまま")
+			-- 遅れたコマは、正しいコマの後に届く。端末の記録も、混んでいると遅れて書かれる。
+			-- 記録が増えなくなってから、最後に残った画像を確かめる。
+			T.wait(function()
+				local count = #T.term()
+				T.sleep(400)
+				return #T.term() == count and vim.deep_equal(expected, last_image())
+			end, "最後に残るのは、元の幅のコマ")
 		end
 	end)
 
