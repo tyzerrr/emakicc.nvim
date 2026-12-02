@@ -130,13 +130,15 @@ Past conversations are the ones Claude Code saved for the current working direct
 | `/` at the start of the prompt | The slash commands Claude Code accepts: built-in commands such as `/compact`, `/context` and `/model`, your skills, and plugin commands. Each shows its arguments and description. |
 | `/model ` | The models you can switch to, with their names and descriptions. |
 | `/effort ` | Everything Claude Code's `/effort` accepts: `low`, `medium`, `high`, `xhigh`, `max`, `auto`, `ultracode on` and `ultracode off`, with what each means. |
+| `/resume ` | Past conversations in this directory, by title. Picking one puts its ID after `/resume`. |
 | `@` at the start of a word | Files and folders in the working directory. In a git repository, files that `.gitignore` excludes are left out. |
 
 Typing narrows the list (fuzzy), and so does `Backspace`. `Enter` or `Tab` picks the highlighted item, and a second `Enter` sends. `<C-n>` / `<C-p>` move, `<C-e>` closes the list, and `<C-Space>` opens it again.
 
 - **Where the list comes from:** emakicc asks Claude Code for its list when Claude Code starts, so the list matches your version and setup.
+- **`/resume`:** Claude Code does not offer this command when it runs without its terminal UI, so emakicc runs it itself. Alone, it shows the list of past conversations (the same as `resume_session()`). With a conversation ID, or a word from a title that matches only one conversation, it resumes that one at once. The conversation opens in a new tab; if you have not asked anything in the current tab yet, it takes that tab's place.
 - **`/clear`:** a divider marks where the new conversation starts. Earlier messages stay on screen, but Claude no longer sees them.
-- **Commands that open a menu in the terminal UI:** some do nothing useful here, such as the color or focus settings.
+- **Commands that open a menu in the terminal UI:** some do nothing useful here, such as the color or focus settings. Others that exist only in the terminal UI (for example `/help`, `/status` or `/permissions`) are not in the list at all.
 - **Other completion plugins:** emakicc turns off blink.cmp in the prompt (`vim.b.completion = false`), so two lists don't appear at once.
 
 ### Opening files and links

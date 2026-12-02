@@ -48,7 +48,8 @@ T.describe("入力欄の補完", function()
 		open()
 
 		T.keys("/")
-		T.eq({ "/compact", "/context", "/clear", "/tdd:red" }, candidates())
+		-- 末尾の /resume は、Claude Code ではなく emakicc が実行するコマンド
+		T.eq({ "/compact", "/context", "/clear", "/tdd:red", "/resume" }, candidates())
 
 		T.keys("co")
 		T.eq({ "/compact", "/context" }, candidates())
@@ -156,6 +157,32 @@ T.describe("入力欄の補完", function()
 		T.keys("/effort xh")
 		T.eq({ "xhigh" }, candidates())
 		T.keys("<C-e>")
+		clear_input()
+	end)
+
+	T.it("/resume の後ろでは、過去の会話を一覧に出し、選ぶとその ID が入る", function()
+		local dir = vim.env.HOME .. "/.claude/projects/" .. vim.fn.getcwd():gsub("[^a-zA-Z0-9]", "-")
+		vim.fn.mkdir(dir, "p")
+		for _, path in ipairs(vim.fn.glob(dir .. "/*.jsonl", false, true)) do
+			vim.fn.delete(path)
+		end
+		for id, title in pairs({ ["eeeeeeee-0000-0000-0000-000000000001"] = "図の話", ["eeeeeeee-0000-0000-0000-000000000002"] = "テストの話" }) do
+			vim.fn.writefile({
+				vim.json.encode({ type = "user", isSidechain = false, message = { role = "user", content = title } }),
+				vim.json.encode({ type = "assistant", isSidechain = false, message = { id = id, role = "assistant", content = { { type = "text", text = "答え" } } } }),
+			}, dir .. "/" .. id .. ".jsonl")
+		end
+		open()
+
+		T.keys("/resume ")
+		local all = candidates()
+		table.sort(all)
+		T.eq({ "eeeeeeee-0000-0000-0000-000000000001", "eeeeeeee-0000-0000-0000-000000000002" }, all)
+
+		T.keys("図")
+		T.wait(function() return #candidates() == 1 end, "絞り込み")
+		T.keys("<CR>")
+		T.eq({ "/resume eeeeeeee-0000-0000-0000-000000000001" }, input_lines())
 		clear_input()
 	end)
 

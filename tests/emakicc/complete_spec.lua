@@ -30,6 +30,11 @@ describe("complete.context", function()
 		assert.is_nil(complete.context("/model so", 9, 2))
 	end)
 
+	it("/resume の後ろの1語目は、過去の会話の補完", function()
+		assert.are.same({ kind = "resume", start = 9, query = "" }, complete.context("/resume ", 8, 1))
+		assert.are.same({ kind = "resume", start = 9, query = "図" }, complete.context("/resume 図", 11, 1))
+	end)
+
 	it("メールアドレスのような、単語の途中の @ は補完しない", function()
 		assert.is_nil(complete.context("me@example", 10, 1))
 	end)
@@ -77,6 +82,29 @@ describe("complete.command_items", function()
 	it("長い説明は一覧の幅に収まるよう切り詰める", function()
 		local long = { { name = "x", description = string.rep("あ", 80), argumentHint = "", aliases = {} } }
 		assert.are.same(string.rep("あ", 59) .. "…", complete.command_items(long, "")[1].menu)
+	end)
+end)
+
+describe("complete.session_items", function()
+	local sessions = {
+		{ id = "aaaaaaaa-0000-0000-0000-000000000001", title = "Mermaid の図を直す", prompts = 3, updatedAt = 1764550800000 },
+		{ id = "bbbbbbbb-0000-0000-0000-000000000002", title = "テストを速くする", prompts = 1, updatedAt = 1764464400000 },
+	}
+
+	it("選ぶと会話の ID が入り、一覧には題名と質問の回数・日時を出す", function()
+		local items = complete.session_items(sessions, "")
+
+		assert.are.equal(2, #items)
+		assert.are.equal("aaaaaaaa-0000-0000-0000-000000000001", items[1].word)
+		assert.are.equal("Mermaid の図を直す", items[1].abbr)
+		assert.is_truthy(items[1].menu:match("^3回 %d%d/%d%d %d%d:%d%d$"))
+	end)
+
+	it("打った言葉を題名に含む会話に絞り込む", function()
+		local items = complete.session_items(sessions, "速く")
+
+		assert.are.equal(1, #items)
+		assert.are.equal("bbbbbbbb-0000-0000-0000-000000000002", items[1].word)
 	end)
 end)
 
