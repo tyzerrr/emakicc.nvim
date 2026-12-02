@@ -124,9 +124,21 @@ function M.find_by_id(state, id)
 	end
 end
 
--- 画面なしで動かすClaude Codeは会話の題名を教えてくれないので、最初の質問から作る
-function M.title_from_prompt(prompt)
+-- 画面なしで動かすClaude Codeは会話の題名を教えてくれないので、最初の質問から作る。
+-- /model のようなコマンドは会話の中身ではないので題名にしない(送っただけで、題名の付いたタブができたように見える)。
+-- スキルやプラグインのコマンドは、それで作業が始まるので題名にする。
+-- commands: Claude Code が知らせてきたコマンドの一覧。届く前や、一覧にないコマンドは題名にしない。
+function M.title_from_prompt(prompt, commands)
 	local first_line = vim.split(prompt, "\n", { plain = true })[1]
+	local name = first_line:match("^/(%S+)")
+	if name then
+		local command = vim.iter(commands or {}):find(function(c)
+			return c.name == name or vim.tbl_contains(c.aliases or {}, name)
+		end)
+		if not command or command.builtin then
+			return nil
+		end
+	end
 	return M.clean_title((first_line:gsub("@%S+%s*", "")))
 end
 

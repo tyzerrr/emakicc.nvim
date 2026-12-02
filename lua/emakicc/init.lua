@@ -744,7 +744,7 @@ function M.prompt(text)
 		return
 	end
 	tab.prompts = (tab.prompts or 0) + 1
-	tab.title = tab.title or tabs.title_from_prompt(text)
+	tab.title = tab.title or tabs.title_from_prompt(text, tab.commands)
 	send({ type = "prompt", tab = tab.id, text = text })
 	render_status()
 end

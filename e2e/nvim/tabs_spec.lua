@@ -260,6 +260,33 @@ T.describe("会話の引き継ぎ", function()
 	end)
 end)
 
+T.describe("タブの見出し", function()
+	T.it("/model などの組み込みのコマンドを送っただけでは見出しを付けず、最初の質問を見出しにする", function()
+		T.open()
+		T.wait(function() return (T.stats().commands or 0) > 0 end, "コマンドの一覧")
+
+		T.ask("/model fake2")
+		T.ask("/effort high")
+
+		T.eq(vim.NIL, vim.F.if_nil(T.stats().tabs[1].title, vim.NIL), "まだ見出しはない")
+		T.ok(not T.winbar():find("/model", 1, true), "入力欄の上にコマンドを出さない")
+
+		T.ask("ログインを直して")
+
+		T.eq("ログインを直して", T.stats().tabs[1].title, "最初の質問が見出しになる")
+		T.contains(T.winbar(), "1 ログインを直して")
+	end)
+
+	T.it("スキルのコマンドで始めた会話は、そのコマンドを見出しにする", function()
+		T.open()
+		T.wait(function() return (T.stats().commands or 0) > 0 end, "コマンドの一覧")
+
+		T.ask("/tdd:red ログイン")
+
+		T.eq("/tdd:red ログイン", T.stats().tabs[1].title, "見出し")
+	end)
+end)
+
 T.describe("過去のセッションの再開", function()
 	-- 一覧に、ほかのテストで作られた会話の記録が混ざらないようにする
 	T.before_each(function()

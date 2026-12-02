@@ -233,6 +233,31 @@ describe("tabs", function()
 				tabs.title_from_prompt("あいうえおかきくけこさしすせそたちつてとなにぬねの")
 			)
 		end)
+
+		local commands = {
+			{ name = "model", aliases = {}, builtin = true },
+			{ name = "clear", aliases = { "reset", "new" }, builtin = true },
+			{ name = "tdd:red", aliases = {}, builtin = false },
+		}
+
+		it("組み込みのコマンド(/model など)は会話の中身ではないので、見出しにしない", function()
+			assert.is_nil(tabs.title_from_prompt("/model opus", commands))
+			assert.is_nil(tabs.title_from_prompt("/reset", commands))
+		end)
+
+		it("スキルやプラグインのコマンドは、それで作業が始まるので見出しにする", function()
+			assert.are.equal("/tdd:red ログイン", tabs.title_from_prompt("/tdd:red ログイン", commands))
+		end)
+
+		it("一覧にないコマンドや、一覧が届く前のコマンドも見出しにしない", function()
+			assert.is_nil(tabs.title_from_prompt("/unknown", commands))
+			assert.is_nil(tabs.title_from_prompt("/model opus", {}))
+			assert.is_nil(tabs.title_from_prompt("/model opus", nil))
+		end)
+
+		it("文の途中に / があるだけの質問は、ふつうの質問", function()
+			assert.are.equal("a/b を直して", tabs.title_from_prompt("a/b を直して", commands))
+		end)
 	end)
 end)
 
