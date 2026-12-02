@@ -306,6 +306,71 @@ T.describe("過去のセッションの再開", function()
 		T.ok(not vim.tbl_contains(argv, "--session-id"), "新しいIDは付けない")
 	end)
 
+	T.it("入力欄で /resume を送ると、一覧から選んで再開できる(Claude Code には送らない)", function()
+		write_transcript("ffffffff-0000-0000-0000-000000000001", { "スラッシュで再開する会話" }, 60)
+		T.open()
+		T.ask("先に質問しておく")
+
+		emakicc.prompt("/resume")
+		T.wait_picker()
+		-- 一覧は新しい順で、1番目はいま質問したばかりの会話
+		T.keys("2<CR>", 300)
+		-- 元のタブにも発言が2つあるので、件数ではなく中身で、再開した会話に切り替わったことを確かめる
+		T.wait(function()
+			return #T.stats().tabs == 2 and vim.deep_equal({ "スラッシュで再開する会話", "過去の答え1" }, T.texts())
+		end, "再開した会話の表示")
+		T.eq("ffffffff-0000-0000-0000-000000000001", T.stats().tabs[2].session_id, "同じセッションを続ける")
+		T.eq("i", vim.api.nvim_get_mode().mode, "続けて打てる")
+		local sent = vim.tbl_filter(function(e) return e.event == "prompt" and e.text:find("/resume", 1, true) end, T.claude_log())
+		T.eq({}, sent, "Claude Code には送らない")
+		T.eq(1, T.stats().tabs[1].prompts, "元のタブの質問の数には数えない")
+	end)
+
+	T.it("まだ何も質問していないタブで /resume を使うと、空のタブを残さない", function()
+		write_transcript("ffffffff-0000-0000-0000-000000000002", { "空のタブから再開する会話" }, 60)
+		T.open()
+
+		emakicc.prompt("/resume")
+		T.wait_picker()
+		T.keys("1<CR>", 300)
+		T.wait(function() return #T.stats().tabs == 1 and #T.items() == 2 end, "再開した会話だけが残る")
+
+		T.eq("ffffffff-0000-0000-0000-000000000002", T.stats().tabs[1].session_id, "再開した会話")
+		T.eq({ "空のタブから再開する会話", "過去の答え1" }, T.texts(), "過去の会話")
+	end)
+
+	T.it("/resume に会話の ID を付けると、一覧を出さずに再開する", function()
+		write_transcript("ffffffff-0000-0000-0000-000000000003", { "古いほう" }, 7200)
+		write_transcript("ffffffff-0000-0000-0000-000000000004", { "新しいほう" }, 60)
+		T.open()
+
+		emakicc.prompt("/resume ffffffff-0000-0000-0000-000000000003")
+
+		T.wait(function() return #T.stats().tabs == 1 and #T.items() == 2 end, "再開した会話の表示")
+		T.eq({ "古いほう", "過去の答え1" }, T.texts(), "過去の会話")
+	end)
+
+	T.it("/resume に言葉を付けると、題名にその言葉を含む会話を探す。1つだけなら、そのまま再開する", function()
+		write_transcript("ffffffff-0000-0000-0000-000000000005", { "図の描き方" }, 7200)
+		write_transcript("ffffffff-0000-0000-0000-000000000006", { "テストの直し方" }, 60)
+		T.open()
+
+		emakicc.prompt("/resume 図")
+
+		T.wait(function() return #T.stats().tabs == 1 and #T.items() == 2 end, "再開した会話の表示")
+		T.eq({ "図の描き方", "過去の答え1" }, T.texts(), "過去の会話")
+	end)
+
+	T.it("/resume に付けた言葉に当てはまる会話がなければ、そのことを知らせる", function()
+		write_transcript("ffffffff-0000-0000-0000-000000000007", { "ある会話" }, 60)
+		T.open()
+
+		emakicc.prompt("/resume どこにもない言葉")
+
+		T.notified("どこにもない言葉")
+		T.eq({ "1" }, tab_ids(), "タブ")
+	end)
+
 	T.it("会話画面を開いていないときは、空のタブを作らずに、選んだ会話だけを開く", function()
 		write_transcript("cccccccc-0000-0000-0000-000000000001", { "閉じた状態からの再開" }, 60)
 

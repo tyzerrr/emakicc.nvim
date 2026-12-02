@@ -12,9 +12,9 @@ function M.context(line, col, row)
 	if name then
 		return { kind = "command", start = 1, query = name }
 	end
-	-- /model と /effort は、後ろに書く値も選べるようにする(Claude Code の TUI では選ぶ画面が出る)
+	-- /model・/effort・/resume は、後ろに書く値も選べるようにする(Claude Code の TUI では選ぶ画面が出る)
 	local command, arg = before:match("^/(%a+) (%S*)$")
-	if row == 1 and (command == "model" or command == "effort") then
+	if row == 1 and (command == "model" or command == "effort" or command == "resume") then
 		return { kind = command, start = #before - #arg + 1, query = arg }
 	end
 	local at, query = before:match("()@([^%s@]*)$")
@@ -118,6 +118,18 @@ function M.effort_items(query)
 	return vim.tbl_map(function(e)
 		return { word = e.word, menu = truncate(e.menu), dup = 1 }
 	end, pick(EFFORTS, query, "word"))
+end
+
+-- /resume の後ろに出す、過去の会話。選ぶと会話の ID が入る(題名は空白を含むので、そのままでは1語として書けない)。
+function M.session_items(sessions, query)
+	local needle = query:lower()
+	local picked = vim.tbl_filter(function(s)
+		return needle == "" or s.title:lower():find(needle, 1, true) ~= nil or vim.startswith(s.id, query)
+	end, sessions)
+	return vim.tbl_map(function(s)
+		local menu = string.format("%d回 %s", s.prompts, os.date("%m/%d %H:%M", s.updatedAt / 1000))
+		return { word = s.id, abbr = truncate(s.title), menu = menu, dup = 1 }
+	end, picked)
 end
 
 -- ファイルと、それを含むフォルダ(末尾に /)を並べる

@@ -10,6 +10,7 @@ local statusline = require("emakicc.statusline")
 local uuid = require("emakicc.uuid")
 local theme = require("emakicc.theme")
 local pinch = require("emakicc.pinch")
+local commands = require("emakicc.commands")
 
 local M = {}
 
@@ -736,6 +737,12 @@ function M.prompt(text)
 	if not tab or text == "" then
 		return
 	end
+	-- Claude Code の画面なしの実行には無いコマンド。送っても何も起きないので、こちらで実行する。
+	local command = commands.parse(text)
+	if command and command.name == "resume" then
+		M.resume_session({ query = command.arg, replace_unused = true })
+		return
+	end
 	tab.prompts = (tab.prompts or 0) + 1
 	tab.title = tab.title or tabs.title_from_prompt(text)
 	send({ type = "prompt", tab = tab.id, text = text })
@@ -1110,14 +1117,26 @@ local function accept_or(fallback)
 	end
 end
 
+-- このディレクトリの過去の会話を、新しい順に cb へ渡す
+local function list_sessions(cb)
+	state.eval_id = state.eval_id + 1
+	state.callbacks[state.eval_id] = cb
+	send({ type = "sessions.list", id = state.eval_id })
+end
+
 -- 打った文字が / や @ の続きなら、候補を出し直す
-local function update_completion()
+local update_completion
+update_completion = function()
 	local buf = state and state.input_buf
 	if not buf or vim.api.nvim_get_current_buf() ~= buf or vim.fn.mode() ~= "i" then
 		return
 	end
 	local row, col = unpack(vim.api.nvim_win_get_cursor(0))
 	local ctx = complete.context(vim.api.nvim_get_current_line(), col, row)
+	-- 過去の会話の一覧は、/resume の後ろを打ち始めるたびに聞き直す(その間に増えているかもしれない)
+	if not ctx or ctx.kind ~= "resume" then
+		state.sessions = nil
+	end
 	if not ctx then
 		-- / や @ まで消したら、前の一覧を残さない
 		if vim.fn.pumvisible() == 1 then
@@ -1128,7 +1147,21 @@ local function update_completion()
 	local items
 	local active = tabs.active(state.tabs)
 	if ctx.kind == "command" then
-		items = complete.command_items(active and active.commands or {}, ctx.query)
+		items = complete.command_items(commands.with_local(active and active.commands or {}), ctx.query)
+	elseif ctx.kind == "resume" then
+		if not state.sessions then
+			-- 一覧はホストが持っている。届いたら、そのときの入力に合わせて出し直す。
+			if not state.sessions_pending then
+				state.sessions_pending = true
+				list_sessions(function(sessions)
+					state.sessions_pending = false
+					state.sessions = sessions
+					vim.schedule(update_completion)
+				end)
+			end
+			return
+		end
+		items = complete.session_items(state.sessions, ctx.query)
 	elseif ctx.kind == "model" then
 		items = complete.model_items(active and active.models or {}, ctx.query)
 	elseif ctx.kind == "effort" then
@@ -1340,6 +1373,8 @@ local function add_tab(spec)
 		id = id,
 		session_id = session_id,
 		forked = spec.fork or nil,
+		-- 再開でも引き継ぎでもなく、空のまま始まった会話
+		fresh = spec.resume == nil,
 		title = spec.title,
 		prompts = spec.prompts or 0,
 	})
@@ -1583,31 +1618,47 @@ function M.fork_session()
 	M.focus_input()
 end
 
--- 過去のセッションを一覧から選んで、新しいタブで続きから再開する
-function M.resume_session()
+-- 過去のセッションを一覧から選んで、新しいタブで続きから再開する。
+-- opts.query: 会話の ID か、題名に含まれる言葉(入力欄の /resume の後ろに書いたもの)。1つに決まれば一覧を出さない。
+-- opts.replace_unused: 今のタブでまだ何も質問していなければ、空のタブを残さずに置き換える(入力欄の /resume から)。
+function M.resume_session(opts)
+	opts = opts or {}
+	local query = opts.query or ""
 	ensure_visible({ first_tab = false })
-	state.eval_id = state.eval_id + 1
-	state.callbacks[state.eval_id] = function(sessions)
+	local origin = opts.replace_unused and tabs.active(state.tabs) or nil
+	local function resume(item)
+		if not item or not state then
+			return
+		end
+		show()
+		add_tab({ resume = item.id, title = tabs.clean_title(item.title), prompts = item.prompts })
+		-- 選んでいる間に質問していたら、そのタブは残す
+		if origin and origin.fresh and origin.prompts == 0 and tabs.find_by_id(state.tabs, origin.id) then
+			send({ type = "session.close", tab = origin.id })
+			tabs.remove(state.tabs, origin)
+		end
+		select_active_tab()
+		M.focus_input()
+	end
+	list_sessions(function(sessions)
 		if #sessions == 0 then
 			vim.notify("このディレクトリには再開できるセッションがありません", vim.log.levels.INFO)
 			return
 		end
-		vim.ui.select(sessions, {
-			prompt = "再開するセッション",
-			format_item = function(item)
-				return string.format("%s  (%d回 %s)", item.title, item.prompts, os.date("%m/%d %H:%M", item.updatedAt / 1000))
-			end,
-		}, function(item)
-			if not item or not state then
-				return
-			end
-			show()
-			add_tab({ resume = item.id, title = tabs.clean_title(item.title), prompts = item.prompts })
-			select_active_tab()
-			M.focus_input()
-		end)
-	end
-	send({ type = "sessions.list", id = state.eval_id })
+		local found = commands.find_sessions(sessions, query)
+		if #found == 0 then
+			vim.notify("「" .. query .. "」に当てはまるセッションがありません", vim.log.levels.INFO)
+		elseif query ~= "" and #found == 1 then
+			resume(found[1])
+		else
+			vim.ui.select(found, {
+				prompt = "再開するセッション",
+				format_item = function(item)
+					return string.format("%s  (%d回 %s)", item.title, item.prompts, os.date("%m/%d %H:%M", item.updatedAt / 1000))
+				end,
+			}, resume)
+		end
+	end)
 end
 
 local function cycle_tab(delta)
