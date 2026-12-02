@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { commandList, modelChoices } from "./commands";
 
 describe("スラッシュコマンドの一覧", () => {
-  test("Claude Code の initialize の答えから、名前・説明・引数の書き方・別名を取り出す", () => {
+  test("Claude Code の initialize の答えから、名前・説明・引数の書き方・別名と、組み込みかどうかを取り出す", () => {
     const response = {
       commands: [
         { name: "compact", description: "Free up context", argumentHint: "<instructions>", builtin: true },
@@ -13,9 +13,9 @@ describe("スラッシュコマンドの一覧", () => {
     };
 
     expect(commandList(response)).toEqual([
-      { name: "compact", description: "Free up context", argumentHint: "<instructions>", aliases: [] },
-      { name: "clear", description: "Start a new session", argumentHint: "[name]", aliases: ["reset", "new"] },
-      { name: "tdd:red", description: "TDD赤フェーズ (user)", argumentHint: "", aliases: [] },
+      { name: "compact", description: "Free up context", argumentHint: "<instructions>", aliases: [], builtin: true },
+      { name: "clear", description: "Start a new session", argumentHint: "[name]", aliases: ["reset", "new"], builtin: true },
+      { name: "tdd:red", description: "TDD赤フェーズ (user)", argumentHint: "", aliases: [], builtin: false },
     ]);
   });
 
@@ -27,7 +27,7 @@ describe("スラッシュコマンドの一覧", () => {
     expect(commandList(undefined)).toEqual([]);
     expect(commandList({ commands: "x" })).toEqual([]);
     expect(commandList({ commands: [null, { description: "名前なし" }, { name: "model" }] })).toEqual([
-      { name: "model", description: "", argumentHint: "", aliases: [] },
+      { name: "model", description: "", argumentHint: "", aliases: [], builtin: false },
     ]);
   });
 });

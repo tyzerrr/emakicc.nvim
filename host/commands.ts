@@ -1,5 +1,6 @@
 // Claude Code が受け付けるスラッシュコマンドの一覧(入力欄の補完に使う)
-export type Command = { name: string; description: string; argumentHint: string; aliases: string[] };
+// builtin: Claude Code に組み込みのコマンド(/model など)。スキルやプラグインのコマンドと違って、会話の中身にはならない。
+export type Command = { name: string; description: string; argumentHint: string; aliases: string[]; builtin: boolean };
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -9,7 +10,7 @@ export function commandList(response: any): Command[] {
   return response.commands.flatMap((c: any): Command[] => {
     const name = str(c?.name);
     if (!name || name.startsWith("__")) return [];
-    return [{ name, description: str(c.description), argumentHint: str(c.argumentHint), aliases: Array.isArray(c.aliases) ? c.aliases.filter((a: unknown) => typeof a === "string") : [] }];
+    return [{ name, description: str(c.description), argumentHint: str(c.argumentHint), aliases: Array.isArray(c.aliases) ? c.aliases.filter((a: unknown) => typeof a === "string") : [], builtin: c.builtin === true }];
   });
 }
 
