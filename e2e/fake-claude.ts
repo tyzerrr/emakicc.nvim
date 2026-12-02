@@ -276,6 +276,9 @@ const MODELS = [
   // auto モードに対応していないモデル
   { value: "fake2", resolvedModel: "fake-claude-2", displayName: "Fake 2" },
 ];
+// 本物と同じく、--model には別名(fake2)もモデルのID(fake-claude-2)も渡せる
+const launchModel = option("--model");
+if (launchModel) MODEL = MODELS.find((m) => m.value === launchModel)?.resolvedModel ?? launchModel;
 
 // ---- 1回のやり取り ----
 let interrupted = false;

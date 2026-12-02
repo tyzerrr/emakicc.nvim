@@ -128,7 +128,7 @@ type Session = {
   closed: boolean;
 };
 const sessions = new Map<string, Session>();
-let chat: { cwd: string; claude?: string; appendSystemPrompt?: string; prewarm?: boolean; permissionMode?: string; effort?: string } | null = null;
+let chat: { cwd: string; claude?: string; appendSystemPrompt?: string; prewarm?: boolean; permissionMode?: string; model?: string; effort?: string } | null = null;
 // 上限の使用率はアカウント全体のもので、どの会話の応答にも同じものが届く
 let limits: RateLimits = {};
 let active: string | null = null;
@@ -222,7 +222,7 @@ function onClaudeEvent(s: Session, event: any) {
 function newSession(msg: { tab: string; sessionId?: string; resume?: string; fork?: boolean; loadFrom?: string }) {
   if (!chat || sessions.has(msg.tab)) return;
   const conversation = msg.loadFrom ? loadTranscript(readTranscript(chat.cwd, msg.loadFrom)) : create();
-  const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt, permissionMode: chat.permissionMode, effort: chat.effort });
+  const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt, permissionMode: chat.permissionMode, model: chat.model, effort: chat.effort });
   const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, lastPermissions: "", lastTasks: 0, lastStatus: "", statusRunning: false, statusAgain: false, pendingVisual: false, turn: null, closed: false };
   sessions.set(msg.tab, s);
   claude.onSpawn = () => { startup.claudeSpawnAt ??= now(); };
@@ -314,7 +314,8 @@ function refreshEffort(s: Session, model: string) {
 // /model で選んだ直後は、まだ前のモデルの init しか届いていない
 function currentModelId(s: Session, settingsModel: string | null): string | null {
   const c = s.conversation;
-  return c.modelLabel ? modelFromLabel(s.models, c.modelLabel) : c.model ?? initialModel(s.models, settingsModel);
+  // 起動時に渡したモデル(--model)は、設定ファイルのモデルより優先される
+  return c.modelLabel ? modelFromLabel(s.models, c.modelLabel) : c.model ?? initialModel(s.models, chat?.model ?? settingsModel);
 }
 
 // mode を省くと、Shift+Tab と同じく次のモードにする。表示は Claude Code の知らせを待たずに変える。

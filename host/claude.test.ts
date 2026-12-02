@@ -29,6 +29,11 @@ describe("許可の確認の設定", () => {
     expect(buildArgs({ cwd: "/x", sessionId: "a" })).not.toContain("--permission-mode");
   });
 
+  test("モデルを指定すると、そのまま渡す(未指定ならユーザーの設定に任せる)", () => {
+    expect(buildArgs({ cwd: "/x", sessionId: "a", model: "opus" })).toEqual([...base, "--session-id", "a", "--model", "opus"]);
+    expect(buildArgs({ cwd: "/x", sessionId: "a" })).not.toContain("--model");
+  });
+
   test("effort を指定すると、そのまま渡す(未指定ならユーザーの設定に任せる)", () => {
     expect(buildArgs({ cwd: "/x", sessionId: "a", effort: "high" })).toEqual([...base, "--session-id", "a", "--effort", "high"]);
     expect(buildArgs({ cwd: "/x", sessionId: "a" })).not.toContain("--effort");

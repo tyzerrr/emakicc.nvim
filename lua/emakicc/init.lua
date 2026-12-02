@@ -1486,6 +1486,7 @@ function M.open(opts)
 			claude = opts.claude_cmd,
 			appendSystemPrompt = opts.append_system_prompt or DIAGRAM_PROMPT,
 			permissionMode = opts.permission_mode,
+			model = opts.model,
 			effort = opts.effort,
 			-- 会話はタブごとにこちらから作る
 			session = false,
