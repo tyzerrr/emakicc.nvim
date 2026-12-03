@@ -60,6 +60,23 @@ describe("保存されている会話の読み込み", () => {
     expect(c.items).toEqual([{ kind: "user", text: "前半後半" }]);
   });
 
+  test("中断の印として記録されている発言は、質問として出さない", () => {
+    const c = loadTranscript([
+      user("長い説明をして"),
+      assistant("m1", { type: "text", text: "途中まで" }),
+      user([{ type: "text", text: "[Request interrupted by user]" }]),
+      user("続けて"),
+    ]);
+
+    expect(c.items.map((i) => (i as any).text)).toEqual(["長い説明をして", "途中まで", "続けて"]);
+  });
+
+  test("中断の印は、過去の会話の見出しにもやり取りの数にも入れない", () => {
+    const d = describeSession([user([{ type: "text", text: "[Request interrupted by user]" }]), user("最初の質問")]);
+
+    expect(d).toEqual({ title: "最初の質問", prompts: 1 });
+  });
+
   test("壊れた行があっても、読める行だけで組み立てる", () => {
     const c = loadTranscript(["{not json", user("やあ"), ""]);
 

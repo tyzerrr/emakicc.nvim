@@ -571,6 +571,14 @@ const emakicc = {
     document.getElementById("empty")!.hidden = true;
     if (stick || item.kind === "user") toBottom();
   },
+  // 会話の末尾の発言を消して、length 件にする(送った質問を取り戻したとき)
+  trim(id: string, length: number) {
+    const tab = tabOf(id);
+    for (const el of tab.els.splice(length)) el.remove();
+    tab.items.length = Math.min(tab.items.length, length);
+    for (const i of [...tab.rendered.keys()]) if (i >= length) tab.rendered.delete(i);
+    if (id === activeTab) showBusy();
+  },
   status(a: string | { busy: boolean; activity?: string | null }, b?: { busy: boolean; activity?: string | null }) {
     const [id, s] = typeof a === "string" ? [a, b!] : [activeTab, a];
     const tab = tabOf(id);

@@ -131,13 +131,24 @@ Past conversations are the ones Claude Code saved for the current working direct
 | Prompt | `Enter` | Send |
 | Prompt (insert) | `Shift+Enter` | New line |
 | Prompt (normal) | `<C-d>` `<C-u>` `<C-e>` `<C-y>` | Scroll the conversation |
-| Prompt (normal) | `<C-c>` | Interrupt the response |
+| Prompt (normal) or pane | `<Esc>` / `<C-c>` | Interrupt the response. Before any output, the prompt you sent returns to the prompt window (see "Interrupting") |
 | Prompt or pane | `Shift+Tab` | Switch the permission mode, as in Claude Code (see "Status") |
 | Pane | `j` `k` `<C-d>` `<C-u>` `gg` `G` | Scroll |
 | Pane | `i` / `Enter` | Go to the prompt |
 | Pane | `f` | Toggle between full width and the normal width |
 | Over the pane | Trackpad or wheel | Scroll, wherever the focus is |
 | Both | `q` | Hide the pane |
+
+### Interrupting
+
+As in Claude Code, `Esc` in normal mode interrupts the response. `Ctrl-C` does the same.
+
+- If nothing has come back yet, the prompt you sent leaves the conversation and returns to the prompt window, so you can fix a prompt you sent by mistake and send it again. This also works while Claude is still thinking.
+- Once output has started, the interrupt only stops it. What was written so far stays, and the prompt does not return.
+- If you have already typed something in the prompt window, the sent prompt does not return, so your text is not overwritten.
+- `Esc` in insert mode only leaves insert mode. To take back a prompt right after sending it, press `Esc` twice.
+- In the pane, `Esc` closes the diagram viewer while it is open.
+- A prompt that returned to the prompt window disappears from the pane, but Claude still has it in its context as an interrupted request. emakicc runs Claude Code without its own screen, which gives no way to rewind the conversation.
 
 ### Completion
 

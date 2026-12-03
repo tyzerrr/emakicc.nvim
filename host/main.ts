@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { ClaudeSession } from "./claude";
 import { commandList, modelChoices } from "./commands";
-import { addUser, apply, create, fail, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
+import { addUser, apply, create, fail, interrupt, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { listSessions, loadTranscript, readTranscript, transcriptPath } from "./transcript";
 import { autoModeAvailable, nextMode } from "./modes";
 import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "./status";
@@ -108,6 +108,8 @@ type Session = {
   lastPermissions: string;
   // ページに送った、やることリストの版
   lastTasks: number;
+  // ページに出ている発言の数。質問を取り戻して会話が短くなったら、余った分をページから消す。
+  shown: number;
   pendingRecvAt?: number;
   pendingVisual: boolean;
   turn: TurnRecord | null;
@@ -139,8 +141,9 @@ async function flush(s: Session) {
   if (s.flushing) return;
   s.flushing = true;
   const c = s.conversation;
-  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity || s.lastPermissions !== pendingPermissions(c).join() || s.lastTasks !== c.tasksVersion)) {
-    const indexes = [...s.dirty].sort((a, b) => a - b);
+  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity || s.lastPermissions !== pendingPermissions(c).join() || s.lastTasks !== c.tasksVersion || s.shown > c.items.length)) {
+    // 取り戻した質問は、送る前に会話から外れていることがある
+    const indexes = [...s.dirty].filter((i) => i < c.items.length).sort((a, b) => a - b);
     s.dirty.clear();
     let update: Update | null = null;
     if (indexes.length && s.turn && s.pendingRecvAt !== undefined) {
@@ -151,6 +154,8 @@ async function flush(s: Session) {
     s.pendingVisual = false;
     const tab = JSON.stringify(s.tab);
     const calls = indexes.map((i) => `emakicc.set(${tab}, ${i}, ${JSON.stringify(c.items[i])})`);
+    if (s.shown > c.items.length) calls.unshift(`emakicc.trim(${tab}, ${c.items.length})`);
+    s.shown = c.items.length;
     if (s.lastTasks !== c.tasksVersion) {
       s.lastTasks = c.tasksVersion;
       calls.push(`emakicc.tasks(${tab}, ${JSON.stringify(c.tasks)})`);
@@ -223,7 +228,7 @@ function newSession(msg: { tab: string; sessionId?: string; resume?: string; for
   if (!chat || sessions.has(msg.tab)) return;
   const conversation = msg.loadFrom ? loadTranscript(readTranscript(chat.cwd, msg.loadFrom)) : create();
   const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt, permissionMode: chat.permissionMode, model: chat.model, effort: chat.effort });
-  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, lastPermissions: "", lastTasks: 0, lastStatus: "", statusRunning: false, statusAgain: false, pendingVisual: false, turn: null, closed: false };
+  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, lastPermissions: "", lastTasks: 0, shown: 0, lastStatus: "", statusRunning: false, statusAgain: false, pendingVisual: false, turn: null, closed: false };
   sessions.set(msg.tab, s);
   claude.onSpawn = () => { startup.claudeSpawnAt ??= now(); };
   claude.onEvent = (event) => onClaudeEvent(s, event);
@@ -489,9 +494,18 @@ async function handle(msg: any) {
       if (s) changeMode(s, msg.mode);
       break;
     }
-    case "interrupt":
-      target(msg)?.claude.interrupt();
+    case "interrupt": {
+      const s = target(msg);
+      if (!s) break;
+      // msg.restore: 応答がまだ出ていなければ、質問を入力欄に戻す(入力欄が空のときだけ Neovim が頼む)
+      const text = interrupt(s.conversation, msg.restore === true);
+      s.claude.interrupt();
+      if (text !== null) {
+        send({ type: "restore", tab: s.tab, text });
+        mark(s, []);
+      }
       break;
+    }
     case "permission":
       answerPermission(target(msg), msg.id, msg.decision);
       break;
