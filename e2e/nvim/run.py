@@ -6,6 +6,8 @@
 画像ファイルを開いて大きさを確かめ、本物の端末と同じようにそのファイルを消す。受け取った命令は
 ファイルに記録し、テストから読めるようにする。テストの終了後は、プロセスや一時ファイルが残っていないかを調べる。
 
+名前が tmux_ で始まるspecファイルは、テスト専用の tmux の中で Neovim を起動する(端末の役は、その tmux の外側でする)。
+
 specファイルは互いに別の一時ディレクトリ(HOME・TMPDIR)で動くので、いくつかを同時に走らせる。結果は終わった順ではなく、
 specファイルの順に出す。
 
@@ -165,6 +167,19 @@ def apply_ctl(fd, ctl_path, done):
     return len(commands)
 
 
+def tmux_command(tmp, command):
+    """command を、このテスト専用の tmux(利用者の tmux とは別のソケットと設定)の中で起動するコマンド。
+
+    allow-passthrough は tmux の既定(off)のままにする。有効にするのはプラグインの役目なので、それも確かめる。
+    """
+    conf = os.path.join(tmp, "tmux.conf")
+    with open(conf, "w") as f:
+        # 状態の行を消して、Neovim が擬似端末と同じ大きさになるようにする。24bit色を外へ通すのは、画像のIDを文字色で表すため。
+        f.write("set -g status off\nset -g default-terminal xterm-256color\nset -as terminal-features ',xterm-256color:RGB'\n")
+    # tmux のソケットの場所は長さに上限がある(macOS は 104 バイト)ので、短い一時ディレクトリの下に置く
+    return ["tmux", "-S", os.path.join(tmp, "tmux.sock"), "-f", conf, "new-session", "-x", str(COLS), "-y", str(ROWS), *command]
+
+
 def run_spec(spec, args):
     """specファイル(分けて走らせるときは、そのうちの1組)を実行し、テストの結果などを返す。"""
     started = time.time()
@@ -175,17 +190,21 @@ def run_spec(spec, args):
     with open(os.path.join(work, "sample.lua"), "w") as f:
         f.write(SAMPLE)
     results_path, ctl_path = os.path.join(tmp, "results.json"), os.path.join(tmp, "ctl.jsonl")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_") and k not in ("NVIM", "NVIM_APPNAME", "VIMRUNTIME", "VIM")}
+    # TMUX を残すと、tmux の中でテストを走らせたときに、テストの Neovim が利用者の tmux の設定を書き換えてしまう
+    env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_") and k not in ("NVIM", "NVIM_APPNAME", "VIMRUNTIME", "VIM", "TMUX", "TMUX_PANE")}
     env.update({
         "HOME": home, "TMPDIR": tmp, "TERM": "xterm-256color", "COLORTERM": "truecolor",
         "FAKE_CLAUDE_LOG": os.path.join(tmp, "claude.log"),
         "EMAKICC_E2E_DIR": tmp, "EMAKICC_E2E_SPEC": os.path.abspath(spec), "EMAKICC_E2E_ROOT": ROOT,
         "EMAKICC_E2E_FILTER": args.filter or "", "EMAKICC_E2E_SHARD": args.shard,
     })
+    nvim = ["nvim", "-u", os.path.join(ROOT, "e2e/nvim/init.lua"), "-n", "-i", "NONE", "sample.lua"]
+    if os.path.basename(spec).startswith("tmux_"):
+        nvim = tmux_command(tmp, nvim)
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(work)
-        os.execvpe("nvim", ["nvim", "-u", os.path.join(ROOT, "e2e/nvim/init.lua"), "-n", "-i", "NONE", "sample.lua"], env)
+        os.execvpe(nvim[0], nvim, env)
     set_winsize(fd, COLS, ROWS, CELL_W, CELL_H)
     terminal = Terminal(os.path.join(tmp, "term.jsonl"), os.path.join(tmp, "term-stats.json"), lambda data: os.write(fd, data))
     ctl_done, deadline, exited, timed_out = 0, time.time() + args.timeout, False, False

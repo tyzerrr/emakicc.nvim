@@ -1449,6 +1449,14 @@ function M.open(opts)
 		vim.notify("emakicc: bun を実行できません (" .. bun .. ")。bun をインストールするか、設定の bun に場所を指定してください。", vim.log.levels.ERROR)
 		return
 	end
+	-- tmux が画像の命令を通さないと、文字の欄だけが見えて会話画面は何も映らない
+	if terminal.in_tmux() then
+		local ok, err = terminal.ensure_passthrough(vim.env.TMUX_PANE or "")
+		if not ok then
+			vim.notify("emakicc: " .. err, vim.log.levels.ERROR)
+			return
+		end
+	end
 	local chat = opts.chat ~= false
 	state = {
 		-- Claude の作業ディレクトリ。会話に出てくる相対パスはここからの場所

@@ -61,8 +61,40 @@ function M.cell_size()
 	return nil
 end
 
+-- tmux は知らない命令(画像の命令など)を外の端末へ渡さずに捨てる。DCS passthrough で包んだものだけを、中身として素通しする。
+function M.wrap(data, in_tmux)
+	if not in_tmux then
+		return data
+	end
+	return "\27Ptmux;" .. data:gsub("\27", "\27\27") .. "\27\\"
+end
+
+function M.in_tmux()
+	return (vim.env.TMUX or "") ~= ""
+end
+
+local function system(args)
+	local r = vim.system(args, { text = true }):wait()
+	return { code = r.code, stdout = r.stdout or "" }
+end
+
+-- 素通しは tmux の allow-passthrough が許すときだけ働く。on では、ウィンドウを切り替えて会話画面が隠れている間のコマが捨てられ、
+-- 戻ったときに古い画面のまま止まる。all なら隠れている間も届く。変えるのはこのペインだけで、他のペインやセッションには触れない。
+-- run は tmux を呼ぶ関数(テストでは代役に差し替える)。
+function M.ensure_passthrough(pane, run)
+	run = run or system
+	local current = run({ "tmux", "show-options", "-Apv", "-t", pane, "allow-passthrough" })
+	if current.code == 0 and vim.trim(current.stdout) == "all" then
+		return true
+	end
+	if run({ "tmux", "set-option", "-p", "-t", pane, "allow-passthrough", "all" }).code == 0 then
+		return true
+	end
+	return false, "tmux の allow-passthrough を有効にできません。tmux 3.3 以上が必要です。"
+end
+
 function M.write(data)
-	vim.api.nvim_ui_send(data)
+	vim.api.nvim_ui_send(M.wrap(data, M.in_tmux()))
 end
 
 return M

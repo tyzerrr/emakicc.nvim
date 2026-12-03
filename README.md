@@ -10,7 +10,7 @@ Use Claude Code inside a Neovim split, rendered as a GUI instead of a TUI. Merma
 
 The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Claude Code: a conversation you scroll through, with pictures in it.
 
-> This project is experimental. It has been tried on macOS with Ghostty and Rex, and only those two are supported. There is no plan to support other terminals, operating systems or tmux, and nothing has been checked on them.
+> This project is experimental. It has been tried on macOS with Ghostty and Rex, and only those two are supported, either directly or inside tmux (see "Inside tmux"). There is no plan to support other terminals or operating systems, and nothing has been checked on them.
 
 ## Features
 
@@ -38,6 +38,22 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - [Bun](https://bun.sh)
 - Google Chrome. The default path is the macOS one; set `EMAKICC_CHROME` to use another binary.
 - The [Claude Code](https://claude.com/claude-code) CLI (`claude`), logged in
+- Inside tmux: tmux 3.3 or later, set up as in "Inside tmux"
+
+### Inside tmux
+
+tmux drops the image commands the pane is drawn with unless it is told to pass them through to the terminal. Without that, the prompt and the status bar show but the conversation stays blank. Put this in your tmux config (`~/.config/tmux/tmux.conf` or `~/.tmux.conf`):
+
+```tmux
+# Pass the image commands through to the terminal, even while the window is not visible
+set -g allow-passthrough all
+# Pass 24-bit colors through (the image's place on screen is marked with a color). Use your terminal's TERM.
+set -as terminal-features ',xterm-ghostty:RGB'
+```
+
+- `allow-passthrough` needs tmux 3.3 or later. If it is not `all` for the pane emakicc opens in, emakicc sets it to `all` for that pane only (`set-option -p`) and leaves the rest of tmux alone. The config line makes it apply to every pane from the start.
+- `all` rather than `on`: with `on`, tmux drops what a pane sends while its window is not visible, so after you switch back the pane would show an old frame until something changes.
+- Checked with tmux 3.8 in Ghostty.
 
 ## Installation
 
@@ -340,7 +356,7 @@ Waiting time is dominated by Claude Code itself. In a comparison across five kin
 - **Only paths in inline code or links are clickable.** A path written as plain text in a sentence is not detected, and only well-known file extensions count.
 - **Mouse precision is one cell.** Terminals report the pointer position in cells, so dragging moves in steps of one cell.
 - **Narrow panes shrink wide diagrams.** Use `f` or the zoom viewer.
-- **Only Ghostty and Rex on macOS.** Other terminals, Linux, Windows and tmux are not supported. They have not been tried, and there is no plan to support them.
+- **Only Ghostty and Rex on macOS, directly or inside tmux.** Other terminals, Linux and Windows are not supported. They have not been tried, and there is no plan to support them. Inside tmux, only Ghostty has been checked.
 
 ## Development
 
@@ -367,6 +383,8 @@ The e2e tests run the real host, headless Chrome, chat page and Neovim. Only thr
 |---|---|---|
 | `make e2e-host` | `e2e/host/*.test.ts` (Bun) | The host, Chrome and the page. The test plays Neovim and the terminal, and checks the pixels of the frames. |
 | `make e2e-nvim` | `e2e/nvim/*_spec.lua` | Neovim in a pseudo terminal: windows, keys, mouse, colorschemes, resizing, closing and quitting. |
+
+Spec files whose name starts with `tmux_` run Neovim inside a tmux of their own (its own socket and an empty config, so your tmux is not touched), with the test playing the terminal outside it. They need `tmux` on the PATH.
 
 Each spec file ends with a check that no process, frame file or Chrome profile is left behind.
 
