@@ -11,6 +11,7 @@ local uuid = require("emakicc.uuid")
 local theme = require("emakicc.theme")
 local pinch = require("emakicc.pinch")
 local commands = require("emakicc.commands")
+local history = require("emakicc.history")
 
 local M = {}
 
@@ -22,6 +23,61 @@ local DIAGRAM_PROMPT =
 	"図(シーケンス図、フローチャート、構成図など)を示すときは、必ず mermaid のコードブロックで書く。文字で描いた図は使わない。"
 
 local state = nil
+
+-- 上矢印でたどれる過去の質問の数
+local HISTORY_LIMIT = 100
+-- 自分の記録は、読み込みのたびに全部を読むので、長くなりすぎたら新しいほうだけを残す
+local HISTORY_KEEP = 1000
+local function history_file()
+	return vim.fn.stdpath("state") .. "/emakicc/history.jsonl"
+end
+
+local function read_lines(path)
+	local ok, lines = pcall(vim.fn.readfile, path)
+	return ok and lines or {}
+end
+
+-- 過去の質問は、初めて上矢印を押したときに読む。Claude Code(画面のある版)で同じディレクトリから送った質問も混ぜる。
+-- 画面なしの Claude Code は自分の記録(~/.claude/history.jsonl)に書かないので、emakicc で送った質問は自分で記録する。
+local function history_walker()
+	if state.history then
+		return state.history
+	end
+	local claude_dir = vim.fn.expand("~/.claude")
+	local function read_paste(hash)
+		-- 名前は記録から取るので、場所として解釈される文字を含むものは読まない
+		if not hash:match("^%x+$") then
+			return nil
+		end
+		local path = claude_dir .. "/paste-cache/" .. hash .. ".txt"
+		return vim.uv.fs_stat(path) and table.concat(read_lines(path), "\n") or nil
+	end
+	local own_lines = read_lines(history_file())
+	if #own_lines > HISTORY_KEEP * 2 then
+		own_lines = vim.list_slice(own_lines, #own_lines - HISTORY_KEEP + 1)
+		pcall(vim.fn.writefile, own_lines, history_file())
+	end
+	local own = history.parse(own_lines, state.cwd)
+	local claude = history.parse(read_lines(claude_dir .. "/history.jsonl"), state.cwd, read_paste)
+	state.history = history.walker(history.merge({ own, claude }, HISTORY_LIMIT))
+	return state.history
+end
+
+local function now_ms()
+	local sec, usec = vim.uv.gettimeofday()
+	return sec * 1000 + math.floor(usec / 1000)
+end
+
+local function record_prompt(text)
+	local time = now_ms()
+	if state.history then
+		history.add(state.history, text, time)
+	end
+	state.recalled = nil
+	local path = history_file()
+	vim.fn.mkdir(vim.fs.dirname(path), "p")
+	pcall(vim.fn.writefile, { history.encode(state.cwd, text, time) }, path, "a")
+end
 
 -- 会話画面のウィンドウの設定
 local PANE_WINDOW = {
@@ -302,6 +358,9 @@ local function restore_prompt(tab, text)
 	local buf = state.input_buf
 	if not (buf and vim.api.nvim_buf_is_valid(buf)) then
 		return
+	end
+	if state.history then
+		history.reset(state.history)
 	end
 	local lines = vim.split(text, "\n", { plain = true })
 	local typed = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
@@ -772,6 +831,7 @@ function M.prompt(text)
 	if not tab or text == "" then
 		return
 	end
+	record_prompt(text)
 	-- Claude Code の画面なしの実行には無いコマンド。送っても何も起きないので、こちらで実行する。
 	local command = commands.parse(text)
 	if command and command.name == "resume" then
@@ -1197,6 +1257,10 @@ update_completion = function()
 	if not buf or vim.api.nvim_get_current_buf() ~= buf or vim.fn.mode() ~= "i" then
 		return
 	end
+	-- 上矢印で戻したスラッシュコマンドに一覧を出すと、続けて押した上矢印が一覧の中を動いてしまう。手を加えたら出す。
+	if state.recalled and table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n") == state.recalled then
+		return
+	end
 	local row, col = unpack(vim.api.nvim_win_get_cursor(0))
 	local ctx = complete.context(vim.api.nvim_get_current_line(), col, row)
 	-- 過去の会話の一覧は、/resume の後ろを打ち始めるたびに聞き直す(その間に増えているかもしれない)
@@ -1246,6 +1310,40 @@ local function close_later()
 	vim.schedule(M.close)
 end
 
+-- 入力欄に過去の質問を入れる。direction が負なら古いほうへ、正なら新しいほうへ。入れるものがなければ false。
+local function recall(direction)
+	local buf = state.input_buf
+	local w = history_walker()
+	local text
+	if direction < 0 then
+		text = history.older(w, table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
+	else
+		text = history.newer(w)
+	end
+	if not text then
+		return false
+	end
+	local lines = vim.split(text, "\n", { plain = true })
+	state.recalled = text
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+	-- 古いほうへ進んだら1行目、新しいほうへ戻ったら最後の行に置く(続けて同じ向きに押すと、次の質問へ進む)
+	local row = direction < 0 and 1 or #lines
+	vim.api.nvim_win_set_cursor(0, { row, #lines[row] })
+	return true
+end
+
+-- Claude Code と同じく、1行目での上矢印・最後の行での下矢印で過去の質問をたどる。
+-- 複数行の途中や、補完の一覧が出ている間は、ふつうの矢印キーの働きのまま。
+local function history_key(key, direction)
+	return function()
+		local row = vim.api.nvim_win_get_cursor(0)[1]
+		local edge = row == (direction < 0 and 1 or vim.api.nvim_buf_line_count(0))
+		if vim.fn.pumvisible() == 1 or not edge or not recall(direction) then
+			vim.api.nvim_feedkeys(vim.keycode(key), "n", false)
+		end
+	end
+end
+
 -- 会話画面の下に置く入力欄。普通のバッファなので、編集の操作はNeovimのまま使える。
 local function create_input_buffer()
 	local buf = vim.api.nvim_create_buf(false, true)
@@ -1267,6 +1365,8 @@ local function create_input_buffer()
 	map("i", "<C-@>", update_completion)
 	map("i", "<S-CR>", "<CR>")
 	map("i", "<M-CR>", "<CR>")
+	map({ "n", "i" }, "<Up>", history_key("<Up>", -1))
+	map({ "n", "i" }, "<Down>", history_key("<Down>", 1))
 	map("n", "<C-c>", M.interrupt)
 	-- Claude Code と同じく Esc でも中断する。挿入モードの Esc はノーマルモードへ抜けるだけにしてある
 	-- (送った後にノーマルモードへ戻るたびに応答が止まると困る)。

@@ -346,3 +346,145 @@ T.describe("選択範囲を会話に入れる", function()
 		vim.cmd("bwipeout!")
 	end)
 end)
+
+T.describe("入力欄の履歴", function()
+	local function input()
+		return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(T.wins().input), 0, -1, false)
+	end
+
+	-- Claude Code(画面のある版)が残す、質問の記録
+	local function write_claude_history(entries)
+		local dir = vim.env.HOME .. "/.claude"
+		vim.fn.mkdir(dir .. "/paste-cache", "p")
+		vim.fn.writefile(vim.tbl_map(vim.json.encode, entries), dir .. "/history.jsonl")
+		return dir
+	end
+
+	T.it("上矢印で送った質問を新しいものから順に戻し、下矢印で新しいほうへ、最後は打ちかけに戻る", function()
+		T.open()
+		T.ask("履歴の一つ目")
+		T.ask("履歴の二つ目")
+		T.keys("打ちかけ")
+
+		T.keys("<Up>")
+		T.eq({ "履歴の二つ目" }, input(), "1回目の上矢印")
+		T.keys("<Up>")
+		T.eq({ "履歴の一つ目" }, input(), "2回目の上矢印")
+		T.keys("<Down>")
+		T.eq({ "履歴の二つ目" }, input(), "下矢印")
+		T.keys("<Down>")
+		T.eq({ "打ちかけ" }, input(), "打ちかけに戻る")
+		T.eq("i", vim.api.nvim_get_mode().mode, "挿入モードのまま")
+	end)
+
+	T.it("戻した質問はそのまま送れる", function()
+		T.open()
+		T.ask("もう一度聞く質問")
+
+		T.keys("<Up><CR>")
+		T.wait(function() return #vim.tbl_filter(function(t) return t == "もう一度聞く質問" end, T.texts()) == 2 end, "同じ質問をもう一度送る")
+		T.idle()
+		T.eq({ "" }, input(), "入力欄")
+	end)
+
+	T.it("複数行の質問の2行目より下では、上矢印はふつうにカーソルを上の行へ動かす", function()
+		T.open()
+		T.ask("前の質問")
+
+		T.keys("1行目<S-CR>2行目<Up>")
+
+		T.eq({ "1行目", "2行目" }, input(), "入力欄は変えない")
+		T.eq(1, vim.api.nvim_win_get_cursor(T.wins().input)[1], "カーソルは1行目へ")
+	end)
+
+	T.it("複数行の質問を戻したら、続けて上矢印を押すと、さらに前の質問へ進む", function()
+		T.open()
+		T.ask("一番前")
+		emakicc.prompt("複数行の\n質問")
+		T.idle()
+
+		T.keys("<Up>")
+		T.eq({ "複数行の", "質問" }, input(), "複数行の質問")
+		T.keys("<Up>")
+		T.eq({ "一番前" }, input(), "その前の質問")
+	end)
+
+	T.it("補完の一覧が出ている間の上下の矢印は、一覧の中で選ぶのに使う", function()
+		T.open()
+		T.ask("前の質問")
+
+		T.keys("/")
+		T.wait(function() return vim.fn.pumvisible() == 1 end, "補完の一覧")
+		T.keys("<Down>")
+
+		T.eq({ "/" }, input(), "入力欄は変えない")
+		T.eq(1, vim.fn.pumvisible(), "一覧は出たまま")
+	end)
+
+	T.it("スラッシュコマンドを戻しても補完の一覧は出さず、続けて上矢印でさらに前へ進める", function()
+		T.open()
+		T.ask("コマンドより前")
+		T.ask("/context")
+
+		T.keys("<Up>")
+		T.sleep(200)
+		T.eq({ "/context" }, input(), "戻したコマンド")
+		T.eq(0, vim.fn.pumvisible(), "補完の一覧は出さない")
+		T.keys("<Up>")
+		T.eq({ "コマンドより前" }, input(), "その前の質問")
+	end)
+
+	T.it("ノーマルモードでも上下の矢印でたどれる", function()
+		T.open()
+		T.ask("ノーマルで戻す質問")
+		T.keys("<Esc>")
+
+		T.keys("<Up>")
+
+		T.eq({ "ノーマルで戻す質問" }, input(), "入力欄")
+		T.eq("n", vim.api.nvim_get_mode().mode, "ノーマルモードのまま")
+	end)
+
+	T.it("会話画面を閉じて開き直しても、前に送った質問をたどれる", function()
+		T.open()
+		T.ask("閉じる前の質問")
+		emakicc.close()
+		-- 閉じたときに入力欄の挿入モードが残っていると、開き直した後の「打ち始められる状態」を見分けられない
+		T.normal()
+
+		T.open()
+		T.keys("<Up>")
+
+		T.eq({ "閉じる前の質問" }, input(), "入力欄")
+	end)
+
+	T.it("Claude Code で同じディレクトリから送った質問もたどれる(貼り付けた文章は中身に戻す)", function()
+		-- 他のテストで送った質問より新しくする
+		local now = os.time() * 1000 + 3600 * 1000
+		local dir = write_claude_history({
+			{ display = "TUI で送った [Pasted text #1 +1 lines]", project = vim.fn.getcwd(), timestamp = now, pastedContents = { ["1"] = { id = 1, type = "text", contentHash = "0123456789abcdef" } } },
+			{ display = "別のディレクトリの質問", project = "/somewhere/else", timestamp = now + 1, pastedContents = {} },
+		})
+		vim.fn.writefile({ "貼り付けた", "中身" }, dir .. "/paste-cache/0123456789abcdef.txt")
+		T.open()
+
+		T.keys("<Up>")
+
+		T.eq({ "TUI で送った 貼り付けた", "中身" }, input(), "入力欄")
+		vim.fn.delete(dir .. "/history.jsonl")
+	end)
+
+	T.it("中断して入力欄に戻した質問も、履歴に残る", function()
+		T.open()
+		T.keys("scenario:late 取り戻す質問<CR>")
+		T.wait(function() return #T.items() == 1 and T.stats().busy end, "送った質問の表示")
+		T.keys("<Esc><Esc>")
+		T.wait(function() return input()[1] ~= "" end, "入力欄に戻った質問")
+		T.idle()
+		T.keys("cc別の質問<Esc>")
+
+		T.keys("<Up>")
+
+		T.eq({ "scenario:late 取り戻す質問" }, input(), "入力欄")
+	end)
+end)
