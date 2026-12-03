@@ -21,6 +21,23 @@ describe("kitty.show_file", function()
 	end)
 end)
 
+describe("kitty.image_id", function()
+	it("プロセスが違えば違う ID になる", function()
+		assert.are_not.equal(kitty.image_id(1234), kitty.image_id(1235))
+	end)
+
+	it("同じプロセスなら同じ ID になる", function()
+		assert.are.equal(kitty.image_id(1234), kitty.image_id(1234))
+	end)
+
+	it("文字色(24bit)で表せ、他のプラグインが使う小さい番号とぶつからない", function()
+		for _, pid in ipairs({ 0, 1, 99999, 0xEFFFFF - 1, 0xEFFFFF, 2 ^ 31 - 1 }) do
+			local id = kitty.image_id(pid)
+			assert.is_true(id >= 0x100000 and id <= 0xFFFFFF, string.format("pid=%d id=%x", pid, id))
+		end
+	end)
+end)
+
 describe("kitty.placeholder_lines", function()
 	local placeholder = vim.fn.nr2char(0x10EEEE)
 

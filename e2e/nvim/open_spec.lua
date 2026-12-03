@@ -2,7 +2,7 @@
 local T = require("e2e")
 local emakicc = require("emakicc")
 
-local IMAGE_ID = 0x57500
+local IMAGE_ID = require("emakicc.kitty").image_id(vim.fn.getpid())
 local PLACEHOLDER = vim.fn.nr2char(0x10EEEE)
 
 -- 端末が最後に受け取った「画像を表示する」命令。from 番目までの命令は数えない。

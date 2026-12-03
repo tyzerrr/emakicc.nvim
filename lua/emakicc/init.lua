@@ -14,7 +14,7 @@ local commands = require("emakicc.commands")
 
 local M = {}
 
-local IMAGE_ID = 0x57500 -- 他のプラグイン(snacks等)が使う小さい番号と衝突しない値
+local IMAGE_ID = kitty.image_id(vim.fn.getpid())
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
 
 -- 図をmermaidで書かせるための追加指示。文字で描いた図は画像にできないため。
@@ -1789,6 +1789,7 @@ end
 -- 計測用。操作から端末へ命令を書くまでの時間(ms)などを返す。
 function M.stats()
 	return state and {
+		image_id = IMAGE_ID,
 		frame = state.frame,
 		frames = state.frames,
 		latencies = state.latencies,

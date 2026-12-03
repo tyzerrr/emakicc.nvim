@@ -30,4 +30,26 @@ T.describe("tmux の中", function()
 		-- 端末が読まなかったコマは、ホストが片付けたときに数えられる
 		T.eq(0, require("emakicc").stats().unconsumed, "読まれずに捨てられたコマ")
 	end)
+
+	-- tmux の中の全ペインは外の端末の1つの画面に描くので、画像の ID も共有される。
+	-- 別のウィンドウの Neovim と同じ ID だと、互いの会話画面を上書きし合う。
+	T.it("画像の ID はこの Neovim のプロセスごとに決まり、表示も消去もその ID だけを使う", function()
+		T.open()
+		T.ask("こんにちは")
+
+		local id = require("emakicc.kitty").image_id(vim.fn.getpid())
+		T.eq(id, require("emakicc").stats().image_id, "使っている ID")
+		T.eq(id, vim.api.nvim_get_hl(0, { name = "EmakiccImage" }).fg, "プレースホルダの文字色")
+		require("emakicc").hide()
+		T.wait(function()
+			return #vim.tbl_filter(function(c) return c.a == "d" end, T.term()) > 0
+		end, "画像を消す命令")
+		local ids = {}
+		for _, c in ipairs(T.term()) do
+			if c.a == "T" or c.a == "d" then
+				ids[c.i] = true
+			end
+		end
+		T.eq({ [id] = true }, ids, "外の端末が受け取った表示・消去の命令の ID")
+	end)
 end)

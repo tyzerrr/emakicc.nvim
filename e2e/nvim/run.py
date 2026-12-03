@@ -19,8 +19,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 COLS, ROWS, CELL_W, CELL_H = 160, 48, 8, 17
 PLACEHOLDER = "\U0010EEEE".encode()
 APC_START, APC_END = b"\x1b_G", b"\x1b\\"
-# 画像のID(0x057500)を表す文字色。Neovim は 38;2;R;G;B か 38:2:R:G:B の形で書く。
-IMAGE_FG = re.compile(rb"38[;:]2[;:]{1,2}5[;:]117[;:]0")
+# 24bit の文字色。Neovim は 38;2;R;G;B か 38:2:R:G:B の形で書く。
+# 画像の ID は Neovim のプロセスごとに違うので、受け取った画像の命令の ID と同じ色だけを、画像の ID を表す色として数える。
+FG_24BIT = re.compile(rb"38[;:]2[;:]{1,2}(\d+)[;:](\d+)[;:](\d+)")
 # 1つの Neovim で走らせるテストの数の目安。これより多いspecファイルは分けて走らせる。
 TESTS_PER_SHARD = 12
 SAMPLE = "".join(f"local line_{i} = {i}\n" for i in range(1, 41))
@@ -52,6 +53,9 @@ class Terminal:
         self.log = open(log_path, "a")
         self.stats_path = stats_path
         self.stats = {"placeholders": 0, "image_fg": 0, "commands": 0}
+        # 色ごとの回数。画像の命令より先に文字色が届くこともあるので、ID が分かってから数え直す。
+        self.fg_counts = {}
+        self.image_ids = set()
         self.text = bytearray()
         self.seq = 0
 
@@ -86,7 +90,10 @@ class Terminal:
         if b"\x1b[5n" in data:
             self.reply(b"\x1b[0n")
         self.stats["placeholders"] += data.count(PLACEHOLDER)
-        self.stats["image_fg"] += len(IMAGE_FG.findall(data))
+        for r, g, b in FG_24BIT.findall(data):
+            color = (int(r) << 16) | (int(g) << 8) | int(b)
+            self.fg_counts[color] = self.fg_counts.get(color, 0) + 1
+        self.stats["image_fg"] = sum(self.fg_counts.get(i, 0) for i in self.image_ids)
         self.text.extend(data)
         del self.text[:-200000]
 
@@ -107,6 +114,9 @@ class Terminal:
             # 本物の端末も、t=t で渡された一時ファイルは読んだら消す
             if record.get("t") == "t" and "tty-graphics-protocol" in path and record["existed"]:
                 os.unlink(path)
+        if record.get("a") == "T" and isinstance(record.get("i"), int):
+            self.image_ids.add(record["i"])
+            self.stats["image_fg"] = sum(self.fg_counts.get(i, 0) for i in self.image_ids)
         self.stats["commands"] += 1
         record["at"] = time.time()
         self.log.write(json.dumps(record) + "\n")
