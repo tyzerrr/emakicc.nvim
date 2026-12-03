@@ -25,3 +25,49 @@ describe("terminal.cell_from_winsize", function()
 		assert.is_nil(terminal.cell_from_winsize({ col = 0, row = 0, xpixel = 0, ypixel = 0 }))
 	end)
 end)
+
+describe("terminal.wrap", function()
+	local apc = "\27_Ga=T,i=1;cGF0aA==\27\\"
+
+	it("tmux の外では、命令をそのまま返す", function()
+		assert.are.equal(apc, terminal.wrap(apc, false))
+	end)
+
+	it("tmux の中では、端末へ素通しさせる形(DCS passthrough)で包み、中の ESC を二重にする", function()
+		assert.are.equal("\27Ptmux;\27\27_Ga=T,i=1;cGF0aA==\27\27\\\27\\", terminal.wrap(apc, true))
+	end)
+end)
+
+describe("terminal.ensure_passthrough", function()
+	-- tmux コマンドの代役。呼ばれた引数を記録し、決めた結果を返す。
+	local function fake_tmux(results)
+		local calls = {}
+		local run = function(args)
+			table.insert(calls, args)
+			local r = results[#calls] or { code = 0, stdout = "" }
+			return r
+		end
+		return run, calls
+	end
+
+	it("このペインで既に all なら、何も変えない", function()
+		local run, calls = fake_tmux({ { code = 0, stdout = "all\n" } })
+		assert.are.same({ true }, { terminal.ensure_passthrough("%3", run) })
+		assert.are.same({ { "tmux", "show-options", "-Apv", "-t", "%3", "allow-passthrough" } }, calls)
+	end)
+
+	it("off や on なら、このペインだけを all にする(隠れている間のコマも端末へ届ける)", function()
+		for _, current in ipairs({ "off", "on" }) do
+			local run, calls = fake_tmux({ { code = 0, stdout = current .. "\n" }, { code = 0, stdout = "" } })
+			assert.are.same({ true }, { terminal.ensure_passthrough("%3", run) })
+			assert.are.same({ "tmux", "set-option", "-p", "-t", "%3", "allow-passthrough", "all" }, calls[2])
+		end
+	end)
+
+	it("設定できない(allow-passthrough の無い古い tmux)なら、理由を返す", function()
+		local run = fake_tmux({ { code = 1, stdout = "" }, { code = 1, stdout = "" } })
+		local ok, err = terminal.ensure_passthrough("%3", run)
+		assert.is_false(ok)
+		assert.matches("tmux 3.3", err)
+	end)
+end)
