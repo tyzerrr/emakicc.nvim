@@ -130,6 +130,7 @@ Past conversations are the ones Claude Code saved for the current working direct
 |---|---|---|
 | Prompt | `Enter` | Send |
 | Prompt (insert) | `Shift+Enter` | New line |
+| Prompt | `↑` / `↓` | Go through earlier prompts (see "Earlier prompts") |
 | Prompt (normal) | `<C-d>` `<C-u>` `<C-e>` `<C-y>` | Scroll the conversation |
 | Prompt (normal) or pane | `<Esc>` / `<C-c>` | Interrupt the response. Before any output, the prompt you sent returns to the prompt window (see "Interrupting") |
 | Prompt or pane | `Shift+Tab` | Switch the permission mode, as in Claude Code (see "Status") |
@@ -149,6 +150,15 @@ As in Claude Code, `Esc` in normal mode interrupts the response. `Ctrl-C` does t
 - `Esc` in insert mode only leaves insert mode. To take back a prompt right after sending it, press `Esc` twice.
 - In the pane, `Esc` closes the diagram viewer while it is open.
 - A prompt that returned to the prompt window disappears from the pane, but Claude still has it in its context as an interrupted request. emakicc runs Claude Code without its own screen, which gives no way to rewind the conversation.
+
+### Earlier prompts
+
+As in Claude Code, `↑` on the first line of the prompt window brings back the prompt you sent before. Press it again to go further back. `↓` on the last line goes the other way, and past the newest prompt it brings back what you were typing. This works in insert and normal mode.
+
+- You can go back through the newest 100 prompts sent from the same directory, whichever tab sent them and even after you reopen the pane.
+- Prompts sent from Claude Code in the same directory (`~/.claude/history.jsonl`) are included. Pasted text comes back in full when Claude Code still has it. emakicc only reads that file and never writes to it.
+- emakicc records the prompts it sends in `stdpath("state")/emakicc/history.jsonl`. It runs Claude Code without its own screen, so they do not go into Claude Code's own history.
+- Inside a multi-line prompt, and while the completion list is open, `↑` and `↓` work as usual.
 
 ### Completion
 
