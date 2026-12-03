@@ -2,7 +2,7 @@
 local T = require("e2e")
 local emakicc = require("emakicc")
 
-local IMAGE_ID = 0x57500
+local IMAGE_ID = require("emakicc.kitty").image_id(vim.fn.getpid())
 
 local function scroll_y()
 	return T.page("scrollY")

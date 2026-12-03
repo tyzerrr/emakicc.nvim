@@ -50,6 +50,14 @@ function M.placeholder_lines(cols, rows)
 	return lines
 end
 
+-- 画像 ID は端末の画面ごとに1つの空間を共有する。tmux の中では全ペインが1つの画面に描くので、
+-- 固定の ID だと別の Neovim の会話画面と上書きし合う。プロセスごとに変え、文字色(24bit)に収め、
+-- 他のプラグイン(snacks 等)が使う小さい番号は避ける。
+local ID_BASE, ID_SPAN = 0x100000, 0xF00000
+function M.image_id(pid)
+	return ID_BASE + pid % ID_SPAN
+end
+
 function M.id_color(id)
 	return string.format("#%06x", id)
 end

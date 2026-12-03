@@ -40,5 +40,8 @@ cmds = re.findall(rb"\x1b_G([^;\x1b]*)", data)
 print("frames before keys:", before, "after 10x j:", after)
 print("sample command:", cmds[0].decode() if cmds else None)
 print("placeholder cells:", data.count("\U0010EEEE".encode()))
-print("id color (38;2;5;117;0) present:", b"38;2;5;117;0" in data or b"38:2:5:117:0" in data or b"38:2::5:117:0" in data)
+# 画像の ID は Neovim のプロセスごとに違うので、受け取った命令の ID から色を作って探す
+ids = {int(m) for m in re.findall(rb"\x1b_G[^;\x1b]*a=T[^;\x1b]*?i=(\d+)", data)}
+colors = {(int(r) << 16) | (int(g) << 8) | int(b) for r, g, b in re.findall(rb"38[;:]2[;:]{1,2}(\d+)[;:](\d+)[;:](\d+)", data)}
+print("id color present:", bool(ids & colors), {hex(i) for i in ids})
 print("stats:", open("/tmp/emakicc-smoke-stats.json").read()[:400] if os.path.exists("/tmp/emakicc-smoke-stats.json") else None)

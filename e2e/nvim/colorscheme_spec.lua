@@ -2,7 +2,7 @@
 local T = require("e2e")
 local emakicc = require("emakicc")
 
-local IMAGE_ID = 0x57500
+local IMAGE_ID = require("emakicc.kitty").image_id(vim.fn.getpid())
 
 local function rgb(hex)
 	return string.format("rgb(%d, %d, %d)", tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16))
