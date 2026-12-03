@@ -91,6 +91,60 @@ describe("会話", () => {
     expect((await h.items()).at(-1)).toEqual({ cls: "item text", text: "こたえ: 続き" });
   });
 
+  test("応答が出る前に中断して質問を取り戻すと、質問を画面から消し、本文を Neovim に返す", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "前の質問");
+    const from = h.messages.length;
+    h.send({ type: "prompt", tab, text: "scenario:late 間違えて送った質問" });
+    await h.until(async () => (await h.items()).length === 3, "送った質問の表示");
+
+    h.send({ type: "interrupt", tab, restore: true });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "中断の完了");
+
+    expect(h.messages.slice(from).filter((m) => m.type === "restore")).toEqual([{ type: "restore", tab, text: "scenario:late 間違えて送った質問" }]);
+    // 代役は中断の後にも応答の続きを流してくる。取り戻した質問への応答なので出さない。
+    expect((await h.items()).map((i) => i.text)).toEqual(["前の質問", "こたえ: 前の質問"]);
+  });
+
+  test("最初の質問を取り戻すと、話しかける前の案内に戻る", async () => {
+    const tab = await h.tab();
+    const from = h.messages.length;
+    h.send({ type: "prompt", tab, text: "scenario:late 間違い" });
+    await h.until(async () => (await h.items()).length === 1, "送った質問の表示");
+
+    h.send({ type: "interrupt", tab, restore: true });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "中断の完了");
+
+    expect(await h.items()).toEqual([]);
+    expect(await h.eval(`document.getElementById("empty").hidden`)).toBe(false);
+  });
+
+  test("取り戻した後に送り直した質問には、ふつうに応答が出る", async () => {
+    const tab = await h.tab();
+    const from = h.messages.length;
+    h.send({ type: "prompt", tab, text: "scenario:late 間違い" });
+    await h.until(async () => (await h.items()).length === 1, "送った質問の表示");
+    h.send({ type: "interrupt", tab, restore: true });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "restore"), "取り戻し");
+
+    await h.ask(tab, "直した質問");
+
+    expect((await h.items()).map((i) => i.text)).toEqual(["直した質問", "こたえ: 直した質問"]);
+  });
+
+  test("応答が出始めてから中断したときは、取り戻しを頼まれても質問を残す", async () => {
+    const tab = await h.tab();
+    const from = h.messages.length;
+    h.send({ type: "prompt", tab, text: "scenario:slow" });
+    await h.until(async () => ((await h.items())[1]?.text ?? "").includes("ゆっくり1"), "応答の途中");
+
+    h.send({ type: "interrupt", tab, restore: true });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "中断の完了");
+
+    expect(h.messages.slice(from).filter((m) => m.type === "restore")).toEqual([]);
+    expect((await h.items()).map((i) => i.cls)).toEqual(["item user", "item text"]);
+  });
+
   test("ツールの実行は、名前・対象・成否を1行で出す", async () => {
     const tab = await h.tab();
 

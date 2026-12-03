@@ -289,6 +289,32 @@ local function reload_files()
 	end
 end
 
+-- 中断して取り戻した質問を、入力欄に戻す(直して送り直せるように)
+local function restore_prompt(tab, text)
+	if tab then
+		tab.prompts = math.max((tab.prompts or 1) - 1, 0)
+		-- この質問から付けた見出しは、質問と一緒に取り下げる
+		if tab.titled_by == text then
+			tab.title, tab.titled_by = nil, nil
+		end
+		render_status()
+	end
+	local buf = state.input_buf
+	if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+		return
+	end
+	local lines = vim.split(text, "\n", { plain = true })
+	local typed = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+	-- 頼んでから届くまでの間に打たれた文字は消さず、戻した質問の後ろに残す
+	if table.concat(typed, "\n"):match("%S") then
+		vim.list_extend(lines, typed)
+	end
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+	if state.input_win and vim.api.nvim_win_is_valid(state.input_win) then
+		vim.api.nvim_win_set_cursor(state.input_win, { #lines, #lines[#lines] })
+	end
+end
+
 local function on_message(msg)
 	if msg.type == "frame" then
 		on_frame(msg)
@@ -316,6 +342,10 @@ local function on_message(msg)
 		local active = tabs.active(state.tabs)
 		state.busy = active ~= nil and active.busy == true
 		render_status()
+	elseif msg.type == "restore" then
+		if type(msg.text) == "string" then
+			restore_prompt(tabs.find_by_id(state.tabs, msg.tab), msg.text)
+		end
 	elseif msg.type == "permission" then
 		local tab = tabs.find_by_id(state.tabs, msg.tab)
 		if tab then
@@ -676,7 +706,12 @@ local function map_keys(buf)
 			end
 		end)
 	end)
-	map("<Esc>", function() M.eval("emakicc.closeViewer()") end)
+	-- 拡大ビューアが開いていればそれを閉じる。開いていなければ、Claude Code と同じく応答を中断する。
+	map("<Esc>", function()
+		if state.viewer_open or not M.interrupt() then
+			M.eval("emakicc.closeViewer()")
+		end
+	end)
 	map("z", M.toggle_viewer)
 	map("h", function() M.eval("emakicc.panX(-60)") end)
 	map("l", function() M.eval("emakicc.panX(60)") end)
@@ -744,7 +779,10 @@ function M.prompt(text)
 		return
 	end
 	tab.prompts = (tab.prompts or 0) + 1
-	tab.title = tab.title or tabs.title_from_prompt(text, tab.commands)
+	if not tab.title then
+		tab.title = tabs.title_from_prompt(text, tab.commands)
+		tab.titled_by = tab.title and text or nil
+	end
 	send({ type = "prompt", tab = tab.id, text = text })
 	render_status()
 end
@@ -757,11 +795,16 @@ function M.cycle_mode(mode)
 	end
 end
 
+-- 応答を中断する。応答がまだ何も出ていなければ、送った質問は入力欄に戻る(間違えて送った質問を直せる)。
+-- 入力欄に打ちかけがあるときは、それを書き換えないよう戻さない。応答を待っていなければ何もせず false を返す。
 function M.interrupt()
 	local tab = state and tabs.active(state.tabs)
-	if tab then
-		send({ type = "interrupt", tab = tab.id })
+	if not (tab and tab.busy) then
+		return false
 	end
+	local typed = state.input_buf and table.concat(vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false), "\n") or ""
+	send({ type = "interrupt", tab = tab.id, restore = not typed:match("%S") })
+	return true
 end
 
 local function yank_from_page(expr, nothing)
@@ -1225,6 +1268,9 @@ local function create_input_buffer()
 	map("i", "<S-CR>", "<CR>")
 	map("i", "<M-CR>", "<CR>")
 	map("n", "<C-c>", M.interrupt)
+	-- Claude Code と同じく Esc でも中断する。挿入モードの Esc はノーマルモードへ抜けるだけにしてある
+	-- (送った後にノーマルモードへ戻るたびに応答が止まると困る)。
+	map("n", "<Esc>", M.interrupt)
 	-- Claude Code と同じく、打っている途中でも切り替えられるようにする
 	map({ "n", "i" }, "<S-Tab>", function() M.cycle_mode() end)
 	map("n", "<C-d>", function() M.scroll(state.frame.height / 2) end)

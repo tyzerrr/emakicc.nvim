@@ -115,6 +115,18 @@ T.describe("会話画面でのキー操作", function()
 		T.ok(not T.items()[4].text:find("ゆっくり49", 1, true), "最後まで出力していない")
 	end)
 
+	T.it("Esc でも応答を中断する", function()
+		enter_pane()
+		local before = #T.items()
+		emakicc.prompt("scenario:slow")
+		T.wait(function() return #T.items() == before + 2 end, "応答の途中")
+
+		T.keys("<Esc>")
+		T.idle()
+
+		T.ok(not T.items()[before + 2].text:find("ゆっくり49", 1, true), "最後まで出力していない")
+	end)
+
 	T.it("q で会話画面を隠し、端末に画像を消す命令を送る", function()
 		local before = #deletes()
 

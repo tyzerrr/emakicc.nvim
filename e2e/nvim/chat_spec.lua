@@ -14,6 +14,13 @@ local function prompts()
 	end, T.claude_log()))
 end
 
+-- Claude に中断を伝えた回数(記録は同じ Neovim で走るテストの間で共有されるので、前後の差を見る)
+local function interrupts()
+	return #vim.tbl_filter(function(e)
+		return e.event == "interrupt"
+	end, T.claude_log())
+end
+
 T.describe("入力欄", function()
 	T.it("打ち込んで Enter を押すと質問が送られ、入力欄は空になり、応答が会話画面に出る", function()
 		T.open()
@@ -90,6 +97,94 @@ T.describe("入力欄", function()
 
 		T.ok(not T.items()[2].text:find("ゆっくり49", 1, true), "最後まで出力していない")
 		T.eq(2, #T.items(), "エラーの表示は足さない")
+	end)
+
+	T.it("応答が出る前にノーマルモードの Esc を押すと、中断して、送った質問を入力欄に戻す", function()
+		T.open()
+		local before = interrupts()
+		T.keys("scenario:late 間違えて送った<CR>")
+		T.wait(function() return #T.items() == 1 and T.stats().busy end, "送った質問の表示")
+		T.contains(T.winbar(), "scenario:late", "前提: 送った質問がタブの見出しになっている")
+		T.keys("<Esc>")
+
+		T.keys("<Esc>")
+
+		T.wait(function() return input_lines()[1] ~= "" end, "入力欄に戻った質問")
+		T.idle()
+		T.eq({ "scenario:late 間違えて送った" }, input_lines(), "入力欄")
+		T.eq(0, #T.items(), "会話から質問が消え、遅れて届いた応答も出ない")
+		T.ok(not T.winbar():find("scenario:late", 1, true), "取り戻した質問をタブの見出しに残さない")
+		T.eq(before + 1, interrupts(), "Claude に中断を伝えた回数")
+	end)
+
+	T.it("取り戻した質問は、直して送り直せる", function()
+		T.open()
+		T.keys("scenario:late 間違い<CR>")
+		T.wait(function() return #T.items() == 1 and T.stats().busy end, "送った質問の表示")
+		T.keys("<Esc>")
+		T.keys("<Esc>")
+		T.wait(function() return input_lines()[1] ~= "" end, "入力欄に戻った質問")
+
+		T.keys("cc直した質問<CR>")
+		T.wait(function() return #T.items() == 2 end, "応答")
+		T.idle()
+
+		T.eq({ "直した質問", "こたえ: 直した質問" }, T.texts(), "会話")
+	end)
+
+	T.it("挿入モードの Esc はノーマルモードへ抜けるだけで、応答を中断しない", function()
+		T.open()
+		T.keys("scenario:late delay:300<CR>")
+		T.wait(function() return #T.items() == 1 and T.stats().busy end, "送った質問の表示")
+
+		T.keys("<Esc>")
+		T.idle()
+
+		T.eq("n", vim.api.nvim_get_mode().mode, "ノーマルモード")
+		T.eq({ "scenario:late delay:300", "遅れて出る応答" }, T.texts(), "応答は最後まで出る")
+		T.eq({ "" }, input_lines(), "入力欄")
+	end)
+
+	T.it("応答が出始めてからの Esc は、中断するだけで質問を入力欄に戻さない", function()
+		T.open()
+		T.keys("scenario:slow<CR>")
+		T.wait(function() return #T.items() == 2 and T.items()[2].text:find("ゆっくり1", 1, true) end, "応答の途中")
+		T.keys("<Esc>")
+
+		T.keys("<Esc>")
+		T.idle()
+
+		T.ok(not T.items()[2].text:find("ゆっくり49", 1, true), "最後まで出力していない")
+		T.eq(2, #T.items(), "質問もそこまでの応答も残る")
+		T.eq({ "" }, input_lines(), "入力欄")
+	end)
+
+	T.it("入力欄に打ちかけがあるときの Esc は、中断するだけで打ちかけを書き換えない", function()
+		T.open()
+		local before = interrupts()
+		T.keys("scenario:late 先の質問<CR>")
+		T.wait(function() return #T.items() == 1 and T.stats().busy end, "送った質問の表示")
+		T.keys("次に聞くこと<Esc>")
+
+		T.keys("<Esc>")
+		T.idle()
+
+		T.eq({ "次に聞くこと" }, input_lines(), "入力欄")
+		T.eq("scenario:late 先の質問", T.texts()[1], "送った質問は会話に残る")
+		T.eq(before + 1, interrupts(), "Claude に中断を伝えた回数")
+	end)
+
+	T.it("応答を待っていないときの Esc では、何も起きない", function()
+		T.open()
+		T.ask("こんにちは")
+		T.keys("打ちかけ<Esc>")
+		local before = interrupts()
+
+		T.keys("<Esc>")
+		T.sleep(200)
+
+		T.eq(before, interrupts(), "Claude に中断を伝えた回数")
+		T.eq({ "打ちかけ" }, input_lines(), "入力欄")
 	end)
 
 	T.it("応答を待っている間も次の質問を打てて、両方に答えが付く", function()

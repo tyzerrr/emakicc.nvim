@@ -122,6 +122,9 @@ function reply(prompt: string, history: string[]): Reply {
       return { messages: [[text("```mermaid\nsequenceDiagram\n    これは図ではない ->>> ???\n```\n")]] };
     case "slow":
       return { messages: [[{ type: "text", chunks: Array.from({ length: 50 }, (_, i) => `ゆっくり${i} `), delay: 100 }]] };
+    case "late":
+      // 最初の文字が出るまで時間がかかる応答(考えている間に相当する)
+      return { messages: [[{ type: "text", chunks: ["遅れて出る応答"], delay: Number(prompt.match(/delay:(\d+)/)?.[1] ?? 600) }]] };
     case "long":
       return { messages: [[text(...Array.from({ length: 80 }, (_, i) => `段落 ${i + 1}。これは長い応答の一部です。\n\n`))]] };
     case "code":
@@ -389,11 +392,18 @@ async function turn(prompt: string) {
       record({ type: "user", message: result, toolUseResult: extra });
     }
   }
-  if (interrupted) log({ event: "interrupted", sessionId });
   const failed = r.error !== undefined && !interrupted;
+  if (interrupted) {
+    log({ event: "interrupted", sessionId });
+    // 本物は、中断されたことを利用者の発言として会話に残し、ターンを「実行中の失敗」として終わらせる
+    const note = { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] };
+    emit({ type: "user", message: note, session_id: sessionId, parent_tool_use_id: null });
+    record({ type: "user", message: note });
+  }
   emit({
-    type: "result", subtype: failed || interrupted ? "error_during_execution" : "success", is_error: failed,
-    result: failed ? r.error : last, session_id: sessionId, duration_api_ms: 1, ttft_ms: 1,
+    type: "result", subtype: failed || interrupted ? "error_during_execution" : "success", is_error: failed || interrupted,
+    result: interrupted ? undefined : failed ? r.error : last, terminal_reason: interrupted ? "aborted_streaming" : undefined,
+    session_id: sessionId, duration_api_ms: 1, ttft_ms: 1,
     total_cost_usd: 0.5, modelUsage: { [MODEL]: { contextWindow: 10000 } },
   });
 }
@@ -419,7 +429,7 @@ process.stdin.on("data", (d) => {
         emit({ type: "control_cancel_request", request_id: requestId });
         resolve({ behavior: "cancel" });
       }
-      emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id } });
+      emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { still_queued: [] } } });
     } else if (msg.type === "control_request" && msg.request?.subtype === "set_permission_mode") {
       // 本物と同じく、起動時に許していなければ bypassPermissions は断り、変えたら status で知らせる
       const mode = msg.request.mode;

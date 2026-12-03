@@ -52,13 +52,17 @@ export type Conversation = {
   requests: Map<string, { item: number; input: any; suggestions: any[] }>;
   // 書き換えの前後の中身(ツールのID → 編集)。ファイル全体を持つので、ページには送らない。
   edits: Map<string, FileEdit>;
+  // 今のターンに中断を頼んだ。Claude Code は中断を「実行中の失敗」として知らせてくるので、失敗と見分けるために覚える。
+  interrupted: boolean;
+  // 質問を取り戻した。そのターンが終わるまでに届く応答は、もう画面に出さない。
+  discarding: boolean;
 };
 
 // 会話の中に出す差分の行数。これより長いものは Neovim の差分表示で見てもらう。
 const DIFF_ROWS = 20;
 
 export function create(): Conversation {
-  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map() };
+  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map(), interrupted: false, discarding: false };
 }
 
 export function addUser(c: Conversation, text: string): number[] {
@@ -67,6 +71,19 @@ export function addUser(c: Conversation, text: string): number[] {
   c.busy = true;
   c.activity = "waiting";
   return [c.items.length - 1];
+}
+
+// 応答の中断を頼んだことを覚える。restore が真で、質問への応答がまだ何も出ていなければ、
+// その質問を会話から外して本文を返す(入力欄に戻して直せるようにする)。取り戻さなかったときは null。
+export function interrupt(c: Conversation, restore: boolean): string | null {
+  if (!c.busy) return null;
+  c.interrupted = true;
+  const last = c.items.at(-1);
+  // 続けて質問しているときに止まるのは先の質問で、最後の質問はこの後に答えられる
+  if (!restore || c.pending !== 1 || last?.kind !== "user") return null;
+  c.items.pop();
+  c.discarding = true;
+  return last.text;
 }
 
 function resultText(content: unknown): string {
@@ -198,6 +215,7 @@ function onControlRequest(c: Conversation, msg: any): number[] {
 // Claude Code が落ちたとき。待っている質問にはもう答えが返らないので、まとめて打ち切る。
 export function fail(c: Conversation, text: string): number[] {
   c.pending = 1;
+  c.interrupted = false;
   return apply(c, { type: "result", is_error: true, result: text });
 }
 
@@ -296,12 +314,17 @@ export function apply(c: Conversation, msg: any): number[] {
     c.items.forEach((item, i) => {
       if (item.kind === "text" && item.streaming) { item.streaming = false; changed.push(i); }
     });
-    if (msg.is_error) {
+    // こちらから頼んでいなくても、Claude Code が中断で終わったと知らせてくることがある(terminal_reason)
+    const interrupted = c.interrupted || /^aborted/.test(String(msg.terminal_reason ?? ""));
+    c.interrupted = false;
+    c.discarding = false;
+    if (msg.is_error && !interrupted) {
       c.items.push({ kind: "error", text: String(msg.result ?? msg.subtype ?? "error") });
       changed.push(c.items.length - 1);
     }
     return changed;
   }
+  if (c.discarding && (msg.type === "stream_event" || msg.type === "assistant" || msg.type === "user")) return [];
   if (msg.type === "system" && msg.subtype === "task_progress") {
     return updateProgress(c, msg.tool_use_id, { description: msg.description, toolUses: msg.usage?.tool_uses, seconds: msg.usage?.duration_ms === undefined ? undefined : Math.floor(msg.usage.duration_ms / 1000) });
   }

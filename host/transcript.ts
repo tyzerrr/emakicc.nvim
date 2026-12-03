@@ -14,11 +14,14 @@ function parse(lines: string[]): any[] {
   return out;
 }
 
+// Claude Code は、応答を中断されたことを利用者の発言の形で記録に残す("[Request interrupted by user for tool use]" もある)
+const INTERRUPTED = /^\[Request interrupted by user/;
+
 function promptText(content: unknown): string | null {
   if (typeof content === "string") return content;
   if (!Array.isArray(content) || content.some((b) => b?.type === "tool_result")) return null;
   const text = content.map((b) => (b?.type === "text" ? b.text : "")).join("");
-  return text || null;
+  return text && !INTERRUPTED.test(text) ? text : null;
 }
 
 const isOwnMessage = (e: any) => (e.type === "user" || e.type === "assistant") && !e.isSidechain && !e.isMeta;

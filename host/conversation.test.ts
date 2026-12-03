@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addUser, alwaysLabel, apply, create, fail, pendingPermissions, permissionSummary, resolvePermission } from "./conversation";
+import { addUser, alwaysLabel, apply, create, fail, interrupt, pendingPermissions, permissionSummary, resolvePermission } from "./conversation";
 
 const stream = (event: any, extra: any = {}) => ({ type: "stream_event", event, parent_tool_use_id: null, ...extra });
 const start = (id: string) => stream({ type: "message_start", message: { id } });
@@ -196,6 +196,155 @@ describe("会話の組み立て", () => {
     expect(c.activity).toBe(null);
     expect(c.items[2]).toEqual({ kind: "error", text: "claude が終了しました" });
     expect(changed).toEqual([2]);
+  });
+});
+
+// 本物の Claude Code は、中断されたターンを「実行中の失敗」として終わらせる
+const interruptedResult = (extra: any = {}) => ({ type: "result", subtype: "error_during_execution", is_error: true, ...extra });
+
+describe("応答の中断", () => {
+  test("中断で終わったターンは、失敗として会話に出さない", () => {
+    const c = create();
+    addUser(c, "q");
+    apply(c, start("m1"));
+    apply(c, textDelta(0, "途中"));
+
+    interrupt(c, false);
+    apply(c, interruptedResult());
+
+    expect(c.items).toEqual([{ kind: "user", text: "q" }, { kind: "text", text: "途中", streaming: false }]);
+    expect(c.busy).toBe(false);
+  });
+
+  test("Claude Code が中断で終わったと知らせてきたターンも、失敗として出さない(別の画面から止められたとき)", () => {
+    const c = create();
+    addUser(c, "q");
+
+    apply(c, interruptedResult({ terminal_reason: "aborted_streaming" }));
+
+    expect(c.items).toEqual([{ kind: "user", text: "q" }]);
+  });
+
+  test("中断の次のターンが失敗したら、それは失敗として出す", () => {
+    const c = create();
+    addUser(c, "一つ目");
+    interrupt(c, false);
+    apply(c, interruptedResult());
+    addUser(c, "二つ目");
+
+    apply(c, { type: "result", subtype: "error_during_execution", is_error: true, result: "API Error" });
+
+    expect(c.items.at(-1)).toEqual({ kind: "error", text: "API Error" });
+  });
+
+  test("応答を待っていないときの中断は覚えない(次のターンの失敗を隠さない)", () => {
+    const c = create();
+
+    interrupt(c, false);
+    addUser(c, "q");
+    apply(c, { type: "result", subtype: "error_during_execution", is_error: true, result: "API Error" });
+
+    expect(c.items.at(-1)).toEqual({ kind: "error", text: "API Error" });
+  });
+
+  test("中断の後に Claude が落ちたら、落ちた理由は出す", () => {
+    const c = create();
+    addUser(c, "q");
+    interrupt(c, false);
+
+    fail(c, "claude が終了しました");
+
+    expect(c.items.at(-1)).toEqual({ kind: "error", text: "claude が終了しました" });
+  });
+});
+
+describe("送った質問の取り戻し", () => {
+  test("応答がまだ何も出ていない質問は、中断すると会話から消え、本文が返る", () => {
+    const c = create();
+    addUser(c, "前の質問");
+    apply(c, { type: "result", subtype: "success", is_error: false, result: "" });
+    addUser(c, "間違えて送った質問");
+
+    const text = interrupt(c, true);
+
+    expect(text).toBe("間違えて送った質問");
+    expect(c.items).toEqual([{ kind: "user", text: "前の質問" }]);
+  });
+
+  test("考えている途中(まだ何も画面に出ていない)でも取り戻せる", () => {
+    const c = create();
+    addUser(c, "q");
+    apply(c, start("m1"));
+    apply(c, stream({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } }));
+
+    expect(interrupt(c, true)).toBe("q");
+  });
+
+  test("応答が出始めていたら取り戻さず、質問もそこまでの応答も残す", () => {
+    const c = create();
+    addUser(c, "q");
+    apply(c, start("m1"));
+    apply(c, textDelta(0, "途中"));
+
+    const text = interrupt(c, true);
+
+    expect(text).toBeNull();
+    expect(c.items).toEqual([{ kind: "user", text: "q" }, { kind: "text", text: "途中", streaming: true }]);
+  });
+
+  test("取り戻しを頼まれなければ(入力欄に打ちかけがあるとき)、質問を残す", () => {
+    const c = create();
+    addUser(c, "q");
+
+    const text = interrupt(c, false);
+
+    expect(text).toBeNull();
+    expect(c.items).toEqual([{ kind: "user", text: "q" }]);
+  });
+
+  test("続けて2つ質問しているときは取り戻さない(止まるのは先の質問で、後の質問はそのまま答えられる)", () => {
+    const c = create();
+    addUser(c, "一つ目");
+    addUser(c, "二つ目");
+
+    expect(interrupt(c, true)).toBeNull();
+    expect(c.items.length).toBe(2);
+  });
+
+  test("応答を待っていないときは、何も取り戻さない", () => {
+    const c = create();
+    addUser(c, "q");
+    apply(c, { type: "result", subtype: "success", is_error: false, result: "" });
+
+    expect(interrupt(c, true)).toBeNull();
+    expect(c.items).toEqual([{ kind: "user", text: "q" }]);
+  });
+
+  test("取り戻した質問への応答が遅れて届いても、会話に出さない", () => {
+    const c = create();
+    addUser(c, "q");
+    interrupt(c, true);
+
+    apply(c, start("m1"));
+    apply(c, textDelta(0, "遅れて届いた文章"));
+    apply(c, { type: "assistant", parent_tool_use_id: null, message: { id: "m2", content: [{ type: "text", text: "完成版" }] } });
+    apply(c, interruptedResult());
+
+    expect(c.items).toEqual([]);
+    expect(c.busy).toBe(false);
+  });
+
+  test("取り戻した後に送り直した質問には、ふつうに応答が出る", () => {
+    const c = create();
+    addUser(c, "間違い");
+    interrupt(c, true);
+    apply(c, interruptedResult());
+    addUser(c, "直した質問");
+
+    apply(c, start("m1"));
+    apply(c, textDelta(0, "答え"));
+
+    expect(c.items).toEqual([{ kind: "user", text: "直した質問" }, { kind: "text", text: "答え", streaming: true }]);
   });
 });
 
