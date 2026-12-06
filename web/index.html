@@ -19,7 +19,9 @@
   .user { background:var(--user); border:1px solid var(--line); border-radius:12px; padding:9px 14px; margin:18px 0 18px 15%; white-space:pre-wrap; overflow-wrap:anywhere; }
   .text h1 { font-size:19px; } .text h2 { font-size:17px; } .text h3 { font-size:15px; }
   .text h1,.text h2,.text h3,.text h4 { margin:18px 0 8px; color:var(--heading); line-height:1.4; }
-  .text p { margin:8px 0; overflow-wrap:anywhere; }
+  /* 図のラベルも p で描かれる。mermaid はラベルの大きさを、この指定が届かない下書き(#sketch)で測るので、
+     図の中まで折り返し方を変えると、測った枠より行が増えて文字が切れる。 */
+  .text p:not(.diagram p) { margin:8px 0; overflow-wrap:anywhere; }
   .text ul,.text ol { margin:8px 0; padding-left:22px; }
   .text a { color:var(--accent); }
   .text blockquote { margin:8px 0; padding:2px 12px; border-left:3px solid var(--line); color:var(--dim); }

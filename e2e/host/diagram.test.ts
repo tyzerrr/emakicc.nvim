@@ -103,6 +103,23 @@ describe("図の描画", () => {
     expect(svg).toBeLessThanOrEqual(box);
     expect(await h.eval(`document.documentElement.scrollWidth <= innerWidth`)).toBe(true);
   });
+
+  test("ラベルの文字は、mermaid が測った枠からはみ出さずに全部見える", async () => {
+    const tab = await h.tab();
+
+    await h.ask(tab, "scenario:long-label");
+
+    // 文字の並ぶ範囲が、ラベルの枠(foreignObject)の中に収まっていること(枠の外は切れて見えない)
+    const overflows = await h.eval<string[]>(`[...document.querySelectorAll("${VISIBLE} .diagram svg foreignObject")].flatMap((fo) => {
+      const box = fo.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(fo);
+      const text = range.getBoundingClientRect();
+      const fits = text.left >= box.left - 1 && text.right <= box.right + 1 && text.top >= box.top - 1 && text.bottom <= box.bottom + 1;
+      return fits ? [] : [fo.textContent];
+    })`);
+    expect(overflows).toEqual([]);
+  });
 });
 
 describe("図の拡大ビューア", () => {

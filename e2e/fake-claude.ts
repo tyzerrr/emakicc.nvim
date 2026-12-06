@@ -114,6 +114,9 @@ function reply(prompt: string, history: string[]): Reply {
       return { messages: [[{ type: "text", chunks: ["認証の流れです。\n\n", ...DIAGRAM, "\n以上です。\n"], delay: Number(prompt.match(/delay:(\d+)/)?.[1] ?? DELAY) }]] };
     case "flowchart":
       return { messages: [[text("```mermaid\nflowchart LR\n  A[受付] --> B[検証]\n  B --> C[発行]\n```\n")]] };
+    // 区切りのない長い語は、ラベルの幅の上限より長くても途中で折り返さずに枠を広げて描かれる
+    case "long-label":
+      return { messages: [[text("説明します。\n\n```mermaid\nflowchart LR\n  A[project-C/node_modules/react] --> S[(ストア上の実ファイル 1つだけ)]\n```\n")]] };
     case "wide": {
       const lines = Array.from({ length: 14 }, (_, i) => `  N${i}[サービス${i}] --> N${i + 1}[サービス${i + 1}]\n`);
       return { messages: [[text("```mermaid\nflowchart LR\n", ...lines, "```\n")]] };
