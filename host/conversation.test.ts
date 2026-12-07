@@ -267,7 +267,7 @@ describe("送った質問の取り戻し", () => {
 
     const text = interrupt(c, true);
 
-    expect(text).toBe("間違えて送った質問");
+    expect(text).toEqual({ text: "間違えて送った質問", removed: true });
     expect(c.items).toEqual([{ kind: "user", text: "前の質問" }]);
   });
 
@@ -277,10 +277,10 @@ describe("送った質問の取り戻し", () => {
     apply(c, start("m1"));
     apply(c, stream({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } }));
 
-    expect(interrupt(c, true)).toBe("q");
+    expect(interrupt(c, true)).toEqual({ text: "q", removed: true });
   });
 
-  test("応答が出始めていたら取り戻さず、質問もそこまでの応答も残す", () => {
+  test("応答が出始めていても本文は返す。出たものは消さず、質問もそこまでの応答も会話に残す", () => {
     const c = create();
     addUser(c, "q");
     apply(c, start("m1"));
@@ -288,8 +288,23 @@ describe("送った質問の取り戻し", () => {
 
     const text = interrupt(c, true);
 
-    expect(text).toBeNull();
+    expect(text).toEqual({ text: "q", removed: false });
     expect(c.items).toEqual([{ kind: "user", text: "q" }, { kind: "text", text: "途中", streaming: true }]);
+  });
+
+  test("ツールを使い始めた後でも本文は返し、中断までの続きはふつうに会話に出す", () => {
+    const c = create();
+    addUser(c, "q");
+    apply(c, start("m1"));
+    apply(c, stream({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t1", name: "Agent", input: {} } }));
+
+    const text = interrupt(c, true);
+    apply(c, { type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: "The user doesn't want to proceed" }] } });
+    apply(c, interruptedResult());
+
+    expect(text).toEqual({ text: "q", removed: false });
+    expect(c.items.map((i) => i.kind)).toEqual(["user", "tool"]);
+    expect((c.items[1] as any).status).toBe("error");
   });
 
   test("取り戻しを頼まれなければ(入力欄に打ちかけがあるとき)、質問を残す", () => {

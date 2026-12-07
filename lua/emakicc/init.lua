@@ -346,8 +346,9 @@ local function reload_files()
 end
 
 -- 中断して取り戻した質問を、入力欄に戻す(直して送り直せるように)
-local function restore_prompt(tab, text)
-	if tab then
+-- removed: ホストが質問を会話から消したか(応答が出始めた後の中断では、会話に残したまま本文だけ戻る)
+local function restore_prompt(tab, text, removed)
+	if tab and removed then
 		tab.prompts = math.max((tab.prompts or 1) - 1, 0)
 		-- この質問から付けた見出しは、質問と一緒に取り下げる
 		if tab.titled_by == text then
@@ -403,7 +404,7 @@ local function on_message(msg)
 		render_status()
 	elseif msg.type == "restore" then
 		if type(msg.text) == "string" then
-			restore_prompt(tabs.find_by_id(state.tabs, msg.tab), msg.text)
+			restore_prompt(tabs.find_by_id(state.tabs, msg.tab), msg.text, msg.removed == true)
 		end
 	elseif msg.type == "permission" then
 		local tab = tabs.find_by_id(state.tabs, msg.tab)
@@ -855,7 +856,7 @@ function M.cycle_mode(mode)
 	end
 end
 
--- 応答を中断する。応答がまだ何も出ていなければ、送った質問は入力欄に戻る(間違えて送った質問を直せる)。
+-- 応答を中断し、送った質問を入力欄に戻す(間違えて送った質問を直せる)。応答がまだ何も出ていなければ、会話からも消える。
 -- 入力欄に打ちかけがあるときは、それを書き換えないよう戻さない。応答を待っていなければ何もせず false を返す。
 function M.interrupt()
 	local tab = state and tabs.active(state.tabs)
