@@ -497,11 +497,11 @@ async function handle(msg: any) {
     case "interrupt": {
       const s = target(msg);
       if (!s) break;
-      // msg.restore: 応答がまだ出ていなければ、質問を入力欄に戻す(入力欄が空のときだけ Neovim が頼む)
-      const text = interrupt(s.conversation, msg.restore === true);
+      // msg.restore: 質問を入力欄に戻す(入力欄が空のときだけ Neovim が頼む)。removed は会話から質問を消したかどうか。
+      const restored = interrupt(s.conversation, msg.restore === true);
       s.claude.interrupt();
-      if (text !== null) {
-        send({ type: "restore", tab: s.tab, text });
+      if (restored) {
+        send({ type: "restore", tab: s.tab, text: restored.text, removed: restored.removed });
         mark(s, []);
       }
       break;

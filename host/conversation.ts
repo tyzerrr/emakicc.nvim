@@ -73,17 +73,25 @@ export function addUser(c: Conversation, text: string): number[] {
   return [c.items.length - 1];
 }
 
-// 応答の中断を頼んだことを覚える。restore が真で、質問への応答がまだ何も出ていなければ、
-// その質問を会話から外して本文を返す(入力欄に戻して直せるようにする)。取り戻さなかったときは null。
-export function interrupt(c: Conversation, restore: boolean): string | null {
+// 応答の中断を頼んだことを覚える。restore が真なら、答えている途中の質問の本文を返す(入力欄に戻して直せるようにする)。
+// 応答がまだ何も出ていなければ、その質問を会話からも外す(removed)。出ていれば(ツールを使い始めた後など)、
+// 起きたことが分かるよう会話は残したまま本文だけ返す。返さなかったときは null。
+export function interrupt(c: Conversation, restore: boolean): { text: string; removed: boolean } | null {
   if (!c.busy) return null;
   c.interrupted = true;
-  const last = c.items.at(-1);
   // 続けて質問しているときに止まるのは先の質問で、最後の質問はこの後に答えられる
-  if (!restore || c.pending !== 1 || last?.kind !== "user") return null;
-  c.items.pop();
-  c.discarding = true;
-  return last.text;
+  if (!restore || c.pending !== 1) return null;
+  const last = c.items.at(-1);
+  if (last?.kind === "user") {
+    c.items.pop();
+    c.discarding = true;
+    return { text: last.text, removed: true };
+  }
+  for (let i = c.items.length - 1; i >= 0; i--) {
+    const item = c.items[i];
+    if (item.kind === "user") return { text: item.text, removed: false };
+  }
+  return null;
 }
 
 function resultText(content: unknown): string {

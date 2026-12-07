@@ -101,7 +101,7 @@ describe("会話", () => {
     h.send({ type: "interrupt", tab, restore: true });
     await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "中断の完了");
 
-    expect(h.messages.slice(from).filter((m) => m.type === "restore")).toEqual([{ type: "restore", tab, text: "scenario:late 間違えて送った質問" }]);
+    expect(h.messages.slice(from).filter((m) => m.type === "restore")).toEqual([{ type: "restore", tab, text: "scenario:late 間違えて送った質問", removed: true }]);
     // 代役は中断の後にも応答の続きを流してくる。取り戻した質問への応答なので出さない。
     expect((await h.items()).map((i) => i.text)).toEqual(["前の質問", "こたえ: 前の質問"]);
   });
@@ -132,7 +132,7 @@ describe("会話", () => {
     expect((await h.items()).map((i) => i.text)).toEqual(["直した質問", "こたえ: 直した質問"]);
   });
 
-  test("応答が出始めてから中断したときは、取り戻しを頼まれても質問を残す", async () => {
+  test("応答が出始めてから中断したときは、質問もそこまでの応答も会話に残したまま、本文を Neovim に返す", async () => {
     const tab = await h.tab();
     const from = h.messages.length;
     h.send({ type: "prompt", tab, text: "scenario:slow" });
@@ -141,7 +141,7 @@ describe("会話", () => {
     h.send({ type: "interrupt", tab, restore: true });
     await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "中断の完了");
 
-    expect(h.messages.slice(from).filter((m) => m.type === "restore")).toEqual([]);
+    expect(h.messages.slice(from).filter((m) => m.type === "restore")).toEqual([{ type: "restore", tab, text: "scenario:slow", removed: false }]);
     expect((await h.items()).map((i) => i.cls)).toEqual(["item user", "item text"]);
   });
 
