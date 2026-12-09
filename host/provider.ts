@@ -16,9 +16,14 @@ export type StatusUpdate = {
   lines: Segment[][] | null;
 };
 
+export type ModeChoice = { id: string; name: string; description?: string };
+export type EffortChoice = { value: string; name: string; description?: string };
+
 export type CapabilitiesUpdate = {
   commands: Command[];
   models: ModelChoice[];
+  modes?: ModeChoice[];
+  efforts?: EffortChoice[];
 };
 
 // 会話の組み立てに使う、プロバイダに依存しないイベント
@@ -26,6 +31,7 @@ export type AgentEvent =
   | { type: "session_info"; sessionId?: string; model?: string; permissionMode?: string; version?: string; outputStyle?: string }
   | { type: "mode"; mode: string }
   | { type: "notice"; text: string }
+  | { type: "user_replay"; text: string; blockId?: string }
   | { type: "thinking" }
   | { type: "text_delta"; text: string; blockId?: string }
   | { type: "text_done"; blockId?: string }

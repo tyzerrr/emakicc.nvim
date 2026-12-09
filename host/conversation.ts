@@ -317,6 +317,22 @@ export function applyEvent(c: Conversation, event: AgentEvent): number[] {
       return [];
     case "notice":
       return notice(c, event.text);
+    case "user_replay": {
+      if (!event.text) return [];
+      // 過去の会話の再生(ACP の session/load 等)。送信中(busy)にはしない。
+      if (event.blockId !== undefined) {
+        const idx = c.textBlocks.get(event.blockId);
+        if (idx !== undefined && c.items[idx]?.kind === "user") {
+          (c.items[idx] as Extract<Item, { kind: "user" }>).text += event.text;
+          return [idx];
+        }
+        c.items.push({ kind: "user", text: event.text });
+        c.textBlocks.set(event.blockId, c.items.length - 1);
+        return [c.items.length - 1];
+      }
+      c.items.push({ kind: "user", text: event.text });
+      return [c.items.length - 1];
+    }
     case "thinking":
       c.activity = "thinking";
       return [];

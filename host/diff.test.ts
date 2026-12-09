@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyPatch, diffView, fileEdit } from "./diff";
+import { applyPatch, diffFromTexts, diffView, fileEdit } from "./diff";
 
 // 本物の Claude Code が Edit の結果に付けてくるもの(stream-json の tool_use_result)
 const EDIT_RESULT = {
@@ -98,5 +98,44 @@ describe("会話に出す差分", () => {
   test("「改行がない」印は行として出さない", () => {
     const view = diffView([{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-b", "+B", "\\ No newline at end of file"] }], 50);
     expect(view.rows).toEqual([{ sign: "-", text: "b", line: 1 }, { sign: "+", text: "B", line: 1 }]);
+  });
+});
+
+describe("前後の全文から差分を作る(diffFromTexts)", () => {
+  test("変更された行の前後3行を文脈として Hunk を作り、before/after も保つ", () => {
+    const before = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    const after = "1\n2\n3\n4\nFIVE\n6\n7\n8\n9\n";
+    const edit = diffFromTexts("/repo/a.txt", before, after)!;
+
+    expect(edit.path).toBe("/repo/a.txt");
+    expect(edit.before).toBe(before);
+    expect(edit.after).toBe(after);
+    expect(edit.hunks).toEqual([
+      { oldStart: 2, oldLines: 7, newStart: 2, newLines: 7, lines: [" 2", " 3", " 4", "-5", "+FIVE", " 6", " 7", " 8"] },
+    ]);
+    expect(applyPatch(before, edit.hunks)).toBe(after);
+  });
+
+  test("離れた2箇所の変更は別の Hunk に分かれる", () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `l${i + 1}`);
+    const afterLines = [...lines];
+    afterLines[1] = "L2";
+    afterLines[18] = "L19";
+    const edit = diffFromTexts("/repo/b.txt", lines.join("\n") + "\n", afterLines.join("\n") + "\n")!;
+
+    expect(edit.hunks.length).toBe(2);
+    expect(applyPatch(lines.join("\n") + "\n", edit.hunks)).toBe(afterLines.join("\n") + "\n");
+  });
+
+  test("新規ファイル(before が null/undefined)は全行追加の Hunk になる", () => {
+    const edit = diffFromTexts("/repo/new.txt", null, "a\nb\n")!;
+    expect(edit).toEqual({
+      path: "/repo/new.txt", before: "", after: "a\nb\n",
+      hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 2, lines: ["+a", "+b"] }],
+    });
+  });
+
+  test("前後が同じなら null を返す", () => {
+    expect(diffFromTexts("/repo/same.txt", "a\nb\n", "a\nb\n")).toBeNull();
   });
 });

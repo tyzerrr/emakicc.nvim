@@ -1,0 +1,776 @@
+// 汎用 ACP (Agent Client Protocol) プロバイダ。
+// JSON-RPC 2.0 (NDJSON over stdio) で ACP サーバーと通信し、emakicc 共通の AgentEvent へ変換する。
+import { spawn, type ChildProcess } from "node:child_process";
+import type { Command, ModelChoice } from "../commands";
+import type { Conversation, Decision, Task } from "../conversation";
+import { diffFromTexts, type FileEdit } from "../diff";
+import type {
+  AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig,
+  EffortChoice, ModeChoice, ProviderId, SessionSpec, SessionSummary,
+} from "../provider";
+
+type RpcId = number | string;
+
+type PendingRpc = { resolve: (value: any) => void; reject: (err: Error) => void };
+
+export class AcpTransport {
+  private proc: ChildProcess | null = null;
+  private nextId = 1;
+  private pending = new Map<RpcId, PendingRpc>();
+  private buf = "";
+  private stderr = "";
+  onNotification: (method: string, params: any) => void = () => {};
+  onRequest: (id: RpcId, method: string, params: any) => void = () => {};
+  onExit: (code: number | null, stderr: string) => void = () => {};
+  onSpawn: () => void = () => {};
+
+  constructor(private bin: string, private args: string[], private cwd: string, private env?: Record<string, string>) {}
+
+  start() {
+    if (this.proc) return;
+    const proc = spawn(this.bin, this.args, {
+      cwd: this.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: this.env ? { ...process.env, ...this.env } : process.env,
+    });
+    this.proc = proc;
+    proc.once("error", (e) => {
+      if (this.proc === proc) this.proc = null;
+      const msg = `${this.bin} を起動できません: ${e.message}`;
+      this.failPending(new Error(msg));
+      this.onExit(null, msg);
+    });
+    proc.stdin!.on("error", () => {});
+    proc.stderr!.setEncoding("utf8");
+    proc.stderr!.on("data", (d) => { this.stderr = (this.stderr + d).slice(-4000); });
+    proc.stdout!.setEncoding("utf8");
+    proc.stdout!.on("data", (d) => {
+      this.buf += d;
+      let i;
+      while ((i = this.buf.indexOf("\n")) >= 0) {
+        const line = this.buf.slice(0, i);
+        this.buf = this.buf.slice(i + 1);
+        if (!line.trim()) continue;
+        let msg: any;
+        try { msg = JSON.parse(line); } catch { continue; }
+        this.handleMessage(msg);
+      }
+    });
+    proc.on("exit", (code) => {
+      if (this.proc === proc) this.proc = null;
+      const reason = code === null ? this.stderr : `${this.bin} が終了しました (code ${code})\n${this.stderr}`;
+      this.failPending(new Error(reason.trim() || `${this.bin} が終了しました`));
+      this.onExit(code, reason.trim());
+    });
+    this.onSpawn();
+  }
+
+  private handleMessage(msg: any) {
+    if (typeof msg.method === "string") {
+      if (msg.id !== undefined) this.onRequest(msg.id, msg.method, msg.params);
+      else this.onNotification(msg.method, msg.params);
+      return;
+    }
+    if (msg.id !== undefined) {
+      const p = this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id);
+      if (msg.error) p.reject(new Error(String(msg.error.message ?? JSON.stringify(msg.error))));
+      else p.resolve(msg.result);
+    }
+  }
+
+  private failPending(err: Error) {
+    for (const p of this.pending.values()) p.reject(err);
+    this.pending.clear();
+  }
+
+  private write(msg: unknown) {
+    if (this.proc?.stdin?.writable) this.proc.stdin.write(JSON.stringify(msg) + "\n");
+  }
+
+  request(method: string, params?: unknown): Promise<any> {
+    if (!this.proc?.stdin?.writable) return Promise.reject(new Error(`${this.bin} とつながっていません`));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.write({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) });
+    });
+  }
+
+  notify(method: string, params?: unknown) {
+    this.write({ jsonrpc: "2.0", method, ...(params !== undefined ? { params } : {}) });
+  }
+
+  respond(id: RpcId, result: unknown) {
+    this.write({ jsonrpc: "2.0", id, result });
+  }
+
+  respondError(id: RpcId, code: number, message: string) {
+    this.write({ jsonrpc: "2.0", id, error: { code, message } });
+  }
+
+  stop() {
+    this.failPending(new Error("stopped"));
+    this.proc?.kill();
+    this.proc = null;
+  }
+}
+
+export type AcpTranslatedEvent = { event: AgentEvent; visual?: boolean };
+
+function normalizeToolInput(rawInput: any, locations: any, title?: string): Record<string, unknown> {
+  const input: Record<string, unknown> = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) ? { ...rawInput } : {};
+  if (input.command === undefined && typeof input.CommandLine === "string") input.command = input.CommandLine;
+  if (input.file_path === undefined) {
+    if (typeof input.Path === "string") input.file_path = input.Path;
+    else if (typeof input.TargetFile === "string") input.file_path = input.TargetFile;
+    else if (typeof input.path === "string") input.file_path = input.path;
+    else if (Array.isArray(locations) && typeof locations[0]?.path === "string") input.file_path = locations[0].path;
+  }
+  if (Object.keys(input).length === 0 && typeof title === "string" && title) input.description = title;
+  return input;
+}
+
+function extractToolText(content: any, rawOutput: any): string {
+  const parts: string[] = [];
+  if (Array.isArray(content)) {
+    for (const c of content) {
+      if (c?.type === "content" && c.content?.type === "text" && typeof c.content.text === "string") parts.push(c.content.text);
+      else if (c?.type === "text" && typeof c.text === "string") parts.push(c.text);
+    }
+  }
+  if (parts.length > 0) return parts.join("\n");
+  if (typeof rawOutput === "string") return rawOutput;
+  if (rawOutput && typeof rawOutput === "object") {
+    if (typeof rawOutput.output === "string") return rawOutput.output;
+    if (typeof rawOutput.stdout === "string") return rawOutput.stdout;
+  }
+  return "";
+}
+
+function extractToolEdit(content: any): FileEdit | null {
+  if (!Array.isArray(content)) return null;
+  for (const c of content) {
+    if (c?.type === "diff" && typeof c.path === "string" && typeof c.newText === "string") {
+      return diffFromTexts(c.path, c.oldText, c.newText);
+    }
+  }
+  return null;
+}
+
+// ACP の session/update 通知をプロバイダ非依存の AgentEvent 列へ変換する
+export class AcpEventTranslator {
+  private blockSeq = 0;
+  private activeTextBlock: string | null = null;
+  private activeUserBlock: string | null = null;
+  private seenTools = new Set<string>();
+  private toolEdits = new Map<string, FileEdit>();
+
+  private closeText(out: AcpTranslatedEvent[]) {
+    if (this.activeTextBlock) {
+      out.push({ event: { type: "text_done", blockId: this.activeTextBlock }, visual: false });
+      this.activeTextBlock = null;
+    }
+  }
+
+  finishTurn(): AcpTranslatedEvent[] {
+    const out: AcpTranslatedEvent[] = [];
+    this.closeText(out);
+    this.activeUserBlock = null;
+    return out;
+  }
+
+  translate(update: any, discarding = false): AcpTranslatedEvent[] {
+    if (!update || typeof update !== "object") return [];
+    const kind = update.sessionUpdate;
+    const out: AcpTranslatedEvent[] = [];
+
+    if (kind === "current_mode_update") {
+      if (typeof update.currentModeId === "string") out.push({ event: { type: "mode", mode: update.currentModeId } });
+      return out;
+    }
+    if (kind === "usage_update") {
+      if (!discarding) {
+        out.push({
+          event: {
+            type: "usage",
+            contextTokens: typeof update.used === "number" ? update.used : undefined,
+            contextWindow: typeof update.size === "number" ? update.size : undefined,
+          },
+          visual: false,
+        });
+      }
+      return out;
+    }
+    if (discarding) {
+      if (kind === "tool_call_update" && (update.status === "completed" || update.status === "failed")) {
+        return [{ event: { type: "files_changed" }, visual: false }];
+      }
+      return [];
+    }
+
+    switch (kind) {
+      case "user_message_chunk": {
+        this.closeText(out);
+        const text = update.content?.type === "text" ? update.content.text : "";
+        if (text) {
+          this.activeUserBlock ??= `u${++this.blockSeq}`;
+          out.push({ event: { type: "user_replay", text, blockId: this.activeUserBlock } });
+        }
+        return out;
+      }
+      case "agent_thought_chunk":
+        this.activeUserBlock = null;
+        return [{ event: { type: "thinking" }, visual: false }];
+      case "agent_message_chunk": {
+        this.activeUserBlock = null;
+        const text = update.content?.type === "text" ? update.content.text : "";
+        if (!text) return [];
+        this.activeTextBlock ??= `a${++this.blockSeq}`;
+        out.push({ event: { type: "text_delta", text, blockId: this.activeTextBlock } });
+        return out;
+      }
+      case "tool_call": {
+        this.activeUserBlock = null;
+        this.closeText(out);
+        const id = String(update.toolCallId ?? "");
+        if (!id) return out;
+        const name = String(update.title || update.kind || "Tool");
+        const input = normalizeToolInput(update.rawInput, update.locations, update.title);
+        this.seenTools.add(id);
+        out.push({ event: { type: "tool_start", id, name, input } });
+        const edit = extractToolEdit(update.content);
+        if (edit) this.toolEdits.set(id, edit);
+        if (update.status === "completed" || update.status === "failed") {
+          const result = extractToolText(update.content, update.rawOutput);
+          out.push({ event: { type: "tool_result", id, result, isError: update.status === "failed", edit: this.toolEdits.get(id) ?? null } });
+          this.toolEdits.delete(id);
+          out.push({ event: { type: "files_changed" }, visual: false });
+        }
+        return out;
+      }
+      case "tool_call_update": {
+        this.activeUserBlock = null;
+        const id = String(update.toolCallId ?? "");
+        if (!id) return out;
+        if (!this.seenTools.has(id)) {
+          this.closeText(out);
+          this.seenTools.add(id);
+          const name = String(update.title || update.kind || "Tool");
+          out.push({ event: { type: "tool_start", id, name, input: normalizeToolInput(update.rawInput, update.locations, update.title) } });
+        } else if (update.rawInput !== undefined || update.locations !== undefined) {
+          out.push({ event: { type: "tool_input", id, input: normalizeToolInput(update.rawInput, update.locations, update.title) }, visual: false });
+        }
+        const edit = extractToolEdit(update.content);
+        if (edit) this.toolEdits.set(id, edit);
+        if (update.status === "completed" || update.status === "failed") {
+          const result = extractToolText(update.content, update.rawOutput);
+          out.push({ event: { type: "tool_result", id, result, isError: update.status === "failed", edit: this.toolEdits.get(id) ?? null } });
+          this.toolEdits.delete(id);
+          out.push({ event: { type: "files_changed" }, visual: false });
+        }
+        return out;
+      }
+      case "plan": {
+        if (!Array.isArray(update.entries)) return [];
+        const tasks: Task[] = update.entries.map((e: any, idx: number) => ({
+          id: String(idx + 1),
+          subject: String(e?.content ?? ""),
+          status: String(e?.status ?? "pending"),
+        }));
+        out.push({ event: { type: "tasks", tasks } });
+        return out;
+      }
+    }
+    return out;
+  }
+}
+
+type AcpConfigOption = {
+  id: string;
+  name?: string;
+  category?: string;
+  currentValue?: string;
+  options?: { value: string; name?: string; description?: string }[];
+};
+
+type AcpPermissionMeta = {
+  rpcId: RpcId;
+  options: { allow?: string; always?: string; deny?: string };
+};
+
+export type AcpProviderOptions = {
+  id: ProviderId;
+  defaultCmd: string;
+  defaultArgs?: string[];
+  // session/new の params に渡すプロバイダ固有の _meta(例: Antigravity の追加システム指示)
+  sessionMeta?: (config: ChatConfig, capabilities: any) => Record<string, unknown> | undefined;
+};
+
+function resolveProviderSettings(config: ChatConfig, id: ProviderId): Record<string, unknown> {
+  const entry = config.providers?.[id];
+  return entry && typeof entry === "object" ? entry : {};
+}
+
+export function resolveAcpCommand(config: ChatConfig, opts: AcpProviderOptions): { cmd: string; args: string[] } {
+  const settings = resolveProviderSettings(config, opts.id);
+  const cmd = typeof settings.cmd === "string" && settings.cmd ? settings.cmd : opts.defaultCmd;
+  const args = Array.isArray(settings.args)
+    ? settings.args.filter((a): a is string => typeof a === "string")
+    : [...(opts.defaultArgs ?? [])];
+  return { cmd, args };
+}
+
+function flattenOptions(raw: any): { value: string; name: string; description?: string }[] {
+  if (!Array.isArray(raw)) return [];
+  const out: { value: string; name: string; description?: string }[] = [];
+  for (const item of raw) {
+    if (Array.isArray(item?.options)) {
+      for (const sub of item.options) {
+        if (typeof sub?.value === "string") out.push({ value: sub.value, name: String(sub.name ?? sub.value), description: typeof sub.description === "string" ? sub.description : undefined });
+      }
+    } else if (typeof item?.value === "string") {
+      out.push({ value: item.value, name: String(item.name ?? item.value), description: typeof item.description === "string" ? item.description : undefined });
+    }
+  }
+  return out;
+}
+
+class AcpAgentSession implements AgentSession {
+  readonly provider: ProviderId;
+  private transport: AcpTransport;
+  private translator = new AcpEventTranslator();
+  private readyPromise: Promise<void> | null = null;
+  private promptQueue: Promise<void> = Promise.resolve();
+  private sessionId: string | null = null;
+  private agentCapabilities: any = {};
+  private availableModes: ModeChoice[] = [];
+  private currentMode: string | null = null;
+  private configOptions: AcpConfigOption[] = [];
+  private availableCommands: Command[] = [];
+  private fallbackModel: string | null = null;
+  private fallbackModels: ModelChoice[] = [];
+  private pendingRpcPermissions = new Set<RpcId>();
+  private closed = false;
+
+  constructor(
+    private opts: AcpProviderOptions,
+    private config: ChatConfig,
+    private spec: SessionSpec,
+    private conversation: Conversation,
+    private callbacks: AgentSessionCallbacks,
+  ) {
+    this.provider = opts.id;
+    const { cmd, args } = resolveAcpCommand(config, opts);
+    this.transport = new AcpTransport(cmd, args, config.cwd);
+    this.transport.onSpawn = () => this.callbacks.onSpawn();
+    this.transport.onNotification = (method, params) => this.onNotification(method, params);
+    this.transport.onRequest = (id, method, params) => this.onRequest(id, method, params);
+    this.transport.onExit = (code, stderr) => {
+      if (!this.closed) this.callbacks.onExit(code, stderr);
+    };
+  }
+
+  start() {
+    if (!this.readyPromise) {
+      this.readyPromise = this.initializeSession().catch((e: any) => {
+        if (!this.closed) this.callbacks.onExit(null, String(e?.message ?? e));
+      });
+    }
+  }
+
+  private async initializeSession() {
+    this.transport.start();
+    const initRes = await this.transport.request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: "emakicc.nvim", version: "0.1.0" },
+    });
+    if (this.closed) return;
+    this.agentCapabilities = initRes?.agentCapabilities ?? {};
+    this.callbacks.onInit();
+
+    const meta = this.opts.sessionMeta?.(this.config, this.agentCapabilities);
+    let sessionRes: any;
+    const canLoad = this.agentCapabilities?.loadSession === true || this.agentCapabilities?.load_session === true;
+    if (this.spec.resume && canLoad) {
+      sessionRes = await this.transport.request("session/load", {
+        sessionId: this.spec.resume,
+        cwd: this.config.cwd,
+        mcpServers: [],
+      });
+      this.sessionId = sessionRes?.sessionId ?? this.spec.resume;
+    } else {
+      sessionRes = await this.transport.request("session/new", {
+        cwd: this.config.cwd,
+        mcpServers: [],
+        ...(meta ? { _meta: meta } : {}),
+      });
+      this.sessionId = sessionRes?.sessionId ?? null;
+    }
+    if (this.closed) return;
+
+    this.applySessionState(sessionRes);
+    const providerCfg = resolveProviderSettings(this.config, this.provider);
+    const wantedMode = (typeof providerCfg.mode === "string" ? providerCfg.mode : undefined) ?? this.config.permissionMode;
+    const wantedModel = (typeof providerCfg.model === "string" ? providerCfg.model : undefined) ?? this.config.model;
+    const wantedEffort = (typeof providerCfg.effort === "string" ? providerCfg.effort : undefined) ?? this.config.effort;
+
+    if (wantedMode && wantedMode !== this.currentMode && this.sessionId) {
+      await this.applyMode(wantedMode, true);
+    }
+    if (wantedModel && this.sessionId) {
+      await this.applyConfigByCategory("model", wantedModel, true);
+    }
+    if (wantedEffort && this.sessionId) {
+      await this.applyConfigByCategory("thought_level", wantedEffort, true);
+    }
+    this.emitCapabilities();
+    this.emitStatus();
+  }
+
+  private applySessionState(res: any) {
+    if (!res || typeof res !== "object") return;
+    if (Array.isArray(res.modes?.availableModes)) {
+      this.availableModes = res.modes.availableModes
+        .filter((m: any) => typeof m?.id === "string")
+        .map((m: any) => ({ id: m.id, name: String(m.name ?? m.id), description: typeof m.description === "string" ? m.description : undefined }));
+    }
+    if (typeof res.modes?.currentModeId === "string") this.currentMode = res.modes.currentModeId;
+    if (Array.isArray(res.models?.availableModels)) {
+      this.fallbackModels = res.models.availableModels
+        .filter((m: any) => typeof m?.modelId === "string")
+        .map((m: any) => ({ value: m.modelId, displayName: String(m.name ?? m.modelId), description: String(m.description ?? "") }));
+    }
+    if (typeof res.models?.currentModelId === "string") this.fallbackModel = res.models.currentModelId;
+    if (Array.isArray(res.configOptions)) this.configOptions = res.configOptions;
+
+    const modelVal = this.currentConfigValue("model") ?? this.fallbackModel ?? undefined;
+    const modeVal = this.currentMode ?? this.currentConfigValue("mode") ?? undefined;
+    if (this.sessionId || modelVal || modeVal) {
+      this.callbacks.onEvent({ type: "session_info", sessionId: this.sessionId ?? undefined, model: modelVal, permissionMode: modeVal }, false);
+    }
+  }
+
+  private findConfig(category: string): AcpConfigOption | undefined {
+    return this.configOptions.find((o) => o.category === category || o.id === category);
+  }
+
+  private currentConfigValue(category: string): string | null {
+    const cfg = this.findConfig(category);
+    return typeof cfg?.currentValue === "string" ? cfg.currentValue : null;
+  }
+
+  private currentModelLabel(): string | null {
+    const cfg = this.findConfig("model");
+    if (cfg && typeof cfg.currentValue === "string") {
+      const found = flattenOptions(cfg.options).find((o) => o.value === cfg.currentValue);
+      return found ? found.name : cfg.currentValue;
+    }
+    if (this.fallbackModel) {
+      const found = this.fallbackModels.find((m) => m.value === this.fallbackModel);
+      return found ? found.displayName : this.fallbackModel;
+    }
+    return null;
+  }
+
+  private emitCapabilities() {
+    if (this.closed) return;
+    const modelCfg = this.findConfig("model");
+    const effortCfg = this.findConfig("thought_level");
+    const modeCfg = this.findConfig("mode");
+
+    const models: ModelChoice[] = modelCfg
+      ? flattenOptions(modelCfg.options).map((o) => ({ value: o.value, displayName: o.name, description: o.description ?? "" }))
+      : this.fallbackModels;
+    const efforts: EffortChoice[] | undefined = effortCfg
+      ? flattenOptions(effortCfg.options)
+      : undefined;
+    const modes: ModeChoice[] | undefined = this.availableModes.length > 0
+      ? this.availableModes
+      : modeCfg
+        ? flattenOptions(modeCfg.options).map((o) => ({ id: o.value, name: o.name, description: o.description }))
+        : undefined;
+
+    const commands = [...this.availableCommands];
+    const hasCmd = (name: string) => commands.some((c) => c.name === name);
+    if (models.length > 0 && !hasCmd("model")) {
+      commands.push({ name: "model", description: "モデルを切り替える", argumentHint: "<model>", aliases: [], builtin: true });
+    }
+    if (efforts && efforts.length > 0 && !hasCmd("effort")) {
+      commands.push({ name: "effort", description: "思考の深さを切り替える", argumentHint: "<level>", aliases: [], builtin: true });
+    }
+    this.callbacks.onCapabilities({ commands, models, modes, efforts });
+  }
+
+  private emitStatus() {
+    if (this.closed) return;
+    const mode = this.currentMode ?? this.currentConfigValue("mode") ?? null;
+    const effort = this.currentConfigValue("thought_level");
+    const model = this.currentModelLabel();
+    this.callbacks.onStatus({ mode, effort, model, lines: null });
+  }
+
+  private onNotification(method: string, params: any) {
+    if (this.closed || method !== "session/update") return;
+    const update = params?.update;
+    if (!update) return;
+    if (update.sessionUpdate === "available_commands_update") {
+      if (Array.isArray(update.availableCommands)) {
+        this.availableCommands = update.availableCommands
+          .filter((c: any) => typeof c?.name === "string" && c.name)
+          .map((c: any) => ({
+            name: c.name,
+            description: typeof c.description === "string" ? c.description : "",
+            argumentHint: typeof c.input?.hint === "string" ? c.input.hint : "",
+            aliases: [],
+            builtin: false,
+          }));
+        this.emitCapabilities();
+      }
+      return;
+    }
+    if (update.sessionUpdate === "config_option_update") {
+      if (Array.isArray(update.configOptions)) {
+        this.configOptions = update.configOptions;
+        const modeVal = this.currentConfigValue("mode");
+        if (modeVal) this.currentMode = modeVal;
+        this.emitCapabilities();
+        this.emitStatus();
+      }
+      return;
+    }
+    if (update.sessionUpdate === "current_mode_update" && typeof update.currentModeId === "string") {
+      this.currentMode = update.currentModeId;
+      this.callbacks.onEvent({ type: "mode", mode: update.currentModeId }, false);
+      this.emitStatus();
+      return;
+    }
+    for (const item of this.translator.translate(update, this.conversation.discarding)) {
+      this.callbacks.onEvent(item.event, item.visual);
+    }
+  }
+
+  private onRequest(id: RpcId, method: string, params: any) {
+    if (this.closed) return;
+    if (method !== "session/request_permission") {
+      this.transport.respondError(id, -32601, `Method not found: ${method}`);
+      return;
+    }
+    const tc = params?.toolCall ?? {};
+    const options: any[] = Array.isArray(params?.options) ? params.options : [];
+    const allow = options.find((o) => o?.kind === "allow_once") ?? options.find((o) => o?.kind === "allow_always");
+    const always = options.find((o) => o?.kind === "allow_always");
+    const deny = options.find((o) => o?.kind === "reject_once") ?? options.find((o) => o?.kind === "reject_always");
+    const meta: AcpPermissionMeta = {
+      rpcId: id,
+      options: { allow: allow?.optionId, always: always?.optionId, deny: deny?.optionId },
+    };
+    this.pendingRpcPermissions.add(id);
+    const tool = String(tc.title || tc.kind || "Tool");
+    const input = normalizeToolInput(tc.rawInput, tc.locations, tc.title);
+    this.callbacks.onEvent({
+      type: "permission_request",
+      id: String(id),
+      tool,
+      input,
+      description: typeof tc.title === "string" ? tc.title : undefined,
+      alwaysLabel: always ? String(always.name || "今後も許可") : undefined,
+      meta,
+    });
+  }
+
+  prompt(text: string) {
+    this.start();
+    this.promptQueue = this.promptQueue.then(() => this.runPrompt(text));
+  }
+
+  private async runPrompt(text: string) {
+    await this.readyPromise;
+    if (this.closed || !this.sessionId) return;
+
+    // ACP では /model や /effort はセッション設定 RPC として適用する
+    const trimmed = text.trim();
+    const modelCmd = trimmed.match(/^\/model\s+(.+)$/);
+    if (modelCmd && this.findConfig("model")) {
+      const ok = await this.applyConfigByCategory("model", modelCmd[1].trim(), false);
+      this.callbacks.onEvent({ type: "turn_end", isError: !ok, errorText: ok ? undefined : `モデル '${modelCmd[1].trim()}' が見つかりません` });
+      return;
+    }
+    const effortCmd = trimmed.match(/^\/effort\s+(.+)$/);
+    if (effortCmd && this.findConfig("thought_level")) {
+      const ok = await this.applyConfigByCategory("thought_level", effortCmd[1].trim(), false);
+      this.callbacks.onEvent({ type: "turn_end", isError: !ok, errorText: ok ? undefined : `effort '${effortCmd[1].trim()}' は選べません` });
+      return;
+    }
+
+    try {
+      const res = await this.transport.request("session/prompt", {
+        sessionId: this.sessionId,
+        prompt: [{ type: "text", text }],
+      });
+      if (this.closed) return;
+      for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
+      this.callbacks.onEvent({
+        type: "turn_end",
+        isError: false,
+        interrupted: res?.stopReason === "cancelled",
+      });
+      this.emitStatus();
+    } catch (e: any) {
+      if (this.closed) return;
+      for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
+      this.callbacks.onEvent({
+        type: "turn_end",
+        isError: true,
+        errorText: String(e?.message ?? e),
+      });
+    }
+  }
+
+  private async applyConfigByCategory(category: string, query: string, silent: boolean): Promise<boolean> {
+    const cfg = this.findConfig(category);
+    if (!cfg || !this.sessionId) return false;
+    const opts = flattenOptions(cfg.options);
+    const lower = query.toLowerCase();
+    const found = opts.find((o) => o.value.toLowerCase() === lower || o.name.toLowerCase() === lower);
+    if (!found) {
+      if (!silent) this.callbacks.onError(`${cfg.name ?? category} に '${query}' は指定できません`);
+      return false;
+    }
+    try {
+      const res = await this.transport.request("session/set_config_option", {
+        sessionId: this.sessionId,
+        configId: cfg.id,
+        value: found.value,
+      });
+      if (Array.isArray(res?.configOptions)) this.configOptions = res.configOptions;
+      else cfg.currentValue = found.value;
+      if (category === "model") this.callbacks.onEvent({ type: "session_info", model: found.value }, false);
+      if (category === "thought_level") this.callbacks.onEvent({ type: "effort", effort: found.value }, false);
+      this.emitCapabilities();
+      this.emitStatus();
+      if (!silent) this.callbacks.onEvent({ type: "notice", text: `${cfg.name ?? category} を ${found.name} に変更しました` });
+      return true;
+    } catch (e: any) {
+      if (!silent) this.callbacks.onError(`設定を変えられませんでした: ${e?.message ?? e}`);
+      return false;
+    }
+  }
+
+  private async applyMode(next: string, silent: boolean) {
+    if (!this.sessionId) return;
+    const prev = this.currentMode;
+    this.currentMode = next;
+    this.callbacks.onEvent({ type: "mode", mode: next }, false);
+    this.emitStatus();
+    try {
+      await this.transport.request("session/set_mode", { sessionId: this.sessionId, modeId: next });
+    } catch (e: any) {
+      this.currentMode = prev;
+      if (prev) this.callbacks.onEvent({ type: "mode", mode: prev }, false);
+      this.emitStatus();
+      if (!silent) this.callbacks.onError(`モードを変えられませんでした: ${e?.message ?? e}`);
+    }
+  }
+
+  changeMode(mode?: string) {
+    this.start();
+    this.readyPromise?.then(() => {
+      if (this.closed || !this.sessionId) return;
+      let next = mode;
+      if (!next) {
+        const ids = this.availableModes.map((m) => m.id);
+        if (ids.length === 0) return;
+        const idx = this.currentMode ? ids.indexOf(this.currentMode) : -1;
+        next = ids[(idx + 1) % ids.length];
+      }
+      this.applyMode(next, false);
+    });
+  }
+
+  interrupt() {
+    if (this.sessionId) this.transport.notify("session/cancel", { sessionId: this.sessionId });
+  }
+
+  respondPermission(_requestId: string, decision: Decision, meta: unknown) {
+    const m = meta as AcpPermissionMeta | undefined;
+    if (!m || !this.pendingRpcPermissions.has(m.rpcId)) return;
+    this.pendingRpcPermissions.delete(m.rpcId);
+    const optionId = decision === "deny"
+      ? m.options.deny
+      : decision === "always"
+        ? (m.options.always ?? m.options.allow)
+        : m.options.allow;
+    this.transport.respond(m.rpcId, optionId
+      ? { outcome: { outcome: "selected", optionId } }
+      : { outcome: { outcome: "cancelled" } });
+  }
+
+  refreshStatus() {
+    this.emitStatus();
+  }
+
+  stop() {
+    this.closed = true;
+    for (const rpcId of this.pendingRpcPermissions) {
+      this.transport.respond(rpcId, { outcome: { outcome: "cancelled" } });
+    }
+    this.pendingRpcPermissions.clear();
+    if (this.sessionId && this.agentCapabilities?.sessionCapabilities?.close !== undefined) {
+      this.transport.notify("session/close", { sessionId: this.sessionId });
+    }
+    this.transport.stop();
+  }
+}
+
+export class AcpProvider implements AgentProvider {
+  readonly id: ProviderId;
+
+  constructor(private opts: AcpProviderOptions) {
+    this.id = opts.id;
+  }
+
+  createSession(config: ChatConfig, spec: SessionSpec, conversation: Conversation, callbacks: AgentSessionCallbacks): AgentSession {
+    return new AcpAgentSession(this.opts, config, spec, conversation, callbacks);
+  }
+
+  // ACP は session/load 時に session/update 通知で過去の会話を再生するため、事前ファイル読み込みは行わない
+  loadConversation(): Conversation | null {
+    return null;
+  }
+
+  async listSessions(config: ChatConfig): Promise<SessionSummary[]> {
+    const { cmd, args } = resolveAcpCommand(config, this.opts);
+    const transport = new AcpTransport(cmd, args, config.cwd);
+    try {
+      transport.start();
+      const initRes = await transport.request("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: {},
+        clientInfo: { name: "emakicc.nvim", version: "0.1.0" },
+      });
+      const caps = initRes?.agentCapabilities?.sessionCapabilities ?? initRes?.agentCapabilities?.session_capabilities;
+      if (!caps?.list) return [];
+      const res = await transport.request("session/list", { cwd: config.cwd });
+      const items: any[] = Array.isArray(res?.sessions) ? res.sessions : [];
+      return items
+        .filter((s) => typeof s?.sessionId === "string")
+        .map((s) => ({
+          id: s.sessionId,
+          title: String(s.title || s.sessionId.slice(0, 8)),
+          prompts: typeof s.prompts === "number" ? s.prompts : 1,
+          updatedAt: typeof s.updatedAt === "string" ? Date.parse(s.updatedAt) || Date.now() : (typeof s.updatedAt === "number" ? s.updatedAt : Date.now()),
+        }))
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 30);
+    } catch {
+      return [];
+    } finally {
+      transport.stop();
+    }
+  }
+
+  dispose() {}
+}

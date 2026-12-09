@@ -52,6 +52,90 @@ export function fileEdit(tool: string, input: any, result: any): FileEdit | null
   return { path, before: result.originalFile, after, hunks };
 }
 
+// 編集前後の全文から unified 形式の Hunk[] を組み立てる(ACP の diff など structuredPatch が無いプロバイダ用)
+export function diffFromTexts(path: string, before: string | null | undefined, after: string): FileEdit | null {
+  const prev = before ?? "";
+  if (before === null || before === undefined) {
+    const { lines } = splitLines(after);
+    if (lines.length === 0) return null;
+    return {
+      path, before: "", after,
+      hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: lines.length, lines: lines.map((l) => "+" + l) }],
+    };
+  }
+  if (prev === after) return null;
+  const a = splitLines(prev).lines;
+  const b = splitLines(after).lines;
+  // 行数が大きすぎると LCS 表(O(N*M))が重くなるので、前後の一致行を先に削る
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+
+  const aMid = a.slice(head, a.length - tail);
+  const bMid = b.slice(head, b.length - tail);
+  type Op = { kind: " " | "-" | "+"; text: string; oldLine: number; newLine: number };
+  const ops: Op[] = [];
+  for (let i = 0; i < head; i++) ops.push({ kind: " ", text: a[i], oldLine: i + 1, newLine: i + 1 });
+
+  const MAX_LCS = 1500;
+  if (aMid.length * bMid.length <= MAX_LCS * MAX_LCS) {
+    const m = aMid.length, n = bMid.length;
+    const dp: Int32Array[] = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        dp[i][j] = aMid[i] === bMid[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0, j = 0;
+    while (i < m && j < n) {
+      if (aMid[i] === bMid[j]) {
+        ops.push({ kind: " ", text: aMid[i], oldLine: head + i + 1, newLine: head + j + 1 });
+        i++; j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ kind: "-", text: aMid[i], oldLine: head + i + 1, newLine: head + j + 1 });
+        i++;
+      } else {
+        ops.push({ kind: "+", text: bMid[j], oldLine: head + i + 1, newLine: head + j + 1 });
+        j++;
+      }
+    }
+    while (i < m) { ops.push({ kind: "-", text: aMid[i], oldLine: head + i + 1, newLine: head + j + 1 }); i++; }
+    while (j < n) { ops.push({ kind: "+", text: bMid[j], oldLine: head + i + 1, newLine: head + j + 1 }); j++; }
+  } else {
+    for (let i = 0; i < aMid.length; i++) ops.push({ kind: "-", text: aMid[i], oldLine: head + i + 1, newLine: head + 1 });
+    for (let j = 0; j < bMid.length; j++) ops.push({ kind: "+", text: bMid[j], oldLine: head + aMid.length + 1, newLine: head + j + 1 });
+  }
+  for (let k = 0; k < tail; k++) {
+    ops.push({ kind: " ", text: a[a.length - tail + k], oldLine: a.length - tail + k + 1, newLine: b.length - tail + k + 1 });
+  }
+
+  // 変更箇所の前後 3 行だけを文脈として残し、Hunk にまとめる
+  const CONTEXT = 3;
+  const changedIdx: number[] = [];
+  ops.forEach((op, idx) => { if (op.kind !== " ") changedIdx.push(idx); });
+  if (changedIdx.length === 0) return null;
+
+  const ranges: [number, number][] = [];
+  for (const idx of changedIdx) {
+    const start = Math.max(0, idx - CONTEXT);
+    const end = Math.min(ops.length - 1, idx + CONTEXT);
+    const prevRange = ranges.at(-1);
+    if (prevRange && start <= prevRange[1] + 1) prevRange[1] = Math.max(prevRange[1], end);
+    else ranges.push([start, end]);
+  }
+
+  const hunks: Hunk[] = ranges.map(([start, end]) => {
+    const slice = ops.slice(start, end + 1);
+    const oldLines = slice.filter((o) => o.kind !== "+").length;
+    const newLines = slice.filter((o) => o.kind !== "-").length;
+    const oldStart = oldLines === 0 ? Math.max(0, slice[0].oldLine - 1) : slice[0].oldLine;
+    const newStart = newLines === 0 ? Math.max(0, slice[0].newLine - 1) : slice[0].newLine;
+    return { oldStart, oldLines, newStart, newLines, lines: slice.map((o) => o.kind + o.text) };
+  });
+  return { path, before: prev, after, hunks };
+}
+
 // 会話の流れを埋めないよう、行は max 行までにする(足した・消した行数は全体で数える)
 export function diffView(hunks: Hunk[], max: number): DiffView {
   const rows: DiffRow[] = [];
