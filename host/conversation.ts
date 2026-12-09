@@ -1,6 +1,7 @@
-// Claude Code が流してくるイベント(stream-json)を、画面に出す発言の一覧に組み立てる。
+// 会話のイベントを、画面に出す発言の一覧に組み立てる。
 // 画面にもプロセスにも依存しない純粋なロジックだけを置く。
 import { diffView, fileEdit, type DiffView, type FileEdit } from "./diff";
+import type { AgentEvent } from "./provider";
 
 export type Item =
   | { kind: "user"; text: string }
@@ -47,9 +48,11 @@ export type Conversation = {
   contextWindow?: number;
   // ブロック番号は応答メッセージごとに0から振り直されるので、今のメッセージの分だけを覚える
   blocks: Map<number, { item: number; json: string }>;
+  // 正規化イベント(text_delta / text_done)のブロック識別子 → 発言の位置
+  textBlocks: Map<string, number>;
   streamedMessages: Set<string>;
   // 許可の確認(要求のID → 発言の位置と、答えるのに必要な元の情報)
-  requests: Map<string, { item: number; input: any; suggestions: any[] }>;
+  requests: Map<string, { item: number; input: any; suggestions: any[]; hasAlways?: boolean; meta?: unknown }>;
   // 書き換えの前後の中身(ツールのID → 編集)。ファイル全体を持つので、ページには送らない。
   edits: Map<string, FileEdit>;
   // 今のターンに中断を頼んだ。Claude Code は中断を「実行中の失敗」として知らせてくるので、失敗と見分けるために覚える。
@@ -62,7 +65,7 @@ export type Conversation = {
 const DIFF_ROWS = 20;
 
 export function create(): Conversation {
-  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map(), interrupted: false, discarding: false };
+  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), textBlocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map(), interrupted: false, discarding: false };
 }
 
 export function addUser(c: Conversation, text: string): number[] {
@@ -175,25 +178,29 @@ export function permissionSummary(c: Conversation, id: string): string {
   return text.length > 60 ? text.slice(0, 59) + "…" : text;
 }
 
-// 確認に答える。Claude Code へ返す内容と、変わった発言の位置を返す。答え済み・不明な確認なら null。
-export function resolvePermission(c: Conversation, id: string, decision: Decision): { response: any; changed: number[] } | null {
+// 確認に答える。有効な判断(effectiveDecision)と元の付帯情報(meta)・変わった発言の位置を返す。答え済み・不明な確認なら null。
+export function resolvePermission(c: Conversation, id: string, decision: Decision): { response: any; effectiveDecision: Decision; meta: unknown; changed: number[] } | null {
   const request = c.requests.get(id);
   if (!request) return null;
   const item = c.items[request.item] as Extract<Item, { kind: "permission" }>;
   if (item.status !== "pending") return null;
   let response: any;
+  let effectiveDecision: Decision;
   if (decision === "deny") {
     item.status = "denied";
+    effectiveDecision = "deny";
     // この文面は Claude に届き、拒否された理由として読まれる。Claude が読むので英語にしている。
     response = { behavior: "deny", message: "The user denied this tool use." };
   } else {
-    const persist = decision === "always" && request.suggestions.length > 0;
+    const hasAlways = request.hasAlways ?? request.suggestions.length > 0;
+    const persist = decision === "always" && hasAlways;
     item.status = persist ? "always" : "allowed";
+    effectiveDecision = persist ? "always" : "allow";
     response = { behavior: "allow", updatedInput: request.input };
     if (persist) response.updatedPermissions = request.suggestions;
   }
   c.activity = pendingPermissions(c).length ? "permission" : "tool:" + item.tool;
-  return { response, changed: [request.item] };
+  return { response, effectiveDecision, meta: request.meta, changed: [request.item] };
 }
 
 // 答えを待っている確認をすべて取り下げる(応答が終わった・落ちた・中断されたとき)
@@ -220,11 +227,11 @@ function onControlRequest(c: Conversation, msg: any): number[] {
   return [c.items.length - 1];
 }
 
-// Claude Code が落ちたとき。待っている質問にはもう答えが返らないので、まとめて打ち切る。
+// エージェントが落ちたとき。待っている質問にはもう答えが返らないので、まとめて打ち切る。
 export function fail(c: Conversation, text: string): number[] {
   c.pending = 1;
   c.interrupted = false;
-  return apply(c, { type: "result", is_error: true, result: text });
+  return applyEvent(c, { type: "turn_end", isError: true, errorText: text });
 }
 
 function parentTool(c: Conversation, id: unknown): number {
@@ -284,6 +291,172 @@ function applyTaskTool(c: Conversation, item: Extract<Item, { kind: "tool" }>, r
 function notice(c: Conversation, text: string): number[] {
   c.items.push({ kind: "notice", text });
   return [c.items.length - 1];
+}
+
+// 取り戻した質問への遅れた応答は無視する(turn_end で解除)
+const DISCARDABLE = new Set([
+  "thinking", "text_delta", "text_done", "text",
+  "tool_start", "tool_input", "tool_result",
+  "subagent_tool_start", "subagent_tool_done", "tool_progress",
+  "tasks",
+]);
+
+// プロバイダに依存しない正規化イベントを会話へ反映する
+export function applyEvent(c: Conversation, event: AgentEvent): number[] {
+  if (c.discarding && DISCARDABLE.has(event.type)) return [];
+  switch (event.type) {
+    case "session_info":
+      if (event.sessionId !== undefined) c.sessionId = event.sessionId;
+      if (event.model !== undefined) { c.model = event.model; c.modelLabel = undefined; }
+      if (event.permissionMode !== undefined) c.permissionMode = event.permissionMode;
+      if (event.version !== undefined) c.version = event.version;
+      if (event.outputStyle !== undefined) c.outputStyle = event.outputStyle;
+      return [];
+    case "mode":
+      c.permissionMode = event.mode;
+      return [];
+    case "notice":
+      return notice(c, event.text);
+    case "thinking":
+      c.activity = "thinking";
+      return [];
+    case "text_delta": {
+      if (!event.text) return [];
+      c.activity = "writing";
+      if (event.blockId !== undefined) {
+        const idx = c.textBlocks.get(event.blockId);
+        if (idx !== undefined && c.items[idx]?.kind === "text") {
+          (c.items[idx] as Extract<Item, { kind: "text" }>).text += event.text;
+          return [idx];
+        }
+        c.items.push({ kind: "text", text: event.text, streaming: true });
+        c.textBlocks.set(event.blockId, c.items.length - 1);
+        return [c.items.length - 1];
+      }
+      const last = c.items.at(-1);
+      if (last?.kind === "text" && last.streaming) {
+        last.text += event.text;
+        return [c.items.length - 1];
+      }
+      c.items.push({ kind: "text", text: event.text, streaming: true });
+      return [c.items.length - 1];
+    }
+    case "text_done": {
+      if (event.blockId !== undefined) {
+        const idx = c.textBlocks.get(event.blockId);
+        c.textBlocks.delete(event.blockId);
+        if (idx !== undefined && c.items[idx]?.kind === "text") {
+          (c.items[idx] as Extract<Item, { kind: "text" }>).streaming = false;
+          return [idx];
+        }
+        return [];
+      }
+      for (let i = c.items.length - 1; i >= 0; i--) {
+        const item = c.items[i];
+        if (item.kind === "text" && item.streaming) {
+          item.streaming = false;
+          return [i];
+        }
+      }
+      return [];
+    }
+    case "text":
+      if (!event.text) return [];
+      c.items.push({ kind: "text", text: event.text, streaming: false });
+      return [c.items.length - 1];
+    case "tool_start":
+      c.activity = "tool:" + event.name;
+      c.items.push({ kind: "tool", id: event.id, name: event.name, input: event.input ?? {}, status: "running" });
+      return [c.items.length - 1];
+    case "tool_input": {
+      const i = parentTool(c, event.id);
+      if (i < 0) return [];
+      (c.items[i] as Extract<Item, { kind: "tool" }>).input = event.input;
+      return [i];
+    }
+    case "tool_result": {
+      const i = parentTool(c, event.id);
+      if (i < 0) return [];
+      const item = c.items[i] as Extract<Item, { kind: "tool" }>;
+      c.activity = "waiting";
+      item.status = event.isError ? "error" : "done";
+      item.result = event.result;
+      if (event.edit) {
+        c.edits.set(item.id, event.edit);
+        item.diff = diffView(event.edit.hunks, DIFF_ROWS);
+      }
+      return [i];
+    }
+    case "subagent_tool_start": {
+      const i = parentTool(c, event.parentId);
+      if (i < 0) return [];
+      const item = c.items[i] as Extract<Item, { kind: "tool" }>;
+      (item.children ??= []).push({ id: event.id, name: event.name, input: event.input ?? {}, status: "running" });
+      return [i];
+    }
+    case "subagent_tool_done": {
+      const i = parentTool(c, event.parentId);
+      if (i < 0) return [];
+      const item = c.items[i] as Extract<Item, { kind: "tool" }>;
+      const child = item.children?.find((ch) => ch.id === event.id);
+      if (!child) return [];
+      child.status = event.isError ? "error" : "done";
+      return [i];
+    }
+    case "tool_progress":
+      return updateProgress(c, event.parentId, { description: event.description, toolUses: event.toolUses, seconds: event.seconds });
+    case "permission_request":
+      c.items.push({
+        kind: "permission", id: event.id, tool: event.tool, input: event.input ?? {}, description: event.description,
+        status: "pending", always: event.alwaysLabel,
+      });
+      c.requests.set(event.id, { item: c.items.length - 1, input: event.input ?? {}, suggestions: [], hasAlways: event.alwaysLabel !== undefined, meta: event.meta });
+      c.activity = "permission";
+      return [c.items.length - 1];
+    case "permission_cancel":
+      return cancelPermissions(c, event.id);
+    case "tasks":
+      c.tasks = event.tasks;
+      c.tasksVersion++;
+      return [];
+    case "usage":
+      if (event.contextTokens !== undefined) c.contextTokens = event.contextTokens;
+      if (event.contextWindow !== undefined) c.contextWindow = event.contextWindow;
+      if (event.costUsd !== undefined) c.costUsd = event.costUsd;
+      return [];
+    case "effort":
+      c.effort = event.effort;
+      return [];
+    case "model_label":
+      c.modelLabel = event.label;
+      return [];
+    case "turn_end": {
+      const changed: number[] = cancelPermissions(c);
+      c.pending = Math.max(0, c.pending - 1);
+      c.busy = c.pending > 0;
+      c.activity = c.busy ? "waiting" : null;
+      c.items.forEach((item, i) => {
+        if (item.kind === "text" && item.streaming) { item.streaming = false; changed.push(i); }
+      });
+      c.textBlocks.clear();
+      const interrupted = c.interrupted || event.interrupted === true;
+      c.interrupted = false;
+      c.discarding = false;
+      if (event.isError && !interrupted) {
+        c.items.push({ kind: "error", text: event.errorText ?? "error" });
+        changed.push(c.items.length - 1);
+      }
+      return changed;
+    }
+    case "files_changed":
+      return [];
+  }
+}
+
+export function applyEvents(c: Conversation, events: AgentEvent[]): number[] {
+  const seen = new Set<number>();
+  for (const event of events) for (const i of applyEvent(c, event)) seen.add(i);
+  return [...seen];
 }
 
 export function apply(c: Conversation, msg: any): number[] {
