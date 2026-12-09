@@ -42,7 +42,10 @@ export class AcpTransport {
       this.failPending(new Error(msg));
       if (!this.stopped) this.onExit(null, msg);
     });
-    proc.stdin!.on("error", () => {});
+    proc.stdin!.on("error", (e) => {
+      this.failPending(new Error(`${this.bin} への書込みに失敗しました: ${e.message}`));
+      this.stop();
+    });
     proc.stderr!.setEncoding("utf8");
     proc.stderr!.on("data", (d) => { this.stderr = (this.stderr + d).slice(-4000); });
     proc.stdout!.setEncoding("utf8");
@@ -383,7 +386,9 @@ class AcpAgentSession implements AgentSession {
   private transport: AcpTransport;
   private translator = new AcpEventTranslator();
   private readyPromise: Promise<void> | null = null;
+  private ready = false;
   private promptQueue: Promise<void> = Promise.resolve();
+  private modeQueue: Promise<void> = Promise.resolve();
   private sessionId: string | null = null;
   private agentCapabilities: any = {};
   private availableModes: ModeChoice[] = [];
@@ -395,7 +400,9 @@ class AcpAgentSession implements AgentSession {
   private pendingRpcPermissions = new Set<RpcId>();
   private initError: string | null = null;
   private promptSeq = 0;
-  private cancelledUpTo = 0;
+  private nextPendingSeq = 1;
+  private activePromptSeq: number | null = null;
+  private cancelledSeqs = new Set<number>();
   private waitCancel: (() => void)[] = [];
   private cancelling = false;
   private closed = false;
@@ -422,10 +429,14 @@ class AcpAgentSession implements AgentSession {
 
   start() {
     if (!this.readyPromise) {
-      this.readyPromise = this.initializeSession().catch((e: any) => {
-        this.initError = String(e?.message ?? e);
-        this.transport.stop();
-      });
+      this.readyPromise = this.initializeSession()
+        .catch((e: any) => {
+          this.initError = String(e?.message ?? e);
+          this.transport.stop();
+        })
+        .finally(() => {
+          this.ready = true;
+        });
     }
   }
 
@@ -673,66 +684,73 @@ class AcpAgentSession implements AgentSession {
   }
 
   private async runPrompt(text: string, seq: number) {
-    if (this.closed) return;
-    if (seq <= this.cancelledUpTo) {
-      this.callbacks.onEvent({ type: "turn_end", isError: false, interrupted: true });
-      return;
-    }
-    if (this.readyPromise && !this.sessionId && !this.initError) {
-      await Promise.race([
-        this.readyPromise,
-        new Promise<void>((resolve) => this.waitCancel.push(resolve)),
-      ]);
-    }
-    if (this.closed) return;
-    if (seq <= this.cancelledUpTo) {
-      this.callbacks.onEvent({ type: "turn_end", isError: false, interrupted: true });
-      return;
-    }
-    if (this.initError || !this.sessionId) {
-      this.callbacks.onEvent({ type: "turn_end", isError: true, errorText: this.initError ?? "セッションを開始できませんでした" });
-      return;
-    }
-    this.cancelling = false;
-
-    // ACP では /model や /effort はセッション設定 RPC として適用する
-    const trimmed = text.trim();
-    const modelCmd = trimmed.match(/^\/model\s+(.+)$/);
-    if (modelCmd && this.findConfig("model")) {
-      const ok = await this.applyConfigByCategory("model", modelCmd[1].trim(), false);
-      this.callbacks.onEvent({ type: "turn_end", isError: !ok, errorText: ok ? undefined : `モデル '${modelCmd[1].trim()}' が見つかりません` });
-      return;
-    }
-    const effortCmd = trimmed.match(/^\/effort\s+(.+)$/);
-    if (effortCmd && this.findConfig("thought_level")) {
-      const ok = await this.applyConfigByCategory("thought_level", effortCmd[1].trim(), false);
-      this.callbacks.onEvent({ type: "turn_end", isError: !ok, errorText: ok ? undefined : `effort '${effortCmd[1].trim()}' は選べません` });
-      return;
-    }
-
+    this.activePromptSeq = seq;
     try {
-      const res = await this.transport.request("session/prompt", {
-        sessionId: this.sessionId,
-        prompt: [{ type: "text", text }],
-      });
-      this.cancelling = false;
       if (this.closed) return;
-      for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
-      this.callbacks.onEvent({
-        type: "turn_end",
-        isError: false,
-        interrupted: res?.stopReason === "cancelled",
-      });
-      this.emitStatus();
-    } catch (e: any) {
-      this.cancelling = false;
+      if (this.cancelledSeqs.has(seq)) {
+        this.callbacks.onEvent({ type: "turn_end", isError: false, interrupted: true });
+        return;
+      }
+      if (this.readyPromise && !this.ready) {
+        await Promise.race([
+          this.readyPromise,
+          new Promise<void>((resolve) => this.waitCancel.push(resolve)),
+        ]);
+      }
       if (this.closed) return;
-      for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
-      this.callbacks.onEvent({
-        type: "turn_end",
-        isError: true,
-        errorText: String(e?.message ?? e),
-      });
+      if (this.cancelledSeqs.has(seq)) {
+        this.callbacks.onEvent({ type: "turn_end", isError: false, interrupted: true });
+        return;
+      }
+      if (this.initError || !this.sessionId) {
+        this.callbacks.onEvent({ type: "turn_end", isError: true, errorText: this.initError ?? "セッションを開始できませんでした" });
+        return;
+      }
+      this.cancelling = false;
+
+      // ACP では /model や /effort はセッション設定 RPC として適用する
+      const trimmed = text.trim();
+      const modelCmd = trimmed.match(/^\/model\s+(.+)$/);
+      if (modelCmd && this.findConfig("model")) {
+        const ok = await this.applyConfigByCategory("model", modelCmd[1].trim(), false);
+        this.callbacks.onEvent({ type: "turn_end", isError: !ok, errorText: ok ? undefined : `モデル '${modelCmd[1].trim()}' が見つかりません` });
+        return;
+      }
+      const effortCmd = trimmed.match(/^\/effort\s+(.+)$/);
+      if (effortCmd && this.findConfig("thought_level")) {
+        const ok = await this.applyConfigByCategory("thought_level", effortCmd[1].trim(), false);
+        this.callbacks.onEvent({ type: "turn_end", isError: !ok, errorText: ok ? undefined : `effort '${effortCmd[1].trim()}' は選べません` });
+        return;
+      }
+
+      try {
+        const res = await this.transport.request("session/prompt", {
+          sessionId: this.sessionId,
+          prompt: [{ type: "text", text }],
+        });
+        this.cancelling = false;
+        if (this.closed) return;
+        for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
+        this.callbacks.onEvent({
+          type: "turn_end",
+          isError: false,
+          interrupted: res?.stopReason === "cancelled",
+        });
+        this.emitStatus();
+      } catch (e: any) {
+        this.cancelling = false;
+        if (this.closed) return;
+        for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
+        this.callbacks.onEvent({
+          type: "turn_end",
+          isError: true,
+          errorText: String(e?.message ?? e),
+        });
+      }
+    } finally {
+      this.activePromptSeq = null;
+      this.nextPendingSeq = seq + 1;
+      this.cancelledSeqs.delete(seq);
     }
   }
 
@@ -799,7 +817,9 @@ class AcpAgentSession implements AgentSession {
 
   changeMode(mode?: string) {
     this.start();
-    this.readyPromise?.then(() => {
+    // 連続したモード変更が交錯して未確定の値を prev として保存しないよう直列化する
+    this.modeQueue = this.modeQueue.then(async () => {
+      await this.readyPromise;
       if (this.closed || !this.sessionId) return;
       let next = mode;
       if (!next) {
@@ -809,13 +829,15 @@ class AcpAgentSession implements AgentSession {
         const idx = cur ? ids.indexOf(cur) : -1;
         next = ids[(idx + 1) % ids.length];
       }
-      this.applyMode(next, false);
+      await this.applyMode(next, false);
     });
   }
 
   interrupt() {
     this.cancelling = true;
-    this.cancelledUpTo = this.promptSeq;
+    // 現在実行中または先頭の待機質問だけを取消対象にし、後続に追加された質問は残す
+    const targetSeq = this.activePromptSeq ?? (this.nextPendingSeq <= this.promptSeq ? this.nextPendingSeq : null);
+    if (targetSeq !== null) this.cancelledSeqs.add(targetSeq);
     for (const wake of this.waitCancel.splice(0)) wake();
     // 許可応答を待っているエージェントが session/prompt を終えられるよう、保留中の許可 RPC へ cancelled を返す
     if (this.pendingRpcPermissions.size > 0) {
