@@ -58,6 +58,7 @@ export class AcpTransport {
         if (!line.trim()) continue;
         let msg: any;
         try { msg = JSON.parse(line); } catch { continue; }
+        if (msg === null || typeof msg !== "object") continue;
         this.handleMessage(msg);
       }
     });
