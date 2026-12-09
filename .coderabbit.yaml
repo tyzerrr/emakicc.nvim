@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "ja-JP"
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!web/dist/**"
+    - "!bench/page/dist/**"
+    - "!bun.lock"
+    - "!docs/*.gif"
+    - "!docs/*.mp4"
+    - "!docs/*.png"
+  path_instructions:
+    - path: "**/*.{lua,ts}"
+      instructions: |
+        - コメントは日本語で、原則 WHY のみを書く方針。コードを読めば分かる WHAT のコメントを増やす提案はしないこと。
+        - モックは外部依存（Claude Code の代役 e2e/fake-claude.ts やピンチ補助の代役 e2e/fake-pinch.sh 等）のみとし、内部実装の過度なモック化を勧めないこと。
+    - path: "lua/**/*.lua"
+      instructions: |
+        - Neovim 0.12+ 向け。ウィンドウ設定は他のウィンドウへ漏れないよう nvim_set_option_value(..., { win = win, scope = "local" }) を使う。
+        - Kitty graphics protocol（U=1 プレースホルダ）と tmux の allow-passthrough の扱いに注意して確認すること。
+    - path: "e2e/**/*"
+      instructions: |
+        - テストの検証内容を弱める変更がないか確認すること。固定の sleep に頼りすぎてフレーキーにならないかも見る。
