@@ -162,13 +162,22 @@ function extractToolEdit(content: any): FileEdit | null {
   return null;
 }
 
+type ToolCallState = {
+  title?: string;
+  rawInput?: any;
+  rawOutput?: any;
+  locations?: any;
+  content?: any;
+  edit?: FileEdit | null;
+};
+
 // ACP の session/update 通知をプロバイダ非依存の AgentEvent 列へ変換する
 export class AcpEventTranslator {
   private blockSeq = 0;
   private activeTextBlock: string | null = null;
   private activeUserBlock: string | null = null;
   private seenTools = new Set<string>();
-  private toolEdits = new Map<string, FileEdit>();
+  private toolStates = new Map<string, ToolCallState>();
 
   private closeText(out: AcpTranslatedEvent[]) {
     if (this.activeTextBlock) {
@@ -181,6 +190,7 @@ export class AcpEventTranslator {
     const out: AcpTranslatedEvent[] = [];
     this.closeText(out);
     this.activeUserBlock = null;
+    this.toolStates.clear();
     return out;
   }
 
@@ -240,15 +250,22 @@ export class AcpEventTranslator {
         const id = String(update.toolCallId ?? "");
         if (!id) return out;
         const name = String(update.title || update.kind || "Tool");
-        const input = normalizeToolInput(update.rawInput, update.locations, update.title);
+        const state: ToolCallState = {
+          title: typeof update.title === "string" ? update.title : undefined,
+          rawInput: update.rawInput,
+          rawOutput: update.rawOutput,
+          locations: update.locations,
+          content: update.content,
+          edit: extractToolEdit(update.content),
+        };
+        this.toolStates.set(id, state);
+        const input = normalizeToolInput(state.rawInput, state.locations, state.title);
         this.seenTools.add(id);
         out.push({ event: { type: "tool_start", id, name, input } });
-        const edit = extractToolEdit(update.content);
-        if (edit) this.toolEdits.set(id, edit);
         if (update.status === "completed" || update.status === "failed") {
-          const result = extractToolText(update.content, update.rawOutput);
-          out.push({ event: { type: "tool_result", id, result, isError: update.status === "failed", edit: this.toolEdits.get(id) ?? null } });
-          this.toolEdits.delete(id);
+          const result = extractToolText(state.content, state.rawOutput);
+          out.push({ event: { type: "tool_result", id, result, isError: update.status === "failed", edit: state.edit ?? null } });
+          this.toolStates.delete(id);
           out.push({ event: { type: "files_changed" }, visual: false });
         }
         return out;
@@ -257,20 +274,29 @@ export class AcpEventTranslator {
         this.activeUserBlock = null;
         const id = String(update.toolCallId ?? "");
         if (!id) return out;
+        // ACP v1 では更新で省略されたフィールドは前回値を保持し、配列(content/locations)は指定時に全体置換する
+        const prev = this.toolStates.get(id) ?? {};
+        const state: ToolCallState = {
+          title: update.title !== undefined ? (typeof update.title === "string" ? update.title : undefined) : prev.title,
+          rawInput: update.rawInput !== undefined ? update.rawInput : prev.rawInput,
+          rawOutput: update.rawOutput !== undefined ? update.rawOutput : prev.rawOutput,
+          locations: update.locations !== undefined ? update.locations : prev.locations,
+          content: update.content !== undefined ? update.content : prev.content,
+          edit: update.content !== undefined ? (extractToolEdit(update.content) ?? prev.edit) : prev.edit,
+        };
+        this.toolStates.set(id, state);
         if (!this.seenTools.has(id)) {
           this.closeText(out);
           this.seenTools.add(id);
-          const name = String(update.title || update.kind || "Tool");
-          out.push({ event: { type: "tool_start", id, name, input: normalizeToolInput(update.rawInput, update.locations, update.title) } });
-        } else if (update.rawInput !== undefined || update.locations !== undefined) {
-          out.push({ event: { type: "tool_input", id, input: normalizeToolInput(update.rawInput, update.locations, update.title) }, visual: false });
+          const name = String(state.title || update.kind || "Tool");
+          out.push({ event: { type: "tool_start", id, name, input: normalizeToolInput(state.rawInput, state.locations, state.title) } });
+        } else if (update.rawInput !== undefined || update.locations !== undefined || update.title !== undefined) {
+          out.push({ event: { type: "tool_input", id, input: normalizeToolInput(state.rawInput, state.locations, state.title) }, visual: false });
         }
-        const edit = extractToolEdit(update.content);
-        if (edit) this.toolEdits.set(id, edit);
         if (update.status === "completed" || update.status === "failed") {
-          const result = extractToolText(update.content, update.rawOutput);
-          out.push({ event: { type: "tool_result", id, result, isError: update.status === "failed", edit: this.toolEdits.get(id) ?? null } });
-          this.toolEdits.delete(id);
+          const result = extractToolText(state.content, state.rawOutput);
+          out.push({ event: { type: "tool_result", id, result, isError: update.status === "failed", edit: state.edit ?? null } });
+          this.toolStates.delete(id);
           out.push({ event: { type: "files_changed" }, visual: false });
         }
         return out;
@@ -307,9 +333,21 @@ export type AcpProviderOptions = {
   id: ProviderId;
   defaultCmd: string;
   defaultArgs?: string[];
+  listTimeoutMs?: number;
   // session/new の params に渡すプロバイダ固有の _meta(例: Antigravity の追加システム指示)
   sessionMeta?: (config: ChatConfig, capabilities: any) => Record<string, unknown> | undefined;
 };
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} がタイムアウトしました`)), ms);
+    timer.unref?.();
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
 
 function resolveProviderSettings(config: ChatConfig, id: ProviderId): Record<string, unknown> {
   const entry = config.providers?.[id];
@@ -356,6 +394,9 @@ class AcpAgentSession implements AgentSession {
   private fallbackModels: ModelChoice[] = [];
   private pendingRpcPermissions = new Set<RpcId>();
   private initError: string | null = null;
+  private promptSeq = 0;
+  private cancelledUpTo = 0;
+  private waitCancel: (() => void)[] = [];
   private cancelling = false;
   private closed = false;
 
@@ -544,6 +585,15 @@ class AcpAgentSession implements AgentSession {
     this.callbacks.onStatus({ mode, effort, model, lines: null });
   }
 
+  private applyConfigOptions(options: AcpConfigOption[]) {
+    this.configOptions = options;
+    const syncedMode = this.currentConfigValue("mode");
+    if (syncedMode && syncedMode !== this.currentMode) {
+      this.currentMode = syncedMode;
+      this.callbacks.onEvent({ type: "mode", mode: syncedMode }, false);
+    }
+  }
+
   private onNotification(method: string, params: any) {
     if (this.closed || method !== "session/update") return;
     const update = params?.update;
@@ -565,9 +615,7 @@ class AcpAgentSession implements AgentSession {
     }
     if (update.sessionUpdate === "config_option_update") {
       if (Array.isArray(update.configOptions)) {
-        this.configOptions = update.configOptions;
-        const modeVal = this.currentConfigValue("mode");
-        if (modeVal) this.currentMode = modeVal;
+        this.applyConfigOptions(update.configOptions);
         this.emitCapabilities();
         this.emitStatus();
       }
@@ -619,13 +667,28 @@ class AcpAgentSession implements AgentSession {
   }
 
   prompt(text: string) {
+    const seq = ++this.promptSeq;
     this.start();
-    this.promptQueue = this.promptQueue.then(() => this.runPrompt(text));
+    this.promptQueue = this.promptQueue.then(() => this.runPrompt(text, seq));
   }
 
-  private async runPrompt(text: string) {
-    await this.readyPromise;
+  private async runPrompt(text: string, seq: number) {
     if (this.closed) return;
+    if (seq <= this.cancelledUpTo) {
+      this.callbacks.onEvent({ type: "turn_end", isError: false, interrupted: true });
+      return;
+    }
+    if (this.readyPromise && !this.sessionId && !this.initError) {
+      await Promise.race([
+        this.readyPromise,
+        new Promise<void>((resolve) => this.waitCancel.push(resolve)),
+      ]);
+    }
+    if (this.closed) return;
+    if (seq <= this.cancelledUpTo) {
+      this.callbacks.onEvent({ type: "turn_end", isError: false, interrupted: true });
+      return;
+    }
     if (this.initError || !this.sessionId) {
       this.callbacks.onEvent({ type: "turn_end", isError: true, errorText: this.initError ?? "セッションを開始できませんでした" });
       return;
@@ -689,7 +752,7 @@ class AcpAgentSession implements AgentSession {
         configId: cfg.id,
         value: found.value,
       });
-      if (Array.isArray(res?.configOptions)) this.configOptions = res.configOptions;
+      if (Array.isArray(res?.configOptions)) this.applyConfigOptions(res.configOptions);
       else cfg.currentValue = found.value;
       if (category === "model") this.callbacks.onEvent({ type: "session_info", model: found.value }, false);
       if (category === "thought_level") this.callbacks.onEvent({ type: "effort", effort: found.value }, false);
@@ -719,7 +782,7 @@ class AcpAgentSession implements AgentSession {
       const modeCfg = this.availableModes.length === 0 ? this.findConfig("mode") : undefined;
       if (modeCfg) {
         const res = await this.transport.request("session/set_config_option", { sessionId: this.sessionId, configId: modeCfg.id, value: next });
-        if (Array.isArray(res?.configOptions)) this.configOptions = res.configOptions;
+        if (Array.isArray(res?.configOptions)) this.applyConfigOptions(res.configOptions);
         else modeCfg.currentValue = next;
         this.emitCapabilities();
         this.emitStatus();
@@ -752,6 +815,8 @@ class AcpAgentSession implements AgentSession {
 
   interrupt() {
     this.cancelling = true;
+    this.cancelledUpTo = this.promptSeq;
+    for (const wake of this.waitCancel.splice(0)) wake();
     // 許可応答を待っているエージェントが session/prompt を終えられるよう、保留中の許可 RPC へ cancelled を返す
     if (this.pendingRpcPermissions.size > 0) {
       for (const rpcId of this.pendingRpcPermissions) {
@@ -783,12 +848,27 @@ class AcpAgentSession implements AgentSession {
 
   stop() {
     this.closed = true;
+    for (const wake of this.waitCancel.splice(0)) wake();
     for (const rpcId of this.pendingRpcPermissions) {
       this.transport.respond(rpcId, { outcome: { outcome: "cancelled" } });
     }
     this.pendingRpcPermissions.clear();
     if (this.sessionId && this.agentCapabilities?.sessionCapabilities?.close !== undefined) {
-      this.transport.notify("session/close", { sessionId: this.sessionId });
+      const sid = this.sessionId;
+      this.sessionId = null;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        process.off("exit", finish);
+        this.transport.stop();
+      };
+      const timer = setTimeout(finish, 500);
+      timer.unref?.();
+      process.once("exit", finish);
+      this.transport.request("session/close", { sessionId: sid }).catch(() => {}).finally(finish);
+      return;
     }
     this.transport.stop();
   }
@@ -813,25 +893,49 @@ export class AcpProvider implements AgentProvider {
   async listSessions(config: ChatConfig): Promise<SessionSummary[]> {
     const { cmd, args } = resolveAcpCommand(config, this.opts);
     const transport = new AcpTransport(cmd, args, config.cwd);
+    const deadline = Date.now() + (this.opts.listTimeoutMs ?? 10000);
+    const remaining = () => Math.max(1, deadline - Date.now());
     try {
       transport.start();
-      const initRes = await transport.request("initialize", {
-        protocolVersion: 1,
-        clientCapabilities: {},
-        clientInfo: { name: "emakicc.nvim", version: "0.1.0" },
-      });
+      const initRes = await withTimeout(
+        transport.request("initialize", {
+          protocolVersion: 1,
+          clientCapabilities: {},
+          clientInfo: { name: "emakicc.nvim", version: "0.1.0" },
+        }),
+        remaining(),
+        "ACP initialize",
+      );
       const caps = initRes?.agentCapabilities?.sessionCapabilities ?? initRes?.agentCapabilities?.session_capabilities;
       if (!caps?.list) return [];
-      const res = await transport.request("session/list", { cwd: config.cwd });
-      const items: any[] = Array.isArray(res?.sessions) ? res.sessions : [];
-      return items
-        .filter((s) => typeof s?.sessionId === "string")
-        .map((s) => ({
+
+      const items: any[] = [];
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      for (let page = 0; page < 10; page++) {
+        const res = await withTimeout(
+          transport.request("session/list", { cwd: config.cwd, ...(cursor ? { cursor } : {}) }),
+          remaining(),
+          "ACP session/list",
+        );
+        if (Array.isArray(res?.sessions)) items.push(...res.sessions);
+        const next = typeof res?.nextCursor === "string" && res.nextCursor ? res.nextCursor : undefined;
+        if (!next || seenCursors.has(next)) break;
+        seenCursors.add(next);
+        cursor = next;
+      }
+
+      const byId = new Map<string, SessionSummary>();
+      for (const s of items) {
+        if (typeof s?.sessionId !== "string") continue;
+        byId.set(s.sessionId, {
           id: s.sessionId,
           title: String(s.title || s.sessionId.slice(0, 8)),
           prompts: typeof s.prompts === "number" ? s.prompts : 1,
           updatedAt: typeof s.updatedAt === "string" ? Date.parse(s.updatedAt) || Date.now() : (typeof s.updatedAt === "number" ? s.updatedAt : Date.now()),
-        }))
+        });
+      }
+      return [...byId.values()]
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 30);
     } catch {

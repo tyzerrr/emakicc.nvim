@@ -96,4 +96,31 @@ describe("AcpEventTranslator", () => {
       { kind: "text", text: "前の答え", streaming: false },
     ]);
   });
+
+  test("tool_call_update で省略された rawInput / rawOutput は前回の値を保持する", () => {
+    const tr = new AcpEventTranslator();
+    const c = create();
+    addUser(c, "実行して");
+    const feed = (u: any) => applyEvents(c, tr.translate(u).map((t) => t.event));
+
+    feed({
+      sessionUpdate: "tool_call", toolCallId: "tc-err", title: "Bash", kind: "execute",
+      rawInput: { command: "false" }, rawOutput: "permission denied", status: "in_progress",
+    });
+    // locations のみの更新で以前の command が消えない
+    feed({
+      sessionUpdate: "tool_call_update", toolCallId: "tc-err",
+      locations: [{ path: "/repo/script.sh" }],
+    });
+    // status: failed のみの更新で以前の rawOutput が結果本文として残る
+    feed({
+      sessionUpdate: "tool_call_update", toolCallId: "tc-err", status: "failed",
+    });
+
+    expect(c.items[1]).toMatchObject({
+      kind: "tool", id: "tc-err", status: "error",
+      input: { command: "false", file_path: "/repo/script.sh" },
+      result: "permission denied",
+    });
+  });
 });

@@ -22,8 +22,10 @@ describe("ACP プロバイダ", () => {
       },
       env: {
         FAKE_ACP_LOG: acpLog,
+        FAKE_ACP_PAGE_SIZE: "1",
         FAKE_ACP_SESSIONS: JSON.stringify([
           { sessionId: "acp-s1", title: "過去のACP会話", prompts: 2, updatedAt: "2026-12-01T00:00:00Z" },
+          { sessionId: "acp-s2", title: "2ページ目のACP会話", prompts: 1, updatedAt: "2026-11-01T00:00:00Z" },
         ]),
       },
     });
@@ -143,12 +145,15 @@ describe("ACP プロバイダ", () => {
     h.send({ type: "interrupt", tab, restore: false });
     await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "中断完了");
     expect(h.messages.slice(from).some((m) => m.type === "permission" && m.tab === tab && m.count === 0)).toBe(true);
+    await h.idle(tab);
+    expect((await h.items()).at(-1)?.text).toBe("許可結果: cancelled");
   });
 
-  test("sessions.list と session/load による過去会話の再生後、続けて質問しても古い応答に連結されない", async () => {
+  test("sessions.list(ページング) と session/load による過去会話の再生後、続けて質問しても古い応答に連結されない", async () => {
     const list = await h.call({ type: "sessions.list", provider: "acp" });
-    expect(list).toHaveLength(1);
+    expect(list).toHaveLength(2);
     expect(list[0]).toMatchObject({ id: "acp-s1", title: "過去のACP会話", prompts: 2 });
+    expect(list[1]).toMatchObject({ id: "acp-s2", title: "2ページ目のACP会話", prompts: 1 });
 
     const tab = await h.tab({ provider: "acp", resume: "acp-s1" });
     await h.until(async () => (await h.items()).length === 2, "過去の会話の再生");

@@ -228,8 +228,16 @@ process.stdin.on("data", (chunk) => {
         },
       });
     } else if (method === "session/list") {
-      const preset = process.env.FAKE_ACP_SESSIONS ? JSON.parse(process.env.FAKE_ACP_SESSIONS) : [];
-      send({ jsonrpc: "2.0", id, result: { sessions: preset } });
+      const preset: any[] = process.env.FAKE_ACP_SESSIONS ? JSON.parse(process.env.FAKE_ACP_SESSIONS) : [];
+      const pageSize = Number(process.env.FAKE_ACP_PAGE_SIZE || 0);
+      if (pageSize > 0) {
+        const offset = Number(params?.cursor || 0);
+        const slice = preset.slice(offset, offset + pageSize);
+        const nextCursor = offset + pageSize < preset.length ? String(offset + pageSize) : undefined;
+        send({ jsonrpc: "2.0", id, result: { sessions: slice, ...(nextCursor ? { nextCursor } : {}) } });
+      } else {
+        send({ jsonrpc: "2.0", id, result: { sessions: preset } });
+      }
     } else if (method === "session/set_mode") {
       const modeId = params?.modeId;
       if (!MODES.some((m) => m.id === modeId)) {
@@ -256,6 +264,7 @@ process.stdin.on("data", (chunk) => {
       log({ event: "cancel", sessionId: params?.sessionId });
     } else if (method === "session/close") {
       log({ event: "close", sessionId: params?.sessionId });
+      if (id !== undefined) send({ jsonrpc: "2.0", id, result: {} });
     }
   }
 });
