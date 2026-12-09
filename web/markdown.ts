@@ -37,10 +37,11 @@ function stripTrailingEntity(url: string, end: number): number {
   return i < end - 2 && url[i] === "&" ? i : end;
 }
 
-// ホストだけで一致が止まった直後に国際化ドメインの続き(例: sub.日本語.jp, bücher.example.com, cafe\u0301.fr)が
-// ある場合、手前の ASCII 部分だけを別ホストへのリンクにしない。
-function isSplitIdn(host: string, rest: string): boolean {
-  if (/^\p{M}/u.test(rest)) return true;
+// ホストだけで一致が止まった直後に国際化ドメインやパーセント符号化ホストの続き
+// (例: sub.日本語.jp, bücher.example.com, cafe\u0301.fr, exam%70le.org)がある場合、
+// 手前の ASCII 部分だけを別ホストへのリンクにしない。
+function isTruncatedHost(host: string, rest: string): boolean {
+  if (/^(?:\p{M}|%[0-9a-fA-F]{2})/u.test(rest)) return true;
   if (host.endsWith(".") && /^[\p{L}\p{N}]/u.test(rest)) return true;
   if (!host.includes(".") && /^[\p{L}\p{N}\p{M}-]+\.[\p{L}\p{N}]/u.test(rest)) return true;
   return /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}][\p{L}\p{N}\p{M}-]*\.[\p{L}\p{N}]/u.test(rest);
@@ -95,7 +96,21 @@ export const markdown = new Marked({
       const prefix = cap[1] ?? cap[3] ?? "";
       const host = cap[2] ?? cap[4] ?? "";
       const suffix = cap[5] ?? "";
-      if (!suffix && isSplitIdn(host, src.slice(cap[0].length))) return undefined;
+      const rest = src.slice(cap[0].length);
+      // www.user@example.com のように @ が続く場合は、www. を URL として途中で切らずメールとして扱う
+      if (cap[3] && !suffix && rest.startsWith("@")) {
+        const email = /^[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])/.exec(src);
+        if (!email) return undefined;
+        return {
+          type: "link",
+          raw: email[0],
+          text: email[0],
+          href: "mailto:" + email[0],
+          autolink: true,
+          tokens: [{ type: "text", raw: email[0], text: email[0] }],
+        };
+      }
+      if (!suffix && isTruncatedHost(host, rest)) return undefined;
       const authority = cap[0].slice(0, cap[0].length - suffix.length);
       const text = trimBareUrl(authority, suffix, prefix.length);
       if (text.length <= prefix.length) return undefined;

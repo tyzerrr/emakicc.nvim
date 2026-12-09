@@ -114,7 +114,7 @@ describe("会話の markdown の URL 解析", () => {
     ]);
   });
 
-  test("国際化ドメインの途中で ASCII 部分だけを別ホストへのリンクにしない", () => {
+  test("国際化ドメインやパーセント符号化ホストの途中で ASCII 部分だけを別ホストへのリンクにしない", () => {
     for (const text of [
       "https://sub.日本語.jp/path",
       "https://bücher.example.com/docs",
@@ -124,6 +124,7 @@ describe("会話の markdown の URL 解析", () => {
       "https://a.cafe\u0301.fr/menu",
       "https://foo日本語.com/docs",
       "https://example.co.日本語",
+      "https://exam%70le.org/docs",
     ]) {
       expect(links(text)).toEqual([]);
     }
@@ -161,6 +162,9 @@ describe("会話の markdown の URL 解析", () => {
     ]);
     expect(links("user@example.com（連絡先）")).toEqual([
       { href: "mailto:user@example.com", label: "user@example.com" },
+    ]);
+    expect(links("www.user@example.com（連絡先）")).toEqual([
+      { href: "mailto:www.user@example.com", label: "www.user@example.com" },
     ]);
     expect(links("[PR][1]\n\n[1]: https://github.com/org/repo/pull/123")).toEqual([
       { href: "https://github.com/org/repo/pull/123", label: "PR" },
