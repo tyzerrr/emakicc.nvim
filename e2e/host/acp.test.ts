@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLEAN, killStrays, ROOT, startHost, type Host } from "./harness";
 
@@ -8,13 +10,18 @@ const FAKE_ACP = join(ROOT, "e2e/fake-acp.ts");
 
 describe("ACP プロバイダ", () => {
   let h: Host;
+  let logDir: string;
+  let acpLog: string;
   beforeAll(async () => {
+    logDir = mkdtempSync(join(tmpdir(), "emakicc-acp-e2e-"));
+    acpLog = join(logDir, "acp.log");
     h = await startHost({
       chat: {
         provider: "acp",
         providers: { acp: { cmd: FAKE_ACP, args: [] } },
       },
       env: {
+        FAKE_ACP_LOG: acpLog,
         FAKE_ACP_SESSIONS: JSON.stringify([
           { sessionId: "acp-s1", title: "過去のACP会話", prompts: 2, updatedAt: "2026-12-01T00:00:00Z" },
         ]),
@@ -22,7 +29,11 @@ describe("ACP プロバイダ", () => {
     });
     await h.open();
   });
-  afterAll(async () => { expect(await h.stop()).toEqual(CLEAN); });
+  afterAll(async () => {
+    try { expect(await h.stop()).toEqual(CLEAN); } finally { rmSync(logDir, { recursive: true, force: true }); }
+  });
+
+  const readAcpLog = () => (existsSync(acpLog) ? readFileSync(acpLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 
   const lastStatus = (tab: string) => h.messages.filter((m) => m.type === "status" && m.tab === tab).at(-1);
   const lastCommands = (tab: string) => h.messages.filter((m) => m.type === "commands" && m.tab === tab).at(-1);
@@ -111,17 +122,30 @@ describe("ACP プロバイダ", () => {
   test("中断(session/cancel)で応答を止め、出力前なら質問を会話から取り戻せる", async () => {
     const tab = await h.tab({ provider: "acp" });
     const from = h.messages.length;
+    const cancelBefore = readAcpLog().filter((e) => e.event === "cancel").length;
     h.send({ type: "prompt", tab, text: "scenario:late" });
-    await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === true), "応答待ち");
+    await h.until(() => readAcpLog().some((e) => e.event === "prompt" && e.text === "scenario:late"), "プロンプト受信");
 
     h.send({ type: "interrupt", tab, restore: true });
     await h.until(() => h.messages.slice(from).some((m) => m.type === "restore" && m.tab === tab && m.removed === true), "質問の取り戻し");
     await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "中断完了");
 
     expect(await h.items()).toEqual([]);
+    expect(readAcpLog().filter((e) => e.event === "cancel").length).toBeGreaterThan(cancelBefore);
   });
 
-  test("sessions.list と session/load による過去会話の再生ができる", async () => {
+  test("許可待ち中に中断すると、保留中の許可 RPC へ cancelled を返してターンを終えられる", async () => {
+    const tab = await h.tab({ provider: "acp" });
+    const from = h.messages.length;
+    h.send({ type: "prompt", tab, text: "scenario:permission" });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "permission" && m.tab === tab && m.count === 1), "許可待ち");
+
+    h.send({ type: "interrupt", tab, restore: false });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "中断完了");
+    expect(h.messages.slice(from).some((m) => m.type === "permission" && m.tab === tab && m.count === 0)).toBe(true);
+  });
+
+  test("sessions.list と session/load による過去会話の再生後、続けて質問しても古い応答に連結されない", async () => {
     const list = await h.call({ type: "sessions.list", provider: "acp" });
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ id: "acp-s1", title: "過去のACP会話", prompts: 2 });
@@ -132,5 +156,22 @@ describe("ACP プロバイダ", () => {
       { cls: "item user", text: "再開前の質問" },
       { cls: "item text", text: "再開前の答え" },
     ]);
+
+    await h.ask(tab, "続きの質問");
+    expect(await h.items()).toEqual([
+      { cls: "item user", text: "再開前の質問" },
+      { cls: "item text", text: "再開前の答え" },
+      { cls: "item user", text: "続きの質問" },
+      { cls: "item text", text: "acpこたえ: 続きの質問" },
+    ]);
+  });
+
+  test("分岐(fork)非対応の ACP エージェントで fork を頼むとエラーで終わり、元セッションを上書きしない", async () => {
+    const tab = await h.tab({ provider: "acp", resume: "acp-s1", fork: true });
+    await h.ask(tab, "分岐テスト");
+
+    const items = await h.items();
+    expect(items.map((i) => i.cls)).toEqual(["item user", "item error"]);
+    expect(items[1].text).toContain("分岐");
   });
 });

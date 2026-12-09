@@ -19,6 +19,7 @@ export class AcpTransport {
   private pending = new Map<RpcId, PendingRpc>();
   private buf = "";
   private stderr = "";
+  private stopped = false;
   onNotification: (method: string, params: any) => void = () => {};
   onRequest: (id: RpcId, method: string, params: any) => void = () => {};
   onExit: (code: number | null, stderr: string) => void = () => {};
@@ -28,6 +29,7 @@ export class AcpTransport {
 
   start() {
     if (this.proc) return;
+    this.stopped = false;
     const proc = spawn(this.bin, this.args, {
       cwd: this.cwd,
       stdio: ["pipe", "pipe", "pipe"],
@@ -38,7 +40,7 @@ export class AcpTransport {
       if (this.proc === proc) this.proc = null;
       const msg = `${this.bin} を起動できません: ${e.message}`;
       this.failPending(new Error(msg));
-      this.onExit(null, msg);
+      if (!this.stopped) this.onExit(null, msg);
     });
     proc.stdin!.on("error", () => {});
     proc.stderr!.setEncoding("utf8");
@@ -60,7 +62,7 @@ export class AcpTransport {
       if (this.proc === proc) this.proc = null;
       const reason = code === null ? this.stderr : `${this.bin} が終了しました (code ${code})\n${this.stderr}`;
       this.failPending(new Error(reason.trim() || `${this.bin} が終了しました`));
-      this.onExit(code, reason.trim());
+      if (!this.stopped) this.onExit(code, reason.trim());
     });
     this.onSpawn();
   }
@@ -111,6 +113,7 @@ export class AcpTransport {
   }
 
   stop() {
+    this.stopped = true;
     this.failPending(new Error("stopped"));
     this.proc?.kill();
     this.proc = null;
@@ -352,6 +355,8 @@ class AcpAgentSession implements AgentSession {
   private fallbackModel: string | null = null;
   private fallbackModels: ModelChoice[] = [];
   private pendingRpcPermissions = new Set<RpcId>();
+  private initError: string | null = null;
+  private cancelling = false;
   private closed = false;
 
   constructor(
@@ -367,15 +372,18 @@ class AcpAgentSession implements AgentSession {
     this.transport.onSpawn = () => this.callbacks.onSpawn();
     this.transport.onNotification = (method, params) => this.onNotification(method, params);
     this.transport.onRequest = (id, method, params) => this.onRequest(id, method, params);
-    this.transport.onExit = (code, stderr) => {
-      if (!this.closed) this.callbacks.onExit(code, stderr);
+    this.transport.onExit = (_code, stderr) => {
+      if (this.closed) return;
+      if (!this.initError && stderr) this.initError = stderr;
+      this.sessionId = null;
     };
   }
 
   start() {
     if (!this.readyPromise) {
       this.readyPromise = this.initializeSession().catch((e: any) => {
-        if (!this.closed) this.callbacks.onExit(null, String(e?.message ?? e));
+        this.initError = String(e?.message ?? e);
+        this.transport.stop();
       });
     }
   }
@@ -393,14 +401,36 @@ class AcpAgentSession implements AgentSession {
 
     const meta = this.opts.sessionMeta?.(this.config, this.agentCapabilities);
     let sessionRes: any;
-    const canLoad = this.agentCapabilities?.loadSession === true || this.agentCapabilities?.load_session === true;
-    if (this.spec.resume && canLoad) {
-      sessionRes = await this.transport.request("session/load", {
-        sessionId: this.spec.resume,
-        cwd: this.config.cwd,
-        mcpServers: [],
-      });
-      this.sessionId = sessionRes?.sessionId ?? this.spec.resume;
+    const caps = this.agentCapabilities?.sessionCapabilities ?? this.agentCapabilities?.session_capabilities ?? {};
+    const canLoad = this.agentCapabilities?.loadSession === true || this.agentCapabilities?.load_session === true || !!caps.load;
+    if (this.spec.resume) {
+      if (this.spec.fork) {
+        if (!caps.fork) throw new Error("このプロバイダはセッションの分岐(fork)に対応していません");
+        sessionRes = await this.transport.request("session/fork", {
+          sessionId: this.spec.resume,
+          cwd: this.config.cwd,
+          mcpServers: [],
+        });
+        this.sessionId = sessionRes?.sessionId ?? null;
+      } else if (canLoad) {
+        sessionRes = await this.transport.request("session/load", {
+          sessionId: this.spec.resume,
+          cwd: this.config.cwd,
+          mcpServers: [],
+        });
+        this.sessionId = sessionRes?.sessionId ?? this.spec.resume;
+        // 履歴再生で開いたままのブロックを閉じ、次の質問への応答が古い発言へ連結されないようにする
+        for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
+      } else if (caps.resume) {
+        sessionRes = await this.transport.request("session/resume", {
+          sessionId: this.spec.resume,
+          cwd: this.config.cwd,
+          mcpServers: [],
+        });
+        this.sessionId = sessionRes?.sessionId ?? this.spec.resume;
+      } else {
+        throw new Error("このプロバイダはセッションの再開に対応していません");
+      }
     } else {
       sessionRes = await this.transport.request("session/new", {
         cwd: this.config.cwd,
@@ -417,7 +447,8 @@ class AcpAgentSession implements AgentSession {
     const wantedModel = (typeof providerCfg.model === "string" ? providerCfg.model : undefined) ?? this.config.model;
     const wantedEffort = (typeof providerCfg.effort === "string" ? providerCfg.effort : undefined) ?? this.config.effort;
 
-    if (wantedMode && wantedMode !== this.currentMode && this.sessionId) {
+    const curMode = this.currentMode ?? this.currentConfigValue("mode");
+    if (wantedMode && wantedMode !== curMode && this.sessionId) {
       await this.applyMode(wantedMode, true);
     }
     if (wantedModel && this.sessionId) {
@@ -481,9 +512,10 @@ class AcpAgentSession implements AgentSession {
     const effortCfg = this.findConfig("thought_level");
     const modeCfg = this.findConfig("mode");
 
+    // 切り替え手段(configOptions)があるモデルだけを補完候補・/model として公開する
     const models: ModelChoice[] = modelCfg
       ? flattenOptions(modelCfg.options).map((o) => ({ value: o.value, displayName: o.name, description: o.description ?? "" }))
-      : this.fallbackModels;
+      : [];
     const efforts: EffortChoice[] | undefined = effortCfg
       ? flattenOptions(effortCfg.options)
       : undefined;
@@ -558,9 +590,14 @@ class AcpAgentSession implements AgentSession {
       this.transport.respondError(id, -32601, `Method not found: ${method}`);
       return;
     }
+    if (this.cancelling) {
+      this.transport.respond(id, { outcome: { outcome: "cancelled" } });
+      return;
+    }
     const tc = params?.toolCall ?? {};
     const options: any[] = Array.isArray(params?.options) ? params.options : [];
-    const allow = options.find((o) => o?.kind === "allow_once") ?? options.find((o) => o?.kind === "allow_always");
+    // 1回だけの許可(allow_once)に永続許可(allow_always)をフォールバックしない
+    const allow = options.find((o) => o?.kind === "allow_once");
     const always = options.find((o) => o?.kind === "allow_always");
     const deny = options.find((o) => o?.kind === "reject_once") ?? options.find((o) => o?.kind === "reject_always");
     const meta: AcpPermissionMeta = {
@@ -588,7 +625,12 @@ class AcpAgentSession implements AgentSession {
 
   private async runPrompt(text: string) {
     await this.readyPromise;
-    if (this.closed || !this.sessionId) return;
+    if (this.closed) return;
+    if (this.initError || !this.sessionId) {
+      this.callbacks.onEvent({ type: "turn_end", isError: true, errorText: this.initError ?? "セッションを開始できませんでした" });
+      return;
+    }
+    this.cancelling = false;
 
     // ACP では /model や /effort はセッション設定 RPC として適用する
     const trimmed = text.trim();
@@ -610,6 +652,7 @@ class AcpAgentSession implements AgentSession {
         sessionId: this.sessionId,
         prompt: [{ type: "text", text }],
       });
+      this.cancelling = false;
       if (this.closed) return;
       for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
       this.callbacks.onEvent({
@@ -619,6 +662,7 @@ class AcpAgentSession implements AgentSession {
       });
       this.emitStatus();
     } catch (e: any) {
+      this.cancelling = false;
       if (this.closed) return;
       for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
       this.callbacks.onEvent({
@@ -659,14 +703,29 @@ class AcpAgentSession implements AgentSession {
     }
   }
 
+  private effectiveModes(): ModeChoice[] {
+    if (this.availableModes.length > 0) return this.availableModes;
+    const modeCfg = this.findConfig("mode");
+    return modeCfg ? flattenOptions(modeCfg.options).map((o) => ({ id: o.value, name: o.name, description: o.description })) : [];
+  }
+
   private async applyMode(next: string, silent: boolean) {
     if (!this.sessionId) return;
-    const prev = this.currentMode;
+    const prev = this.currentMode ?? this.currentConfigValue("mode");
     this.currentMode = next;
     this.callbacks.onEvent({ type: "mode", mode: next }, false);
     this.emitStatus();
     try {
-      await this.transport.request("session/set_mode", { sessionId: this.sessionId, modeId: next });
+      const modeCfg = this.availableModes.length === 0 ? this.findConfig("mode") : undefined;
+      if (modeCfg) {
+        const res = await this.transport.request("session/set_config_option", { sessionId: this.sessionId, configId: modeCfg.id, value: next });
+        if (Array.isArray(res?.configOptions)) this.configOptions = res.configOptions;
+        else modeCfg.currentValue = next;
+        this.emitCapabilities();
+        this.emitStatus();
+      } else {
+        await this.transport.request("session/set_mode", { sessionId: this.sessionId, modeId: next });
+      }
     } catch (e: any) {
       this.currentMode = prev;
       if (prev) this.callbacks.onEvent({ type: "mode", mode: prev }, false);
@@ -681,9 +740,10 @@ class AcpAgentSession implements AgentSession {
       if (this.closed || !this.sessionId) return;
       let next = mode;
       if (!next) {
-        const ids = this.availableModes.map((m) => m.id);
+        const ids = this.effectiveModes().map((m) => m.id);
         if (ids.length === 0) return;
-        const idx = this.currentMode ? ids.indexOf(this.currentMode) : -1;
+        const cur = this.currentMode ?? this.currentConfigValue("mode");
+        const idx = cur ? ids.indexOf(cur) : -1;
         next = ids[(idx + 1) % ids.length];
       }
       this.applyMode(next, false);
@@ -691,6 +751,15 @@ class AcpAgentSession implements AgentSession {
   }
 
   interrupt() {
+    this.cancelling = true;
+    // 許可応答を待っているエージェントが session/prompt を終えられるよう、保留中の許可 RPC へ cancelled を返す
+    if (this.pendingRpcPermissions.size > 0) {
+      for (const rpcId of this.pendingRpcPermissions) {
+        this.transport.respond(rpcId, { outcome: { outcome: "cancelled" } });
+      }
+      this.pendingRpcPermissions.clear();
+      this.callbacks.onEvent({ type: "permission_cancel" });
+    }
     if (this.sessionId) this.transport.notify("session/cancel", { sessionId: this.sessionId });
   }
 

@@ -64,8 +64,19 @@ export function diffFromTexts(path: string, before: string | null | undefined, a
     };
   }
   if (prev === after) return null;
-  const a = splitLines(prev).lines;
-  const b = splitLines(after).lines;
+  const splitA = splitLines(prev);
+  const splitB = splitLines(after);
+  const a = splitA.lines;
+  const b = splitB.lines;
+  // 行の中身は同じで末尾改行の有無だけが変わった場合も、編集として保持する
+  if (a.length === b.length && a.every((l, i) => l === b[i]) && splitA.eol !== splitB.eol && a.length > 0) {
+    const last = a.length;
+    const line = a[last - 1];
+    const lines = splitA.eol
+      ? ["-" + line, "+" + line, "\\ No newline at end of file"]
+      : ["-" + line, "\\ No newline at end of file", "+" + line];
+    return { path, before: prev, after, hunks: [{ oldStart: last, oldLines: 1, newStart: last, newLines: 1, lines }] };
+  }
   // 行数が大きすぎると LCS 表(O(N*M))が重くなるので、前後の一致行を先に削る
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;

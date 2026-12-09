@@ -16,6 +16,7 @@ let currentEffort = "high";
 let rpcSeq = 100;
 const pendingClientRequests = new Map<number, (result: any) => void>();
 const cancelled = new Set<string>();
+const cancelWaiters = new Map<string, () => void>();
 const sessions = new Map<string, { id: string; title: string; history: { role: "user" | "agent"; text: string }[]; updatedAt: number }>();
 
 const MODELS = [
@@ -138,15 +139,12 @@ async function handlePrompt(id: number | string, params: any) {
   }
 
   if (text === "scenario:late") {
-    // 応答が出る前に中断されても、少し待ってからキャンセルで返す
-    await sleep(300);
-    if (cancelled.has(sessionId)) {
-      update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "遅れて届いた文" } });
-      send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
-      return;
+    // 固定の sleep に頼らず、session/cancel の到着を待ってから遅れたチャンクとキャンセル応答を返す
+    if (!cancelled.has(sessionId)) {
+      await new Promise<void>((resolve) => { cancelWaiters.set(sessionId, resolve); });
     }
-    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "間に合った" } });
-    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "遅れて届いた文" } });
+    send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
     return;
   }
 
@@ -251,7 +249,10 @@ process.stdin.on("data", (chunk) => {
     } else if (method === "session/prompt") {
       handlePrompt(id, params);
     } else if (method === "session/cancel") {
-      cancelled.add(String(params?.sessionId ?? ""));
+      const sid = String(params?.sessionId ?? "");
+      cancelled.add(sid);
+      cancelWaiters.get(sid)?.();
+      cancelWaiters.delete(sid);
       log({ event: "cancel", sessionId: params?.sessionId });
     } else if (method === "session/close") {
       log({ event: "close", sessionId: params?.sessionId });

@@ -138,4 +138,12 @@ describe("前後の全文から差分を作る(diffFromTexts)", () => {
   test("前後が同じなら null を返す", () => {
     expect(diffFromTexts("/repo/same.txt", "a\nb\n", "a\nb\n")).toBeNull();
   });
+
+  test("末尾改行の有無だけが変わった場合も差分として保持する", () => {
+    const edit = diffFromTexts("/repo/eol.txt", "a\n", "a")!;
+    expect(edit).not.toBeNull();
+    expect(edit.before).toBe("a\n");
+    expect(edit.after).toBe("a");
+    expect(edit.hunks).toEqual([{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+a", "\\ No newline at end of file"] }]);
+  });
 });
