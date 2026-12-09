@@ -2,7 +2,7 @@
 // JSON-RPC 2.0 (NDJSON over stdio) で ACP サーバーと通信し、emakicc 共通の AgentEvent へ変換する。
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Command, ModelChoice } from "../commands";
-import type { Conversation, Decision, Task } from "../conversation";
+import { applyEvents, create as createConversation, type Conversation, type Decision, type Task } from "../conversation";
 import { diffFromTexts, type FileEdit } from "../diff";
 import type {
   AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig,
@@ -285,7 +285,7 @@ export class AcpEventTranslator {
           rawOutput: update.rawOutput !== undefined ? update.rawOutput : prev.rawOutput,
           locations: update.locations !== undefined ? update.locations : prev.locations,
           content: update.content !== undefined ? update.content : prev.content,
-          edit: update.content !== undefined ? (extractToolEdit(update.content) ?? prev.edit) : prev.edit,
+          edit: update.content !== undefined ? extractToolEdit(update.content) : prev.edit,
         };
         this.toolStates.set(id, state);
         if (!this.seenTools.has(id)) {
@@ -404,6 +404,8 @@ class AcpAgentSession implements AgentSession {
   private activePromptSeq: number | null = null;
   private cancelledSeqs = new Set<number>();
   private waitCancel: (() => void)[] = [];
+  private loadingHistory = false;
+  private historyBuffer: AgentEvent[] = [];
   private cancelling = false;
   private closed = false;
 
@@ -465,14 +467,28 @@ class AcpAgentSession implements AgentSession {
         });
         this.sessionId = sessionRes?.sessionId ?? null;
       } else if (canLoad) {
-        sessionRes = await this.transport.request("session/load", {
-          sessionId: this.spec.resume,
-          cwd: this.config.cwd,
-          mcpServers: [],
-        });
+        this.loadingHistory = true;
+        this.historyBuffer = [];
+        try {
+          sessionRes = await this.transport.request("session/load", {
+            sessionId: this.spec.resume,
+            cwd: this.config.cwd,
+            mcpServers: [],
+          });
+        } finally {
+          this.loadingHistory = false;
+        }
         this.sessionId = sessionRes?.sessionId ?? this.spec.resume;
-        // 履歴再生で開いたままのブロックを閉じ、次の質問への応答が古い発言へ連結されないようにする
-        for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
+        // 再生した履歴は、prewarm: false 等で先に届いた新規質問より前へまとめて差し込む
+        const replay = [...this.historyBuffer, ...this.translator.finishTurn().map((t) => t.event)];
+        this.historyBuffer = [];
+        if (!this.closed && replay.length > 0) {
+          const hist = createConversation();
+          applyEvents(hist, replay);
+          if (hist.items.length > 0 || hist.tasks.length > 0) {
+            this.callbacks.onEvent({ type: "history_prepend", items: hist.items, edits: hist.edits, tasks: hist.tasks }, false);
+          }
+        }
       } else if (caps.resume) {
         sessionRes = await this.transport.request("session/resume", {
           sessionId: this.spec.resume,
@@ -638,6 +654,12 @@ class AcpAgentSession implements AgentSession {
       this.emitStatus();
       return;
     }
+    if (this.loadingHistory) {
+      for (const item of this.translator.translate(update, false)) {
+        if (item.event.type !== "files_changed") this.historyBuffer.push(item.event);
+      }
+      return;
+    }
     for (const item of this.translator.translate(update, this.conversation.discarding)) {
       this.callbacks.onEvent(item.event, item.visual);
     }
@@ -679,11 +701,12 @@ class AcpAgentSession implements AgentSession {
 
   prompt(text: string) {
     const seq = ++this.promptSeq;
+    const priorMode = this.modeQueue;
     this.start();
-    this.promptQueue = this.promptQueue.then(() => this.runPrompt(text, seq));
+    this.promptQueue = this.promptQueue.then(() => this.runPrompt(text, seq, priorMode));
   }
 
-  private async runPrompt(text: string, seq: number) {
+  private async runPrompt(text: string, seq: number, priorMode: Promise<void>) {
     this.activePromptSeq = seq;
     try {
       if (this.closed) return;
@@ -691,9 +714,11 @@ class AcpAgentSession implements AgentSession {
         this.callbacks.onEvent({ type: "turn_end", isError: false, interrupted: true });
         return;
       }
-      if (this.readyPromise && !this.ready) {
+      let modeDone = false;
+      const modeWait = priorMode.finally(() => { modeDone = true; });
+      while (!this.closed && !this.cancelledSeqs.has(seq) && ((!this.ready && this.readyPromise) || !modeDone)) {
         await Promise.race([
-          this.readyPromise,
+          Promise.all([this.readyPromise, modeWait]),
           new Promise<void>((resolve) => this.waitCancel.push(resolve)),
         ]);
       }

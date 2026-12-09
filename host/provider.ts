@@ -1,7 +1,7 @@
 // 複数のコーディングエージェント(Claude Code・Antigravity/ACP など)を同じ流れで扱うための共通の型と登録表。
 // プロバイダごとの通信形式や状態取得の違いは host/providers/ 配下に閉じ込め、host/main.ts はここだけを見る。
 import type { Command, ModelChoice } from "./commands";
-import type { Conversation, Decision, Task } from "./conversation";
+import type { Conversation, Decision, Item, Task } from "./conversation";
 import type { FileEdit } from "./diff";
 import type { Segment } from "./status";
 
@@ -32,6 +32,7 @@ export type AgentEvent =
   | { type: "mode"; mode: string }
   | { type: "notice"; text: string }
   | { type: "user_replay"; text: string; blockId?: string }
+  | { type: "history_prepend"; items: Item[]; edits?: Map<string, FileEdit>; tasks?: Task[] }
   | { type: "thinking" }
   | { type: "text_delta"; text: string; blockId?: string }
   | { type: "text_done"; blockId?: string }

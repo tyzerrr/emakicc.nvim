@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addUser, applyEvents, create } from "../conversation";
+import { addUser, applyEvent, applyEvents, create, interrupt } from "../conversation";
 import { AcpEventTranslator, resolveAcpCommand } from "./acp";
 
 describe("resolveAcpCommand", () => {
@@ -122,5 +122,48 @@ describe("AcpEventTranslator", () => {
       input: { command: "false", file_path: "/repo/script.sh" },
       result: "permission denied",
     });
+  });
+
+  test("tool_call_update で content が明示置換された場合は古い差分を除去する", () => {
+    const tr = new AcpEventTranslator();
+    const c = create();
+    addUser(c, "編集");
+    const feed = (u: any) => applyEvents(c, tr.translate(u).map((t) => t.event));
+
+    feed({
+      sessionUpdate: "tool_call", toolCallId: "tc-clear", title: "Edit", kind: "edit", status: "in_progress",
+      content: [{ type: "diff", path: "a.ts", oldText: "1\n", newText: "2\n" }],
+    });
+    feed({
+      sessionUpdate: "tool_call_update", toolCallId: "tc-clear", status: "completed",
+      content: [],
+    });
+
+    expect(c.edits.has("tc-clear")).toBe(false);
+    expect((c.items[1] as any).diff).toBeUndefined();
+  });
+
+  test("history_prepend は送信済みの新規質問より前に履歴を差し込み、中断で新規質問を取り戻せる", () => {
+    const c = create();
+    addUser(c, "新しい質問");
+    const idx = applyEvent(c, {
+      type: "history_prepend",
+      items: [
+        { kind: "user", text: "過去の質問" },
+        { kind: "text", text: "過去の答え", streaming: false },
+      ],
+    });
+
+    expect(idx).toEqual([0, 1, 2]);
+    expect(c.items).toEqual([
+      { kind: "user", text: "過去の質問" },
+      { kind: "text", text: "過去の答え", streaming: false },
+      { kind: "user", text: "新しい質問" },
+    ]);
+    expect(interrupt(c, true)).toEqual({ text: "新しい質問", removed: true });
+    expect(c.items).toEqual([
+      { kind: "user", text: "過去の質問" },
+      { kind: "text", text: "過去の答え", streaming: false },
+    ]);
   });
 });

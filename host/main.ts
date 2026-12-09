@@ -178,7 +178,7 @@ function onAgentEvent(s: Session, event: AgentEvent, visual = true) {
   if (s.closed) return;
   const t = now();
   const currentTurn = s.turn;
-  if (currentTurn && !currentTurn.resultAt) {
+  if (currentTurn && !currentTurn.resultAt && event.type !== "history_prepend") {
     currentTurn.firstEventAt ??= t;
     if (event.type === "text_delta" && event.text) currentTurn.firstTextAt ??= t;
     if (event.type === "turn_end") {
