@@ -125,6 +125,8 @@ describe("会話の markdown の URL 解析", () => {
       "https://foo日本語.com/docs",
       "https://example.co.日本語",
       "https://exam%70le.org/docs",
+      "https://user@例え.jp/docs",
+      "https://foo+bar.example/docs",
     ]) {
       expect(links(text)).toEqual([]);
     }
