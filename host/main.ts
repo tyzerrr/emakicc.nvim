@@ -8,6 +8,7 @@ import { addUser, applyEvent, create, fail, interrupt, pendingPermissions, permi
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 import { DEFAULT_PROVIDER, ProviderRegistry, type AgentEvent, type AgentSession, type ChatConfig, type ProviderId, type SessionSummary } from "./provider";
 import { ClaudeProvider } from "./providers/claude";
+import { AcpProvider } from "./providers/acp";
 
 const send = (msg: any) => process.stdout.write(JSON.stringify(msg) + "\n");
 const now = () => performance.now();
@@ -15,6 +16,7 @@ const host = new CdpHost();
 const dir = tmpdir();
 const registry = new ProviderRegistry();
 registry.register(new ClaudeProvider());
+registry.register(new AcpProvider({ id: "acp", defaultCmd: "acp", defaultArgs: [] }));
 
 // ---- 計測 ----
 type TurnRecord = Turn & { label?: string; frames: number; frameBytes: number; loopLagMaxMs: number };
@@ -176,7 +178,7 @@ function onAgentEvent(s: Session, event: AgentEvent, visual = true) {
   if (s.closed) return;
   const t = now();
   const currentTurn = s.turn;
-  if (currentTurn && !currentTurn.resultAt) {
+  if (currentTurn && !currentTurn.resultAt && event.type !== "history_prepend") {
     currentTurn.firstEventAt ??= t;
     if (event.type === "text_delta" && event.text) currentTurn.firstTextAt ??= t;
     if (event.type === "turn_end") {
@@ -207,7 +209,13 @@ function newSession(msg: { tab: string; provider?: ProviderId; sessionId?: strin
     onInit: () => { startup.claudeInitMs ??= Math.round(now() - startup.claudeSpawnAt); },
     onEvent: (event, visual) => onAgentEvent(s, event, visual),
     onCapabilities: (caps) => {
-      if (!s.closed) send({ type: "commands", tab: s.tab, commands: caps.commands, models: caps.models });
+      if (!s.closed) {
+        send({
+          type: "commands", tab: s.tab, commands: caps.commands, models: caps.models,
+          ...(caps.modes ? { modes: caps.modes } : {}),
+          ...(caps.efforts ? { efforts: caps.efforts } : {}),
+        });
+      }
     },
     onStatus: (status) => {
       if (s.closed) return;

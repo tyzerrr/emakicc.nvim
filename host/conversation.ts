@@ -317,6 +317,40 @@ export function applyEvent(c: Conversation, event: AgentEvent): number[] {
       return [];
     case "notice":
       return notice(c, event.text);
+    case "user_replay": {
+      if (!event.text) return [];
+      // 過去の会話の再生(ACP の session/load 等)。送信中(busy)にはしない。
+      if (event.blockId !== undefined) {
+        const idx = c.textBlocks.get(event.blockId);
+        if (idx !== undefined && c.items[idx]?.kind === "user") {
+          (c.items[idx] as Extract<Item, { kind: "user" }>).text += event.text;
+          return [idx];
+        }
+        c.items.push({ kind: "user", text: event.text });
+        c.textBlocks.set(event.blockId, c.items.length - 1);
+        return [c.items.length - 1];
+      }
+      c.items.push({ kind: "user", text: event.text });
+      return [c.items.length - 1];
+    }
+    case "history_prepend": {
+      // session/load の履歴再生は、prewarm: false 等で先に追加された新規質問より前に差し込む
+      const n = event.items.length;
+      if (n > 0) {
+        c.items.unshift(...event.items);
+        for (const b of c.blocks.values()) b.item += n;
+        for (const [k, idx] of c.textBlocks) c.textBlocks.set(k, idx + n);
+        for (const r of c.requests.values()) r.item += n;
+      }
+      if (event.edits) {
+        for (const [k, v] of event.edits) if (!c.edits.has(k)) c.edits.set(k, v);
+      }
+      if (event.tasks && event.tasks.length > 0 && c.tasks.length === 0) {
+        c.tasks = event.tasks;
+        c.tasksVersion++;
+      }
+      return n > 0 ? Array.from({ length: c.items.length }, (_, i) => i) : [];
+    }
     case "thinking":
       c.activity = "thinking";
       return [];
