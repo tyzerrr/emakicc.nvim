@@ -27,8 +27,8 @@ export type AgentEvent =
   | { type: "mode"; mode: string }
   | { type: "notice"; text: string }
   | { type: "thinking" }
-  | { type: "text_delta"; text: string }
-  | { type: "text_done" }
+  | { type: "text_delta"; text: string; blockId?: string }
+  | { type: "text_done"; blockId?: string }
   | { type: "text"; text: string }
   | { type: "tool_start"; id: string; name: string; input: any }
   | { type: "tool_input"; id: string; input: any }

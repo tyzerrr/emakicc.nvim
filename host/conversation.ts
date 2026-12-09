@@ -48,6 +48,8 @@ export type Conversation = {
   contextWindow?: number;
   // ブロック番号は応答メッセージごとに0から振り直されるので、今のメッセージの分だけを覚える
   blocks: Map<number, { item: number; json: string }>;
+  // 正規化イベント(text_delta / text_done)のブロック識別子 → 発言の位置
+  textBlocks: Map<string, number>;
   streamedMessages: Set<string>;
   // 許可の確認(要求のID → 発言の位置と、答えるのに必要な元の情報)
   requests: Map<string, { item: number; input: any; suggestions: any[]; hasAlways?: boolean; meta?: unknown }>;
@@ -63,7 +65,7 @@ export type Conversation = {
 const DIFF_ROWS = 20;
 
 export function create(): Conversation {
-  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map(), interrupted: false, discarding: false };
+  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), textBlocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map(), interrupted: false, discarding: false };
 }
 
 export function addUser(c: Conversation, text: string): number[] {
@@ -296,6 +298,7 @@ const DISCARDABLE = new Set([
   "thinking", "text_delta", "text_done", "text",
   "tool_start", "tool_input", "tool_result",
   "subagent_tool_start", "subagent_tool_done", "tool_progress",
+  "tasks",
 ]);
 
 // プロバイダに依存しない正規化イベントを会話へ反映する
@@ -320,6 +323,16 @@ export function applyEvent(c: Conversation, event: AgentEvent): number[] {
     case "text_delta": {
       if (!event.text) return [];
       c.activity = "writing";
+      if (event.blockId !== undefined) {
+        const idx = c.textBlocks.get(event.blockId);
+        if (idx !== undefined && c.items[idx]?.kind === "text") {
+          (c.items[idx] as Extract<Item, { kind: "text" }>).text += event.text;
+          return [idx];
+        }
+        c.items.push({ kind: "text", text: event.text, streaming: true });
+        c.textBlocks.set(event.blockId, c.items.length - 1);
+        return [c.items.length - 1];
+      }
       const last = c.items.at(-1);
       if (last?.kind === "text" && last.streaming) {
         last.text += event.text;
@@ -329,6 +342,15 @@ export function applyEvent(c: Conversation, event: AgentEvent): number[] {
       return [c.items.length - 1];
     }
     case "text_done": {
+      if (event.blockId !== undefined) {
+        const idx = c.textBlocks.get(event.blockId);
+        c.textBlocks.delete(event.blockId);
+        if (idx !== undefined && c.items[idx]?.kind === "text") {
+          (c.items[idx] as Extract<Item, { kind: "text" }>).streaming = false;
+          return [idx];
+        }
+        return [];
+      }
       for (let i = c.items.length - 1; i >= 0; i--) {
         const item = c.items[i];
         if (item.kind === "text" && item.streaming) {
@@ -416,6 +438,7 @@ export function applyEvent(c: Conversation, event: AgentEvent): number[] {
       c.items.forEach((item, i) => {
         if (item.kind === "text" && item.streaming) { item.streaming = false; changed.push(i); }
       });
+      c.textBlocks.clear();
       const interrupted = c.interrupted || event.interrupted === true;
       c.interrupted = false;
       c.discarding = false;

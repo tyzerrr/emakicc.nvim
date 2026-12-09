@@ -16,7 +16,7 @@ describe("ClaudeEventTranslator", () => {
     feed(stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "こん" } }));
     feed(stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "にちは" } }));
     const stop = tr.translate(stream({ type: "content_block_stop", index: 0 }));
-    expect(stop).toEqual([{ event: { type: "text_done" }, visual: false }]);
+    expect(stop).toEqual([{ event: { type: "text_done", blockId: "b1" }, visual: false }]);
     applyEvents(c, stop.map((t) => t.event));
     // すでにストリーム済みの assistant は重複追加しない
     feed({ type: "assistant", parent_tool_use_id: null, message: { id: "m1", content: [{ type: "text", text: "こんにちは" }] } });
@@ -81,5 +81,26 @@ describe("ClaudeEventTranslator", () => {
       { type: "effort", effort: "high" },
       { type: "turn_end", isError: false, errorText: undefined, interrupted: false, ttftMs: 120, apiMs: 800 },
     ]);
+  });
+
+  test("discarding 中に遅れて届いた assistant の使用量や TaskCreate 結果では状態を変えない", () => {
+    const tr = new ClaudeEventTranslator();
+    const c = create();
+    c.contextTokens = 100;
+
+    // 取り戻した質問に対する遅れた assistant (usage 付き) は破棄する
+    expect(tr.translate({ type: "assistant", parent_tool_use_id: null, message: { id: "m1", content: [{ type: "text", text: "遅れた文" }], usage: { input_tokens: 999 } } }, true)).toEqual([]);
+
+    // 取り戻した質問に対する遅れた TaskCreate と成功結果でもタスクを増やさない
+    expect(tr.translate({ type: "assistant", parent_tool_use_id: null, message: { id: "m2", content: [{ type: "tool_use", id: "t1", name: "TaskCreate", input: { subject: "破棄タスク" } }] } }, true)).toEqual([]);
+    const lateResult = tr.translate({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "Task #1 created successfully", is_error: false }] } }, true);
+    expect(lateResult).toEqual([{ event: { type: "files_changed" }, visual: false }]);
+
+    // 次の正常なターンで別タスクを作っても、破棄したタスクは復活しない
+    applyEvents(c, tr.translate({ type: "assistant", parent_tool_use_id: null, message: { id: "m3", content: [{ type: "tool_use", id: "t2", name: "TaskCreate", input: { subject: "本番タスク" } }] } }, false).map((t) => t.event));
+    applyEvents(c, tr.translate({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t2", content: "Task #2 created successfully", is_error: false }] } }, false).map((t) => t.event));
+
+    expect(c.contextTokens).toBe(100);
+    expect(c.tasks).toEqual([{ id: "2", subject: "本番タスク", status: "pending" }]);
   });
 });

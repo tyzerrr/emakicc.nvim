@@ -25,7 +25,8 @@ function resultText(content: unknown): string {
 
 // Claude Code の 1 行イベント(stream-json)を、プロバイダ非依存の AgentEvent 列へ変換する。
 export class ClaudeEventTranslator {
-  private blocks = new Map<number, { kind: "text" | "tool"; id?: string; hasText: boolean; json: string }>();
+  private blocks = new Map<number, { kind: "text" | "tool"; id?: string; blockId?: string; hasText: boolean; json: string }>();
+  private blockSeq = 0;
   private streamedMessages = new Set<string>();
   private tools = new Map<string, { name: string; input: any }>();
   private tasks: Task[];
@@ -70,7 +71,7 @@ export class ClaudeEventTranslator {
         const block = ev.content_block;
         if (block?.type === "thinking") return [{ event: { type: "thinking" } }];
         if (block?.type === "text") {
-          this.blocks.set(ev.index, { kind: "text", hasText: false, json: "" });
+          this.blocks.set(ev.index, { kind: "text", blockId: `b${++this.blockSeq}`, hasText: false, json: "" });
           return [];
         }
         if (block?.type === "tool_use") {
@@ -86,11 +87,11 @@ export class ClaudeEventTranslator {
           if (!delta.text) return [];
           let b = this.blocks.get(ev.index);
           if (!b) {
-            b = { kind: "text", hasText: false, json: "" };
+            b = { kind: "text", blockId: `b${++this.blockSeq}`, hasText: false, json: "" };
             this.blocks.set(ev.index, b);
           }
           b.hasText = true;
-          return [{ event: { type: "text_delta", text: delta.text } }];
+          return [{ event: { type: "text_delta", text: delta.text, blockId: b.blockId } }];
         }
         if (delta?.type === "input_json_delta") {
           const b = this.blocks.get(ev.index);
@@ -102,7 +103,7 @@ export class ClaudeEventTranslator {
         const b = this.blocks.get(ev.index);
         if (!b) return [];
         // ブロックの終わりの合図は、たいてい見た目を変えない(書きかけの印が外れるだけ)
-        if (b.kind === "text" && b.hasText) return [{ event: { type: "text_done" }, visual: false }];
+        if (b.kind === "text" && b.hasText) return [{ event: { type: "text_done", blockId: b.blockId }, visual: false }];
         if (b.kind === "tool" && b.id && b.json) {
           try {
             const input = JSON.parse(b.json);
@@ -119,10 +120,14 @@ export class ClaudeEventTranslator {
     return [];
   }
 
-  translate(msg: any): TranslatedEvent[] {
+  translate(msg: any, discarding = false): TranslatedEvent[] {
     const out: TranslatedEvent[] = [];
     // ツールが終わった後は、ディスク上のファイルが変わっているかもしれない。サブエージェント内のツールも含めて知らせる。
     const hasToolResult = msg.type === "user" && Array.isArray(msg.message?.content) && msg.message.content.some((b: any) => b?.type === "tool_result");
+    // 取り戻した質問への遅れた応答では、本文・使用量・タスク一覧のいずれも更新しない(result で解除される)
+    if (discarding && (msg.type === "stream_event" || msg.type === "assistant" || msg.type === "user")) {
+      return hasToolResult ? [{ event: { type: "files_changed" }, visual: false }] : [];
+    }
 
     if (msg.type === "system" && msg.subtype === "init") {
       this.model = msg.model ?? this.model;
@@ -392,7 +397,7 @@ class ClaudeAgentSession implements AgentSession {
       }
       return;
     }
-    for (const item of this.translator.translate(event)) {
+    for (const item of this.translator.translate(event, this.conversation.discarding)) {
       this.callbacks.onEvent(item.event, item.visual);
     }
     if (event.type === "rate_limit_event") {

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { addUser, applyEvent, create, fail, interrupt, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
-import { DEFAULT_PROVIDER, ProviderRegistry, type AgentEvent, type AgentSession, type ChatConfig, type ProviderId } from "./provider";
+import { DEFAULT_PROVIDER, ProviderRegistry, type AgentEvent, type AgentSession, type ChatConfig, type ProviderId, type SessionSummary } from "./provider";
 import { ClaudeProvider } from "./providers/claude";
 
 const send = (msg: any) => process.stdout.write(JSON.stringify(msg) + "\n");
@@ -335,7 +335,14 @@ async function handle(msg: any) {
     }
     case "sessions.list": {
       const providerId = msg.provider ?? chat?.provider ?? DEFAULT_PROVIDER;
-      const value = chat ? await registry.get(providerId).listSessions(chat) : [];
+      let value: SessionSummary[] = [];
+      if (chat) {
+        try {
+          value = await registry.get(providerId).listSessions(chat);
+        } catch (e: any) {
+          send({ type: "error", message: String(e?.message ?? e) });
+        }
+      }
       send({ type: "result", id: msg.id, value });
       break;
     }

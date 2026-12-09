@@ -60,6 +60,25 @@ describe("applyEvent (プロバイダ非依存イベント)", () => {
     expect(c.items[2]).toEqual({ kind: "text", text: "追記", streaming: false });
   });
 
+  test("blockId 付きストリーミングの途中で次の質問を送っても、同じブロックの続きは元の発言に追記される", () => {
+    const c = create();
+    addUser(c, "1つ目");
+    expect(applyEvent(c, { type: "text_delta", text: "前半", blockId: "b1" })).toEqual([1]);
+
+    addUser(c, "2つ目");
+    expect(applyEvent(c, { type: "text_delta", text: "後半", blockId: "b1" })).toEqual([1]);
+    expect(applyEvent(c, { type: "text_done", blockId: "b1" })).toEqual([1]);
+    // 別ブロックは新しい発言になる
+    expect(applyEvent(c, { type: "text_delta", text: "2つ目の答え", blockId: "b2" })).toEqual([3]);
+
+    expect(c.items).toEqual([
+      { kind: "user", text: "1つ目" },
+      { kind: "text", text: "前半後半", streaming: false },
+      { kind: "user", text: "2つ目" },
+      { kind: "text", text: "2つ目の答え", streaming: true },
+    ]);
+  });
+
   test("ツールの開始・引数更新・結果・差分・サブエージェント進捗を反映する", () => {
     const c = create();
     const edit = {

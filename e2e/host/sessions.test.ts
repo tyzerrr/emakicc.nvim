@@ -303,4 +303,12 @@ describe("過去のセッション", () => {
 
     expect((await list()).length).toBe(30);
   });
+
+  test("不明なプロバイダで一覧を求めても、エラーを知らせつつ空配列で応答を返す", async () => {
+    const before = h.messages.length;
+    const result = await h.call({ type: "sessions.list", provider: "unknown" });
+
+    expect(result).toEqual([]);
+    expect(h.messages.slice(before).some((m) => m.type === "error" && m.message.includes("unknown"))).toBe(true);
+  });
 });
