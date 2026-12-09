@@ -77,6 +77,7 @@ set -as terminal-features ',xterm-ghostty:RGB'
 | `<leader>ad` | 今の会話の文脈を引き継いで新しい会話を始める |
 | `<leader>ax` | 会話のタブを閉じる |
 | `<leader>af` | 会話画面の幅を切り替える |
+| `<leader>aF` | 会話画面のフルスクリーンを切り替える |
 | `<leader>az` | いちばん近い図を拡大ビューアで開く |
 | `<leader>as` | 会話の中を検索する |
 | `]a` / `[a` | 次の会話 / 前の会話 |
@@ -112,6 +113,7 @@ set -as terminal-features ',xterm-ghostty:RGB'
 | 関数 | コマンド | 動作 |
 |---|---|---|
 | `toggle()` | `:EmakiccToggle` | 会話画面を出す・隠す。隠しても会話は動き続けます。 |
+| `toggle_fullscreen()` | `:EmakiccFullscreen` | 端末いっぱいのフルスクリーン表示と分割表示を切り替えます。閉じていればフルスクリーンで開きます。 |
 | `new_session()` | `:EmakiccNew` | 新しい会話を、新しいタブで始めます。 |
 | `resume_session()` | `:EmakiccResume` | このディレクトリの過去の会話を選んで、続きから再開します。 |
 | `fork_session()` | `:EmakiccFork` | 今の会話の文脈を引き継いだ、別の会話を始めます。元の会話はそのまま残ります。 |
@@ -137,6 +139,7 @@ set -as terminal-features ',xterm-ghostty:RGB'
 | 会話画面 | `j` `k` `<C-d>` `<C-u>` `gg` `G` | スクロール |
 | 会話画面 | `i` / `Enter` | 入力欄へ移る |
 | 会話画面 | `f` | 全幅と元の幅を切り替える |
+| 会話画面 / 入力欄（ノーマル） | `F` / `<C-w>F` | フルスクリーン表示と分割表示を切り替える |
 | 会話画面の上にマウスがあるとき | トラックパッド / ホイール | スクロール（フォーカスがどこにあっても効く） |
 | どちらも | `q` | 会話画面を隠す |
 
@@ -294,6 +297,7 @@ Claude Code は、ツールを使ってよいかをほとんどの場合あな�
 ```lua
 require("emakicc").setup({
   width_percentage = 0.5,   -- 会話画面の幅（画面全体に対する割合）
+  fullscreen = false,       -- true なら端末いっぱいのフルスクリーンで開く
   input_height = 5,         -- 入力欄の高さ（行数）
   wheel_step = nil,         -- ホイール 1 回で進む量（ピクセル）。既定は 3 行ぶん
   wheel_zoom = 0.03,        -- Ctrl+スクロール 1 回の拡大率の変化（約 3%）

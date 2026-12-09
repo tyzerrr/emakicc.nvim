@@ -47,8 +47,8 @@ describe("lazy.lua", function()
 		table.sort(keys)
 
 		assert.are.same({
-			"n <leader>ac", "n <leader>ad", "n <leader>af", "n <leader>an", "n <leader>ar", "n <leader>as",
-			"n <leader>ax", "n <leader>az", "n [a", "n ]a", "v <C-l>",
+			"n <leader>aF", "n <leader>ac", "n <leader>ad", "n <leader>af", "n <leader>an", "n <leader>ar",
+			"n <leader>as", "n <leader>ax", "n <leader>az", "n [a", "n ]a", "v <C-l>",
 		}, keys)
 	end)
 

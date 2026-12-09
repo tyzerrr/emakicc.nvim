@@ -150,6 +150,41 @@ local function win_valid()
 	return state and state.win and vim.api.nvim_win_is_valid(state.win)
 end
 
+-- 会話画面がいま見ているタブページに出ているか(別タブページにある間は画面に見えていない)
+local function win_visible()
+	return win_valid() and vim.api.nvim_win_get_tabpage(state.win) == vim.api.nvim_get_current_tabpage()
+end
+
+local function fullscreen_tab_valid()
+	return state and state.fullscreen_tab and vim.api.nvim_tabpage_is_valid(state.fullscreen_tab)
+end
+
+-- フルスクリーン用の専用タブページにいる間だけタブラインを隠し、端末の一番上から会話画面を出す
+local function sync_showtabline()
+	if not state then
+		return
+	end
+	local on_fullscreen = fullscreen_tab_valid() and vim.api.nvim_get_current_tabpage() == state.fullscreen_tab
+	if on_fullscreen then
+		if state.saved_showtabline == nil then
+			state.saved_showtabline = vim.o.showtabline
+		end
+		if vim.o.showtabline ~= 0 then
+			vim.o.showtabline = 0
+		end
+	elseif state.saved_showtabline ~= nil then
+		vim.o.showtabline = state.saved_showtabline
+		state.saved_showtabline = nil
+	end
+end
+
+local function restore_showtabline(target)
+	if target and target.saved_showtabline ~= nil then
+		vim.o.showtabline = target.saved_showtabline
+		target.saved_showtabline = nil
+	end
+end
+
 local function current_frame()
 	local cell = terminal.cell_size() or { width = 8, height = 17 }
 	-- 計測用: 手元にない高精細な画面の画素数を再現する
@@ -412,7 +447,7 @@ local function on_message(msg)
 			local before = tab.permission and tab.permission.count or 0
 			tabs.set_permission(state.tabs, tab, { count = msg.count, tool = msg.tool, summary = msg.summary })
 			-- 見えていない所で待っていると、会話が止まったまま理由が分からない。気づけるよう知らせる。
-			local hidden = not win_valid()
+			local hidden = not win_visible()
 			if msg.count > before and (hidden or tab ~= tabs.active(state.tabs)) then
 				vim.notify(
 					"emakicc: " .. msg.tool .. " の許可待ちです" .. (hidden and "(:EmakiccToggle で会話画面を開いて答えます)" or "(タブを切り替えて答えます)")
@@ -560,7 +595,7 @@ local function pass_through(key)
 end
 
 local function on_wheel(key, direction)
-	if not win_valid() then
+	if not win_visible() then
 		return pass_through(key)
 	end
 	local p = pointer()
@@ -585,7 +620,10 @@ end
 
 -- クリックとドラッグをページへ渡す。ボタンを押す、図をつかんで動かす、といった操作はページ側が判断する。
 local function on_mouse(key)
-	if not win_valid() then
+	if not win_visible() then
+		if state then
+			state.dragging = false
+		end
 		return pass_through(key)
 	end
 	local p = pointer()
@@ -661,7 +699,7 @@ end
 -- トラックパッドのピンチ。端末を通らずに届くので、ホイールと違ってポインタの位置もフォーカスも付いてこない。
 local function on_pinch(amount)
 	-- ほかのアプリの上でのピンチも届く。Neovim が前面にあるときだけ使う。
-	if not (state and state.focused and state.viewer_open and win_valid()) then
+	if not (state and state.focused and state.viewer_open and win_visible()) then
 		return
 	end
 	local w = state.wheel
@@ -683,7 +721,7 @@ local pinching = nil
 
 -- ピンチを受け取るのは、拡大ビューアが見えている間だけ
 local function update_pinch()
-	local want = state ~= nil and pinch.enabled(state.opts, vim.fn.has("mac") == 1) and state.viewer_open == true and win_valid() == true
+	local want = state ~= nil and pinch.enabled(state.opts, vim.fn.has("mac") == 1) and state.viewer_open == true and win_visible() == true
 	if want and not pinching then
 		pinching = { mousemoveevent = vim.o.mousemoveevent }
 		-- ポインタを動かしただけの位置も Neovim に届くようにして、そこを中心に拡大する
@@ -700,7 +738,7 @@ end
 on_viewer = function(open)
 	state.viewer_open = open
 	update_pinch()
-	if state.opts.viewer_fullwidth == false or not win_valid() then
+	if state.opts.viewer_fullwidth == false or state.fullscreen or not win_valid() then
 		return
 	end
 	if open and not state.saved_width then
@@ -779,6 +817,7 @@ local function map_keys(buf)
 	map("o", function() M.eval("emakicc.zoom(0.8)") end)
 	map("r", function() M.eval("emakicc.fitView()") end)
 	map("f", M.toggle_width)
+	map("F", M.toggle_fullscreen)
 	-- i は、拡大ビューアを開いている間は拡大(in)、それ以外は入力欄へ移る
 	map("i", function()
 		if state.viewer_open then
@@ -961,7 +1000,7 @@ end
 
 -- 会話の中を探す。query を省くと聞く。一致した所すべてに色を付け、今見ている位置から下の最初の一致へ移る。
 function M.search(query)
-	if not win_valid() then
+	if not win_visible() then
 		vim.notify("emakicc: 会話画面を開いてから使ってください")
 		return
 	end
@@ -1001,6 +1040,19 @@ local function is_editor(win)
 	return vim.bo[vim.api.nvim_win_get_buf(win)].buftype == ""
 end
 
+-- 指定したタブページのエディタウィンドウ。そこで最後に使っていたウィンドウを優先する。
+local function editor_win_in(tabpage)
+	local active = vim.api.nvim_tabpage_get_win(tabpage)
+	if is_editor(active) then
+		return active
+	end
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
+		if is_editor(win) then
+			return win
+		end
+	end
+end
+
 -- ファイルを開く先のウィンドウ。今いるのがエディタならそこ、そうでなければ直前にいたエディタ、なければ最初のエディタ。
 local function editor_win()
 	local current = vim.api.nvim_get_current_win()
@@ -1011,11 +1063,7 @@ local function editor_win()
 	if previous ~= 0 and is_editor(previous) then
 		return previous
 	end
-	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-		if is_editor(win) then
-			return win
-		end
-	end
+	return editor_win_in(0)
 end
 
 -- 会話の中のパスを、ファイルの場所にする。パスは Claude の出力(ツールの引数を含む)なので、文字どおりに扱う。
@@ -1057,6 +1105,31 @@ function M.open_ref(ref)
 	local win = editor_win()
 	if win then
 		vim.api.nvim_set_current_win(win)
+	elseif state and state.fullscreen then
+		-- フルスクリーン中は専用タブを分割せず、元のタブページ(なければ別のタブ)のエディタで開く
+		local target_tab, target_win
+		if state.origin_tab and state.origin_tab ~= state.fullscreen_tab and vim.api.nvim_tabpage_is_valid(state.origin_tab) then
+			target_tab = state.origin_tab
+			target_win = editor_win_in(target_tab)
+		end
+		if not target_win then
+			for _, tp in ipairs(vim.api.nvim_list_tabpages()) do
+				if tp ~= state.fullscreen_tab then
+					local w = editor_win_in(tp)
+					if w then
+						target_tab, target_win = tp, w
+						break
+					end
+				end
+			end
+		end
+		if target_win then
+			vim.api.nvim_set_current_tabpage(target_tab)
+			vim.api.nvim_set_current_win(target_win)
+		else
+			vim.cmd("tabnew")
+			reset_window_options(vim.api.nvim_get_current_win())
+		end
 	else
 		-- エディタのウィンドウがなければ(会話画面と入力欄だけなど)、左に作る
 		vim.cmd("topleft vsplit")
@@ -1106,7 +1179,7 @@ function M.follow()
 	if not state then
 		return
 	end
-	if not win_valid() then
+	if not win_visible() then
 		vim.notify("emakicc: 会話画面を開いてから使ってください")
 		return
 	end
@@ -1175,7 +1248,7 @@ end
 
 -- 横に長い図は狭い分割ウィンドウだと縮んで読めないので、一時的に全幅へ広げられるようにする
 function M.toggle_width()
-	if not win_valid() then
+	if not win_valid() or state.fullscreen then
 		return
 	end
 	if state.saved_width then
@@ -1191,6 +1264,9 @@ end
 function M.toggle_viewer()
 	if not win_valid() then
 		return
+	end
+	if state.fullscreen and fullscreen_tab_valid() and vim.api.nvim_get_current_tabpage() ~= state.fullscreen_tab then
+		state.origin_tab = vim.api.nvim_get_current_tabpage()
 	end
 	vim.cmd("stopinsert")
 	vim.api.nvim_set_current_win(state.win)
@@ -1382,6 +1458,7 @@ local function create_input_buffer()
 	map("n", "<C-b>", function() M.scroll(-state.frame.height) end)
 	map("n", "q", M.hide)
 	map("n", "<C-w>f", M.toggle_width)
+	map("n", "<C-w>F", M.toggle_fullscreen)
 	map("n", "<C-w>z", M.toggle_viewer)
 	map("n", "gy", M.yank_code)
 	map("n", "gY", M.yank_response)
@@ -1430,7 +1507,7 @@ local function create_pane_buffer()
 end
 
 local function on_resize()
-	if not win_valid() then
+	if not win_visible() then
 		return
 	end
 	local frame = current_frame()
@@ -1445,12 +1522,31 @@ end
 -- 会話画面と入力欄のウィンドウを作る。会話そのもの(ホストとClaude)は隠している間も動き続けている。
 local function show()
 	if win_valid() then
+		if state.fullscreen and fullscreen_tab_valid() and vim.api.nvim_get_current_tabpage() ~= state.fullscreen_tab then
+			state.origin_tab = vim.api.nvim_get_current_tabpage()
+			vim.api.nvim_set_current_tabpage(state.fullscreen_tab)
+			sync_showtabline()
+		end
 		return
 	end
-	local width = math.floor(vim.o.columns * (state.opts.width_percentage or 0.5))
-	vim.cmd("botright " .. width .. "vsplit")
-	local win = vim.api.nvim_get_current_win()
-	vim.api.nvim_win_set_buf(win, state.buf)
+	local win
+	if state.fullscreen then
+		state.origin_tab = vim.api.nvim_get_current_tabpage()
+		vim.cmd("tabnew")
+		state.fullscreen_tab = vim.api.nvim_get_current_tabpage()
+		sync_showtabline()
+		win = vim.api.nvim_get_current_win()
+		local empty = vim.api.nvim_get_current_buf()
+		vim.api.nvim_win_set_buf(win, state.buf)
+		if vim.api.nvim_buf_is_valid(empty) and empty ~= state.buf then
+			pcall(vim.api.nvim_buf_delete, empty, { force = true })
+		end
+	else
+		local width = math.floor(vim.o.columns * (state.opts.width_percentage or 0.5))
+		vim.cmd("botright " .. width .. "vsplit")
+		win = vim.api.nvim_get_current_win()
+		vim.api.nvim_win_set_buf(win, state.buf)
+	end
 	for name, value in pairs(PANE_WINDOW) do
 		set_local(win, name, value)
 	end
@@ -1481,6 +1577,7 @@ local function show()
 		send({ type = "refresh" })
 	end
 	render_status()
+	on_resize()
 	update_pinch()
 end
 
@@ -1491,6 +1588,30 @@ local function leave_insert_in_input()
 	end
 end
 
+-- これが Neovim 最後の1ウィンドウ(フロート以外)かを調べる
+local function is_last_normal_win(target)
+	for _, win in ipairs(vim.api.nvim_list_wins()) do
+		if win ~= target and vim.api.nvim_win_get_config(win).relative == "" then
+			return false
+		end
+	end
+	return true
+end
+
+-- ウィンドウを閉じる。Neovim 最後の1ウィンドウは閉じられない(E444)ので、空のバッファへ差し替えて会話画面だけ外す。
+local function release_window(win)
+	if not vim.api.nvim_win_is_valid(win) then
+		return
+	end
+	if is_last_normal_win(win) then
+		local empty = vim.api.nvim_create_buf(true, false)
+		vim.api.nvim_win_set_buf(win, empty)
+		reset_window_options(win)
+	else
+		pcall(vim.api.nvim_win_close, win, true)
+	end
+end
+
 function M.hide()
 	if not state then
 		return
@@ -1498,16 +1619,21 @@ function M.hide()
 	end_hints()
 	leave_insert_in_input()
 	close_status_win()
+	local was_fullscreen_tab = state.fullscreen_tab
+	local origin = state.origin_tab
 	for _, win in ipairs({ state.input_win or -1, state.win or -1 }) do
-		if vim.api.nvim_win_is_valid(win) then
-			-- 最後の1ウィンドウは閉じられない(E444)ので失敗は無視する
-			pcall(vim.api.nvim_win_close, win, true)
+		release_window(win)
+	end
+	state.win, state.input_win, state.saved_width, state.viewer_widened = nil, nil, nil, false
+	state.fullscreen_tab = nil
+	-- フルスクリーン用の専用タブを閉じたら、入る前にいたタブページへ戻す
+	if was_fullscreen_tab and origin and origin ~= was_fullscreen_tab and vim.api.nvim_tabpage_is_valid(origin) then
+		if vim.api.nvim_get_current_tabpage() ~= origin then
+			vim.api.nvim_set_current_tabpage(origin)
 		end
 	end
-	if not win_valid() then
-		state.win, state.input_win, state.saved_width, state.viewer_widened = nil, nil, nil, false
-		terminal.write(kitty.delete(IMAGE_ID))
-	end
+	sync_showtabline()
+	terminal.write(kitty.delete(IMAGE_ID))
 	update_pinch()
 end
 
@@ -1609,6 +1735,7 @@ function M.open(opts)
 		-- Claude の作業ディレクトリ。会話に出てくる相対パスはここからの場所
 		cwd = vim.fn.getcwd(),
 		opts = opts,
+		fullscreen = opts.fullscreen == true,
 		tabs = tabs.new(),
 		tab_seq = 0,
 		partial = "",
@@ -1712,6 +1839,19 @@ function M.open(opts)
 	end
 
 	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = on_resize })
+	vim.api.nvim_create_autocmd("TabEnter", {
+		group = group,
+		callback = function()
+			if not state then
+				return
+			end
+			sync_showtabline()
+			if win_visible() then
+				on_resize()
+			end
+			update_pinch()
+		end,
+	})
 	vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.close })
 	vim.api.nvim_create_autocmd({ "FocusGained", "FocusLost" }, {
 		group = group,
@@ -1745,12 +1885,68 @@ function M.open(opts)
 	vim.api.nvim_create_autocmd("QuitPre", { group = group, callback = close_with_last_editor })
 end
 
+-- 端末いっぱいを使うフルスクリーンモードと、通常の分割表示を切り替える。
+-- 閉じていればフルスクリーンで開き、隠していればフルスクリーンで出し直す。
+function M.toggle_fullscreen()
+	if not state then
+		M.open({ fullscreen = true })
+		return
+	end
+	if not win_valid() then
+		state.fullscreen = true
+		show()
+		if state.input_buf and #state.tabs.items == 0 then
+			add_tab()
+		end
+		M.focus_input()
+		return
+	end
+	local cur = vim.api.nvim_get_current_win()
+	local in_pane = cur == state.win
+	local in_input = cur == state.input_win
+	local was_insert = in_input and vim.api.nvim_get_mode().mode:sub(1, 1) == "i"
+	local target_tab
+	if state.fullscreen then
+		if fullscreen_tab_valid() and vim.api.nvim_get_current_tabpage() ~= state.fullscreen_tab then
+			target_tab = vim.api.nvim_get_current_tabpage()
+		elseif state.origin_tab and state.origin_tab ~= state.fullscreen_tab and vim.api.nvim_tabpage_is_valid(state.origin_tab) then
+			target_tab = state.origin_tab
+		end
+	else
+		target_tab = vim.api.nvim_get_current_tabpage()
+	end
+	local next_fullscreen = not state.fullscreen
+	M.hide()
+	state.fullscreen = next_fullscreen
+	if target_tab and vim.api.nvim_tabpage_is_valid(target_tab) then
+		vim.api.nvim_set_current_tabpage(target_tab)
+	end
+	show()
+	if in_pane and win_valid() then
+		vim.api.nvim_set_current_win(state.win)
+	elseif in_input and state.input_win and vim.api.nvim_win_is_valid(state.input_win) then
+		vim.api.nvim_set_current_win(state.input_win)
+		if was_insert then
+			vim.cmd("startinsert!")
+		end
+	else
+		M.focus_input()
+	end
+end
+
 -- 会話画面を出す・隠す。隠しても会話は続いていて、もう一度出せば続きから使える。
 function M.toggle()
 	if not state then
 		M.open()
-	elseif win_valid() and vim.api.nvim_win_get_tabpage(state.win) == vim.api.nvim_get_current_tabpage() then
+	elseif win_visible() then
 		M.hide()
+	elseif state.fullscreen and fullscreen_tab_valid() and win_valid() then
+		-- フルスクリーン用のタブが別にあるときは、作り直さずそのまま移る
+		show()
+		if state.input_buf and #state.tabs.items == 0 then
+			add_tab()
+		end
+		M.focus_input()
 	else
 		-- 別のタブページに出ているなら、そちらを片付けて今のタブページに出す
 		M.hide()
@@ -1922,10 +2118,14 @@ function M.close()
 	end
 	terminal.write(kitty.delete(IMAGE_ID))
 	for _, win in ipairs({ closing.status_win or -1, closing.input_win or -1, closing.win or -1 }) do
-		if vim.api.nvim_win_is_valid(win) then
-			pcall(vim.api.nvim_win_close, win, true)
+		release_window(win)
+	end
+	if closing.fullscreen_tab and closing.origin_tab and closing.origin_tab ~= closing.fullscreen_tab and vim.api.nvim_tabpage_is_valid(closing.origin_tab) then
+		if vim.api.nvim_get_current_tabpage() ~= closing.origin_tab then
+			vim.api.nvim_set_current_tabpage(closing.origin_tab)
 		end
 	end
+	restore_showtabline(closing)
 	for _, buf in ipairs({ closing.status_buf or -1, closing.input_buf or -1, closing.buf or -1 }) do
 		if vim.api.nvim_buf_is_valid(buf) then
 			pcall(vim.api.nvim_buf_delete, buf, { force = true })
@@ -1944,6 +2144,7 @@ function M.stats()
 		ready = state.ready,
 		busy = state.busy,
 		visible = win_valid() == true,
+		fullscreen = state.fullscreen == true,
 		focused = state.focused,
 		pinch = pinch.running(),
 		active_tab = (tabs.active(state.tabs) or {}).id,
