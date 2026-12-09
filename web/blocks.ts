@@ -1,6 +1,7 @@
 // 発言(markdown)を、描画の単位になるブロックに分ける。
 // 応答が流れている間は末尾のブロックしか変わらないので、ブロック単位で描き直しを最小にする。
-import { marked, type Token } from "marked";
+import { type Token } from "marked";
+import { markdown } from "./markdown";
 
 export type Block =
   | { kind: "markdown"; raw: string; token: Token }
@@ -17,7 +18,7 @@ function drawablePart(raw: string): string | null {
 }
 
 export function splitBlocks(text: string, streaming: boolean): Blocks {
-  const tokens = marked.lexer(text);
+  const tokens = markdown.lexer(text);
   const blocks: Blocks = [];
   blocks.links = (tokens as any).links;
   tokens.forEach((token, i) => {
