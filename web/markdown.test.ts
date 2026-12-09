@@ -97,6 +97,9 @@ describe("会話の markdown の URL 解析", () => {
     expect(links("https://user:p!ss@example.com/docs（注）")).toEqual([
       { href: "https://user:p!ss@example.com/docs", label: "https://user:p!ss@example.com/docs" },
     ]);
+    expect(links("(https://user:p(a)ss@example.com/docs)")).toEqual([
+      { href: "https://user:p(a)ss@example.com/docs", label: "https://user:p(a)ss@example.com/docs" },
+    ]);
     expect(links("https://example.com/search?filter[status]=open")).toEqual([
       { href: "https://example.com/search?filter%5Bstatus%5D=open", label: "https://example.com/search?filter[status]=open" },
     ]);
@@ -117,6 +120,8 @@ describe("会話の markdown の URL 解析", () => {
       "https://bücher.example.com/docs",
       "https://café.fr/menu",
       "https://a.café.fr/menu",
+      "https://cafe\u0301.fr/menu",
+      "https://a.cafe\u0301.fr/menu",
       "https://foo日本語.com/docs",
       "https://example.co.日本語",
     ]) {
