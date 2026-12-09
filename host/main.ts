@@ -1,32 +1,28 @@
 // Neovimから起動されるホスト。標準入出力で1行1メッセージのJSONをやり取りする。
 // 画像の本体は一時ファイルに書き、Neovimへはその場所だけを知らせる(端末へ書くのはNeovimだけにするため)。
 import { writeFileSync, existsSync, unlinkSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { spawn, type ChildProcess } from "node:child_process";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
-import { ClaudeSession } from "./claude";
-import { commandList, modelChoices } from "./commands";
-import { addUser, apply, create, fail, interrupt, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
-import { listSessions, loadTranscript, readTranscript, transcriptPath } from "./transcript";
-import { autoModeAvailable, nextMode } from "./modes";
-import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "./status";
+import { addUser, applyEvent, create, fail, interrupt, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
+import { DEFAULT_PROVIDER, ProviderRegistry, type AgentEvent, type AgentSession, type ChatConfig, type ProviderId } from "./provider";
+import { ClaudeProvider } from "./providers/claude";
 
 const send = (msg: any) => process.stdout.write(JSON.stringify(msg) + "\n");
 const now = () => performance.now();
 const host = new CdpHost();
 const dir = tmpdir();
+const registry = new ProviderRegistry();
+registry.register(new ClaudeProvider());
 
 // ---- 計測 ----
 type TurnRecord = Turn & { label?: string; frames: number; frameBytes: number; loopLagMaxMs: number };
 const startup: Record<string, number> = {};
 const turns: TurnRecord[] = [];
 let turn: TurnRecord | null = null;
-let pendingRecvAt: number | undefined;
-let pendingVisual = false;
 
-// ホストの処理が詰まるとClaudeの出力を読むのも遅れる。詰まっていないことを確かめるために測る。
+// ホストの処理が詰まるとエージェントの出力を読むのも遅れる。詰まっていないことを確かめるために測る。
 let lastTick = now();
 setInterval(() => {
   const t = now();
@@ -98,8 +94,9 @@ process.on("exit", () => host.killNow());
 // ---- 会話(タブごとに1つ) ----
 type Session = {
   tab: string;
+  provider: ProviderId;
   conversation: Conversation;
-  claude: ClaudeSession;
+  agent: AgentSession;
   dirty: Set<number>;
   flushing: boolean;
   lastBusy: boolean;
@@ -113,26 +110,12 @@ type Session = {
   pendingRecvAt?: number;
   pendingVisual: boolean;
   turn: TurnRecord | null;
-  // initialize で受け取ったモデルの一覧(表示名を引く)と、Neovimに最後に送った状態
-  models?: any[];
-  // init が届くまでの許可のモード(initialize で分かる)
-  initialMode?: string;
-  // 別のプロセスに聞いた今の effort と、それを聞いたときの条件(モデルなど)
-  baseEffort?: string | null;
-  effortKey?: string;
   lastStatus: string;
-  statusTimer?: ReturnType<typeof setTimeout>;
-  statusRunning: boolean;
-  statusAgain: boolean;
-  // モードを変える命令の ID と、変える前のモード(断られたら戻す)
-  modeRequests?: Map<string, string>;
-  // 閉じた後にも、止めたClaudeの最後の出力が届くことがある。それを画面に出すと、消した会話の表示が復活してしまう。
+  // 閉じた後にも、止めたエージェントの最後の出力が届くことがある。それを画面に出すと、消した会話の表示が復活してしまう。
   closed: boolean;
 };
 const sessions = new Map<string, Session>();
-let chat: { cwd: string; claude?: string; appendSystemPrompt?: string; prewarm?: boolean; permissionMode?: string; model?: string; effort?: string } | null = null;
-// 上限の使用率はアカウント全体のもので、どの会話の応答にも同じものが届く
-let limits: RateLimits = {};
+let chat: ChatConfig | null = null;
 let active: string | null = null;
 const DEFAULT_TAB = "1";
 
@@ -189,192 +172,67 @@ function mark(s: Session, indexes: number[], visual = true) {
   flush(s);
 }
 
-function onClaudeEvent(s: Session, event: any) {
+function onAgentEvent(s: Session, event: AgentEvent, visual = true) {
+  if (s.closed) return;
   const t = now();
-  if (event.type === "system" && event.subtype === "init") startup.claudeInitMs ??= Math.round(t - startup.claudeSpawnAt);
-  const turn = s.turn;
-  if (turn && !turn.resultAt) {
-    turn.firstEventAt ??= t;
-    if (event.type === "stream_event" && event.event?.delta?.type === "text_delta" && event.event.delta.text) turn.firstTextAt ??= t;
-    if (event.type === "result") {
-      turn.resultAt = t;
-      turn.reported = { ttftMs: event.ttft_ms, apiMs: event.duration_api_ms };
+  const currentTurn = s.turn;
+  if (currentTurn && !currentTurn.resultAt) {
+    currentTurn.firstEventAt ??= t;
+    if (event.type === "text_delta" && event.text) currentTurn.firstTextAt ??= t;
+    if (event.type === "turn_end") {
+      currentTurn.resultAt = t;
+      currentTurn.reported = { ttftMs: event.ttftMs, apiMs: event.apiMs };
     }
   }
-  const pendingMode = event.type === "control_response" ? s.modeRequests?.get(event.response?.request_id) : undefined;
-  if (pendingMode !== undefined) {
-    s.modeRequests!.delete(event.response.request_id);
-    if (event.response.subtype === "error") {
-      s.conversation.permissionMode = pendingMode;
-      send({ type: "error", message: `モードを変えられませんでした: ${event.response.error ?? "unknown error"}` });
-      scheduleStatus(s);
-    }
+  if (event.type === "files_changed") {
+    send({ type: "files", tab: s.tab });
     return;
   }
-  // ブロックの終わりの合図は、たいてい見た目を変えない(書きかけの印が外れるだけ)
-  mark(s, apply(s.conversation, event), !(event.type === "stream_event" && event.event?.type === "content_block_stop"));
-  if (event.type === "rate_limit_event") {
-    limits = rateLimits(limits, event);
-    for (const other of sessions.values()) scheduleStatus(other);
-  } else if ((event.type === "system" && (event.subtype === "init" || event.subtype === "status")) || event.type === "result") scheduleStatus(s);
-  // ツールが終わった後は、ディスク上のファイルが変わっているかもしれない。Bash でも書き換えられるので、ツールの種類では絞らない。
-  if (!s.closed && event.type === "user" && Array.isArray(event.message?.content) && event.message.content.some((b: any) => b?.type === "tool_result")) {
-    send({ type: "files", tab: s.tab });
-  }
+  mark(s, applyEvent(s.conversation, event), visual);
 }
 
 // msg.loadFrom: それまでの会話を画面に出すために読み込むセッション(再開・引き継ぎのとき)
-function newSession(msg: { tab: string; sessionId?: string; resume?: string; fork?: boolean; loadFrom?: string }) {
+function newSession(msg: { tab: string; provider?: ProviderId; sessionId?: string; resume?: string; fork?: boolean; loadFrom?: string }) {
   if (!chat || sessions.has(msg.tab)) return;
-  const conversation = msg.loadFrom ? loadTranscript(readTranscript(chat.cwd, msg.loadFrom)) : create();
-  const claude = new ClaudeSession({ cwd: chat.cwd, bin: chat.claude, sessionId: msg.sessionId, resume: msg.resume, fork: msg.fork, appendSystemPrompt: chat.appendSystemPrompt, permissionMode: chat.permissionMode, model: chat.model, effort: chat.effort });
-  const s: Session = { tab: msg.tab, conversation, claude, dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, lastPermissions: "", lastTasks: 0, shown: 0, lastStatus: "", statusRunning: false, statusAgain: false, pendingVisual: false, turn: null, closed: false };
+  const providerId = msg.provider ?? chat.provider ?? DEFAULT_PROVIDER;
+  const provider = registry.get(providerId);
+  const conversation = (msg.loadFrom && provider.loadConversation(chat, msg.loadFrom)) || create();
+  const s: Session = {
+    tab: msg.tab, provider: provider.id, conversation, agent: null as any,
+    dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, lastPermissions: "",
+    lastTasks: 0, shown: 0, lastStatus: "", pendingVisual: false, turn: null, closed: false,
+  };
+  s.agent = provider.createSession(chat, msg, conversation, {
+    onSpawn: () => { startup.claudeSpawnAt ??= now(); },
+    onInit: () => { startup.claudeInitMs ??= Math.round(now() - startup.claudeSpawnAt); },
+    onEvent: (event, visual) => onAgentEvent(s, event, visual),
+    onCapabilities: (caps) => {
+      if (!s.closed) send({ type: "commands", tab: s.tab, commands: caps.commands, models: caps.models });
+    },
+    onStatus: (status) => {
+      if (s.closed) return;
+      const out = { type: "status", tab: s.tab, ...status };
+      const key = JSON.stringify(out);
+      if (key !== s.lastStatus) { s.lastStatus = key; send(out); }
+    },
+    onError: (message) => {
+      if (!s.closed) send({ type: "error", message });
+    },
+    onExit: (_code, message) => {
+      if (!conversation.busy) return;
+      // 応答の途中でプロセスが落ちたら、待ち続けないように理由を出して終わらせる
+      if (s.turn && !s.turn.resultAt) s.turn.resultAt = now();
+      mark(s, fail(conversation, message));
+    },
+  });
   sessions.set(msg.tab, s);
-  claude.onSpawn = () => { startup.claudeSpawnAt ??= now(); };
-  claude.onEvent = (event) => onClaudeEvent(s, event);
-  claude.onInitialize = (response) => {
-    if (s.closed) return;
-    send({ type: "commands", tab: s.tab, commands: commandList(response), models: modelChoices(response) });
-    s.models = response?.models;
-    if (typeof response?.current_permission_mode === "string") s.initialMode = response.current_permission_mode;
-    scheduleStatus(s);
-  };
-  claude.onExit = (code, stderr) => {
-    if (!conversation.busy) return;
-    // 応答の途中でプロセスが落ちたら、待ち続けないように理由を出して終わらせる
-    if (s.turn && !s.turn.resultAt) s.turn.resultAt = now();
-    mark(s, fail(conversation, (code === null ? stderr : `claude が終了しました (code ${code})\n${stderr}`).trim()));
-  };
   // 起動(設定の読み込みやフックの実行)に数秒かかるので、最初の質問を待たずに始めておく
-  if (chat.prewarm !== false) claude.start();
+  if (chat.prewarm !== false) s.agent.start();
   return s;
 }
 
-// ---- 状態表示(入力欄の上のモード・effort・モデルと、下の statusLine) ----
-// 続けて届くイベントごとに statusLine のコマンドを動かさないよう、少し待ってまとめる
-function scheduleStatus(s: Session) {
-  if (s.closed) return;
-  clearTimeout(s.statusTimer);
-  s.statusTimer = setTimeout(() => updateStatus(s), 150);
-}
-
-// statusLine のコマンドを、Claude Code と同じく標準入力に情報を渡して動かし、標準出力を受け取る
-function runStatusLine(command: string, input: string, cwd: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    const proc = spawn("sh", ["-c", command], { cwd, stdio: ["pipe", "pipe", "ignore"] });
-    let out = "";
-    // 固まったスクリプトのせいで表示が止まらないよう、待つのは少しだけにする
-    const timer = setTimeout(() => { proc.kill("SIGKILL"); resolve(null); }, 3000);
-    proc.stdout!.on("data", (d) => { out += d.toString(); });
-    proc.once("error", () => { clearTimeout(timer); resolve(null); });
-    proc.once("close", () => { clearTimeout(timer); resolve(out.trim() ? out : null); });
-    proc.stdin!.on("error", () => {});
-    proc.stdin!.end(input);
-  });
-}
-
-// 今の effort は別のプロセスに聞く(数秒かかる)。同じ条件の問い合わせは、タブが違ってもまとめる。
-const effortAnswers = new Map<string, { at: number; answer: Promise<string | null> }>();
-const effortProcs = new Set<ChildProcess>();
-// 設定を書き換えたときに古い答えを使い続けないよう、しばらくしたら聞き直す
-const EFFORT_TTL_MS = 5 * 60 * 1000;
-
-function askEffort(bin: string, args: string[], cwd: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    const proc = spawn(bin, args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
-    effortProcs.add(proc);
-    let out = "";
-    const timer = setTimeout(() => proc.kill("SIGKILL"), 20000);
-    proc.stdout!.on("data", (d) => { out += d.toString(); });
-    const done = (value: string | null) => { clearTimeout(timer); effortProcs.delete(proc); resolve(value); };
-    proc.once("error", () => done(null));
-    proc.once("close", () => {
-      try { done(parseEffortStatus(JSON.parse(out).result)); } catch { done(null); }
-    });
-  });
-}
-
-function refreshEffort(s: Session, model: string) {
-  if (!chat) return;
-  // /effort auto の後は、起動時に渡した値も使わずモデルの既定に戻る
-  const flag = s.conversation.effort === "auto" ? undefined : chat.effort;
-  const key = JSON.stringify([chat.cwd, model, flag ?? null]);
-  let entry = effortAnswers.get(key);
-  const fresh = !!entry && now() - entry.at <= EFFORT_TTL_MS;
-  if (s.effortKey === key && fresh) return;
-  // モデルが変わったら、前のモデルの値は出さない
-  if (s.effortKey !== key) s.baseEffort = undefined;
-  s.effortKey = key;
-  if (!entry || !fresh) {
-    entry = { at: now(), answer: askEffort(chat.claude ?? "claude", effortQuery(model, flag), chat.cwd) };
-    effortAnswers.set(key, entry);
-  }
-  entry.answer.then((effort) => {
-    if (s.effortKey !== key) return;
-    s.baseEffort = effort;
-    scheduleStatus(s);
-  });
-}
-
-// /model で選んだ直後は、まだ前のモデルの init しか届いていない
-function currentModelId(s: Session, settingsModel: string | null): string | null {
-  const c = s.conversation;
-  // 起動時に渡したモデル(--model)は、設定ファイルのモデルより優先される
-  return c.modelLabel ? modelFromLabel(s.models, c.modelLabel) : c.model ?? initialModel(s.models, chat?.model ?? settingsModel);
-}
-
-// mode を省くと、Shift+Tab と同じく次のモードにする。表示は Claude Code の知らせを待たずに変える。
-function changeMode(s: Session, mode: unknown) {
-  if (!chat) return;
-  const c = s.conversation;
-  const current = c.permissionMode ?? s.initialMode ?? "default";
-  const next = typeof mode === "string" ? mode : nextMode(current, {
-    // 起動時に許していなければ、Claude Code が断る
-    bypass: chat.permissionMode === "bypassPermissions" || s.initialMode === "bypassPermissions",
-    auto: autoModeAvailable(s.models, currentModelId(s, readSettings(chat.cwd, homedir()).model)),
-  });
-  (s.modeRequests ??= new Map()).set(s.claude.setPermissionMode(next), current);
-  c.permissionMode = next;
-  scheduleStatus(s);
-}
-
-async function updateStatus(s: Session) {
-  if (s.closed || !chat) return;
-  if (s.statusRunning) { s.statusAgain = true; return; }
-  s.statusRunning = true;
-  try {
-    const c = s.conversation;
-    const settings = readSettings(chat.cwd, homedir());
-    const modelId = currentModelId(s, settings.model);
-    const model = modelId ? modelName(s.models, modelId) : c.modelLabel ?? null;
-    if (modelId) refreshEffort(s, modelId);
-    // どのモデルか引けなかったら(opusplan など)、前のモデルの effort は出さない
-    else { s.effortKey = undefined; s.baseEffort = undefined; }
-    let lines = null;
-    if (settings.statusLine) {
-      const input = statusInput({
-        sessionId: c.sessionId, transcriptPath: c.sessionId ? transcriptPath(chat.cwd, c.sessionId) : undefined, cwd: chat.cwd,
-        model: modelId ?? undefined, modelName: model ?? undefined, version: c.version, outputStyle: c.outputStyle,
-        costUsd: c.costUsd, contextTokens: c.contextTokens, contextWindow: c.contextWindow, rateLimits: limits,
-      });
-      const out = await runStatusLine(settings.statusLine, JSON.stringify(input), chat.cwd);
-      lines = out === null ? null : parseAnsi(out);
-    }
-    // /effort で選んだ値を優先し、なければ別のプロセスに聞いた値。聞けなかったときは、起動時に渡した値や設定の値で補う。
-    const chosen = c.effort && c.effort !== "auto" ? c.effort : null;
-    const fallback = c.effort === "auto" ? null : chat.effort ?? settings.effort ?? null;
-    const effort = chosen ?? (s.baseEffort === undefined || s.baseEffort === null ? fallback : s.baseEffort);
-    const msg = { type: "status", tab: s.tab, mode: c.permissionMode ?? s.initialMode ?? null, effort, model, lines };
-    const key = JSON.stringify(msg);
-    if (!s.closed && key !== s.lastStatus) { s.lastStatus = key; send(msg); }
-  } finally {
-    s.statusRunning = false;
-    if (s.statusAgain) { s.statusAgain = false; scheduleStatus(s); }
-  }
-}
-
 // statusLine には時刻など、イベントがなくても変わるものがある
-setInterval(() => { const s = active ? sessions.get(active) : undefined; if (s) scheduleStatus(s); }, 10000).unref();
+setInterval(() => { const s = active ? sessions.get(active) : undefined; if (s) s.agent.refreshStatus(); }, 10000).unref();
 
 async function selectSession(tab: string) {
   if (!sessions.has(tab)) return;
@@ -394,8 +252,7 @@ async function closeSession(tab: string) {
   const s = sessions.get(tab);
   if (!s) return;
   s.closed = true;
-  clearTimeout(s.statusTimer);
-  s.claude.stop();
+  s.agent.stop();
   sessions.delete(tab);
   if (active === tab) active = null;
   await host.eval(`emakicc.drop(${JSON.stringify(tab)})`).catch(() => {});
@@ -407,7 +264,7 @@ function answerPermission(s: Session | undefined, id: string | undefined, decisi
   const requestId = id ?? pendingPermissions(s.conversation)[0] ?? "";
   const resolved = resolvePermission(s.conversation, requestId, decision);
   if (!resolved) return;
-  s.claude.respond(requestId, resolved.response);
+  s.agent.respondPermission(requestId, resolved.effectiveDecision, resolved.meta);
   mark(s, resolved.changed);
 }
 
@@ -476,9 +333,12 @@ async function handle(msg: any) {
       send({ type: "result", id: msg.id, value: edit ? { path: edit.path, before: edit.before ?? null, after: edit.after ?? null } : null });
       break;
     }
-    case "sessions.list":
-      send({ type: "result", id: msg.id, value: chat ? listSessions(chat.cwd) : [] });
+    case "sessions.list": {
+      const providerId = msg.provider ?? chat?.provider ?? DEFAULT_PROVIDER;
+      const value = chat ? await registry.get(providerId).listSessions(chat) : [];
+      send({ type: "result", id: msg.id, value });
       break;
+    }
     case "prompt": {
       const s = target(msg);
       if (!s) break;
@@ -486,12 +346,12 @@ async function handle(msg: any) {
       s.turn = turn;
       turns.push(turn);
       mark(s, addUser(s.conversation, msg.text));
-      s.claude.prompt(msg.text);
+      s.agent.prompt(msg.text);
       break;
     }
     case "mode": {
       const s = target(msg);
-      if (s) changeMode(s, msg.mode);
+      if (s) s.agent.changeMode(typeof msg.mode === "string" ? msg.mode : undefined);
       break;
     }
     case "interrupt": {
@@ -499,7 +359,7 @@ async function handle(msg: any) {
       if (!s) break;
       // msg.restore: 質問を入力欄に戻す(入力欄が空のときだけ Neovim が頼む)。removed は会話から質問を消したかどうか。
       const restored = interrupt(s.conversation, msg.restore === true);
-      s.claude.interrupt();
+      s.agent.interrupt();
       if (restored) {
         send({ type: "restore", tab: s.tab, text: restored.text, removed: restored.removed });
         mark(s, []);
@@ -564,8 +424,8 @@ let shuttingDown = false;
 async function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  for (const s of sessions.values()) s.claude.stop();
-  for (const p of effortProcs) p.kill("SIGKILL");
+  for (const s of sessions.values()) s.agent.stop();
+  registry.dispose();
   await host.stop().catch(() => {});
   for (const w of written.values()) if (existsSync(w.path)) unlinkSync(w.path);
   process.exit(code);
