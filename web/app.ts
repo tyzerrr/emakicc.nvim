@@ -1,5 +1,5 @@
 // 会話画面。ホストから発言を1件ずつ受け取り(emakicc.set)、markdown・コード・mermaidを描く。
-import { marked } from "marked";
+import { markdown } from "./markdown";
 import hljs from "highlight.js/lib/common";
 import mermaid from "mermaid";
 import DOMPurify from "dompurify";
@@ -152,7 +152,7 @@ function diagram(): Diagram {
 
 function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown): HTMLElement {
   const el = document.createElement("div");
-  const html = marked.parser(Object.assign([block.token], { links }) as any);
+  const html = markdown.parser(Object.assign([block.token], { links }) as any);
   el.innerHTML = DOMPurify.sanitize(html);
   el.querySelectorAll("pre code").forEach((c) => hljs.highlightElement(c as HTMLElement));
   // コードは、そのままコピーできるようにボタンを付ける(会話は画像なので、文字を選んでコピーはできない)

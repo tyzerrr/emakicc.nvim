@@ -193,6 +193,8 @@ function reply(prompt: string, history: string[]): Reply {
       ] };
     case "jp-link":
       return { messages: [[text("[メモ](設計/メモ.md) と [手順](docs/%E6%89%8B%E9%A0%86.md#L3) を参照。\n")]] };
+    case "pr-link":
+      return { messages: [[text("PRを作成しました: https://github.com/org/repo/pull/123（draft、baseはmainです） と https://github.com/org/repo/pull/456(draft)\n")]] };
     case "table":
       return { messages: [[text("| 名前 | 値 |\n|---|---|\n| a | 1 |\n| b | 2 |\n")]] };
     case "markdown":

@@ -132,6 +132,25 @@ describe("ファイルの場所とリンク", () => {
     expect(pageEvents(from).map((m) => [m.path, m.line])).toEqual([["設計/メモ.md", undefined], ["docs/手順.md", 3]]);
   });
 
+  test("裸の URL の直後に日本語や注釈の括弧が続いても、URL の部分だけをリンクとして開く", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "scenario:pr-link");
+    const from = h.messages.length;
+
+    expect(await h.eval<string[]>(`[...document.querySelectorAll("${V} a")].map((a) => a.textContent)`)).toEqual([
+      "https://github.com/org/repo/pull/123",
+      "https://github.com/org/repo/pull/456",
+    ]);
+    await click(`${V} a`, 0);
+    await click(`${V} a`, 1);
+
+    await h.until(() => pageEvents(from).length === 2, "2つのリンク");
+    expect(pageEvents(from)).toEqual([
+      { type: "page", event: "link", url: "https://github.com/org/repo/pull/123" },
+      { type: "page", event: "link", url: "https://github.com/org/repo/pull/456" },
+    ]);
+  });
+
   test("拡大ビューアを開いている間は、裏に隠れた場所に目印を付けない", async () => {
     const tab = await h.tab();
     await h.ask(tab, "scenario:refs");
