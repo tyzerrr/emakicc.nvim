@@ -7,11 +7,15 @@ import { Marked } from "marked";
 
 const SCHEME_OR_WWW = /^(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)/;
 const HOST = "[a-zA-Z0-9][a-zA-Z0-9_-]*(?:\\.[a-zA-Z0-9][a-zA-Z0-9_-]*)*\\.?";
+// パスワード中の ! などの記号(RFC 3986 sub-delims)で認証情報が切れないようにする(括弧は注釈との誤認を避けて除く)
+const USERINFO = "[A-Za-z0-9\\-._~!$&'*+,;=:%]+@";
 // 接続先の直後に / ? # 以外が続く場合(例: https://example.com(draft))はホストまでで切る。
 // パスには [ ] を含めない([URL] や URL[draft] を取り込まないため)。クエリ・フラグメントでは許す。
 const BARE_URL = new RegExp(
-  `^(?:((?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\\/\\/)(?:[A-Za-z0-9\\-._~%+:]+@)?(?:\\[[0-9a-fA-F:.]+\\]|${HOST})|(www\\.)${HOST})(?::\\d+)?(?:\\/[A-Za-z0-9\\-._~!$&'()*+,;=:@%/]*)?(?:\\?[A-Za-z0-9\\-._~!$&'()*+,;=:@%/?[\\]]*)?(?:#[A-Za-z0-9\\-._~!$&'()*+,;=:@%/?[\\]]*)?`,
+  `^(?:((?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\\/\\/)(?:${USERINFO})?(\\[[0-9a-fA-F:.]+\\]|${HOST})|(www\\.)(${HOST}))((?::\\d+)?(?:\\/[A-Za-z0-9\\-._~!$&'()*+,;=:@%/]*)?(?:\\?[A-Za-z0-9\\-._~!$&'()*+,;=:@%/?[\\]]*)?(?:#[A-Za-z0-9\\-._~!$&'()*+,;=:@%/?[\\]]*)?)`,
 );
+
+const TRAILING_PUNCT = new Set("?!.,:;*_'\"~");
 
 // 対になっていない括弧(URL を囲む閉じ括弧や、日本語の手前で切れた開き括弧)の位置で切る
 function balance(url: string, open: string, close: string): string {
@@ -26,24 +30,56 @@ function balance(url: string, open: string, close: string): string {
   return stack.length ? url.slice(0, stack[0]) : url;
 }
 
-function trimBareUrl(raw: string): string {
-  let url = raw;
-  let prev: string;
-  do {
-    prev = url;
-    // GFM と同じく、末尾の HTML 実体参照と句読点・装飾記号を外す
-    url = url.replace(/&[a-zA-Z0-9]+;$/, "");
-    url = url.replace(/[?!.,:;*_'"~]+$/, "");
-    url = balance(url, "(", ")");
-    url = balance(url, "[", "]");
+function stripTrailingEntity(url: string, end: number): number {
+  if (end < 3 || url[end - 1] !== ";") return end;
+  let i = end - 2;
+  while (i > 0 && /[a-zA-Z0-9]/.test(url[i])) i--;
+  return i < end - 2 && url[i] === "&" ? i : end;
+}
+
+// ホストだけで一致が止まった直後に国際化ドメインの続き(例: sub.日本語.jp, bücher.example.com)が
+// ある場合、手前の ASCII 部分だけを別ホストへのリンクにしない。
+function isSplitIdn(host: string, rest: string): boolean {
+  if (host.endsWith(".") && /^[\p{L}\p{N}]/u.test(rest)) return true;
+  if (!host.includes(".") && /^[\p{L}\p{N}-]+\.[\p{L}\p{N}]/u.test(rest)) return true;
+  return /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}][\p{L}\p{N}-]*\.[\p{L}\p{N}]/u.test(rest);
+}
+
+// 末尾から1回の走査で HTML 実体参照・句読点・パス末尾の注釈括弧を外す(連なる注釈で O(n^2) にしないため)
+function trimBareUrl(raw: string, prefixLen: number): string {
+  let url = balance(raw, "(", ")");
+  const afterBracket = balance(url, "[", "]");
+  if (afterBracket !== url) url = balance(afterBracket, "(", ")");
+
+  const pathStart = url.indexOf("/", prefixLen);
+  const queryOrHash = url.search(/[?#]/);
+
+  let end = url.length;
+  while (end > prefixLen) {
+    const afterEntity = stripTrailingEntity(url, end);
+    if (afterEntity !== end) {
+      end = afterEntity;
+      continue;
+    }
+    if (TRAILING_PUNCT.has(url[end - 1])) {
+      end--;
+      continue;
+    }
     // パス末尾に空白なしで付いた半角の注釈括弧(例: .../pull/123(draft))を外す。
     // Wikipedia の Rust_(programming_language) のように _ や / に続く括弧や、クエリ・フラグメント内の括弧は残す。
-    if (!url.includes("?") && !url.includes("#")) {
-      const m = url.match(/^((?:[a-z]+:\/\/|www\.)[^/]+\/.*[^_/(])\([^()]+\)$/i);
-      if (m) url = m[1];
+    if (pathStart >= 0 && (queryOrHash < 0 || queryOrHash >= end) && end > pathStart + 1 && url[end - 1] === ")") {
+      const open = url.lastIndexOf("(", end - 2);
+      if (open > pathStart && open < end - 2 && url.indexOf(")", open + 1) === end - 1) {
+        const prev = url[open - 1];
+        if (prev !== "_" && prev !== "/" && prev !== "(") {
+          end = open;
+          continue;
+        }
+      }
     }
-  } while (url !== prev);
-  return url;
+    break;
+  }
+  return url.slice(0, end);
 }
 
 export const markdown = new Marked({
@@ -53,10 +89,13 @@ export const markdown = new Marked({
       if (!SCHEME_OR_WWW.test(src)) return false;
       const cap = BARE_URL.exec(src);
       if (!cap) return undefined;
-      const text = trimBareUrl(cap[0]);
-      const prefix = cap[1] ?? cap[2] ?? "";
+      const prefix = cap[1] ?? cap[3] ?? "";
+      const host = cap[2] ?? cap[4] ?? "";
+      const suffix = cap[5] ?? "";
+      if (!suffix && isSplitIdn(host, src.slice(cap[0].length))) return undefined;
+      const text = trimBareUrl(cap[0], prefix.length);
       if (text.length <= prefix.length) return undefined;
-      const href = cap[2] ? "http://" + text : text;
+      const href = cap[3] ? "http://" + text : text;
       return {
         type: "link",
         raw: text,

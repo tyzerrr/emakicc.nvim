@@ -94,6 +94,9 @@ describe("会話の markdown の URL 解析", () => {
     expect(links("https://example.com(draft)")).toEqual([
       { href: "https://example.com", label: "https://example.com" },
     ]);
+    expect(links("https://user:p!ss@example.com/docs（注）")).toEqual([
+      { href: "https://user:p!ss@example.com/docs", label: "https://user:p!ss@example.com/docs" },
+    ]);
     expect(links("https://example.com/search?filter[status]=open")).toEqual([
       { href: "https://example.com/search?filter%5Bstatus%5D=open", label: "https://example.com/search?filter[status]=open" },
     ]);
@@ -106,6 +109,35 @@ describe("会話の markdown の URL 解析", () => {
     expect(links("https://example.com/a&amp;")).toEqual([
       { href: "https://example.com/a", label: "https://example.com/a" },
     ]);
+  });
+
+  test("国際化ドメインの途中で ASCII 部分だけを別ホストへのリンクにしない", () => {
+    for (const text of [
+      "https://sub.日本語.jp/path",
+      "https://bücher.example.com/docs",
+      "https://café.fr/menu",
+      "https://a.café.fr/menu",
+      "https://foo日本語.com/docs",
+      "https://example.co.日本語",
+    ]) {
+      expect(links(text)).toEqual([]);
+    }
+    // 通常のドメインの後ろに日本語の文が続く場合はリンクにする
+    expect(links("https://example.comを作成しました")).toEqual([
+      { href: "https://example.com", label: "https://example.com" },
+    ]);
+    expect(links("https://example.comのREADME.mdを見て")).toEqual([
+      { href: "https://example.com", label: "https://example.com" },
+    ]);
+  });
+
+  test("注釈括弧が大量に連なっても線形時間で外せる", () => {
+    const input = "https://github.com/org/repo/pull/123" + "(draft)".repeat(4000);
+    const t0 = performance.now();
+    expect(links(input)).toEqual([
+      { href: "https://github.com/org/repo/pull/123", label: "https://github.com/org/repo/pull/123" },
+    ]);
+    expect(performance.now() - t0).toBeLessThan(500);
   });
 
   test("1文に複数の URL があってもそれぞれ正しく切り出す", () => {
