@@ -77,6 +77,7 @@ That is the whole spec. The plugin ships its own `lazy.lua`, which lazy.nvim mer
 | `<leader>ad` | Fork the current session |
 | `<leader>ax` | Close the session tab |
 | `<leader>af` | Toggle the pane width |
+| `<leader>aF` | Toggle fullscreen mode |
 | `<leader>az` | Open the nearest diagram in the zoom viewer |
 | `<leader>as` | Search the conversation |
 | `]a` / `[a` | Next / previous session |
@@ -112,6 +113,7 @@ To try it without touching your config, clone the repository and run `make demo`
 | Function | Command | What it does |
 |---|---|---|
 | `toggle()` | `:EmakiccToggle` | Show or hide the pane. A hidden conversation keeps running. |
+| `toggle_fullscreen()` | `:EmakiccFullscreen` | Switch between fullscreen mode (filling the whole terminal) and the split pane. Opens in fullscreen when closed. |
 | `new_session()` | `:EmakiccNew` | Start a new conversation in a new tab. |
 | `resume_session()` | `:EmakiccResume` | Pick a past conversation in this directory and continue it. |
 | `fork_session()` | `:EmakiccFork` | Start a new conversation that keeps the context of the current one. The original stays as it is. |
@@ -137,6 +139,7 @@ Past conversations are the ones Claude Code saved for the current working direct
 | Pane | `j` `k` `<C-d>` `<C-u>` `gg` `G` | Scroll |
 | Pane | `i` / `Enter` | Go to the prompt |
 | Pane | `f` | Toggle between full width and the normal width |
+| Pane / prompt (normal) | `F` / `<C-w>F` | Toggle between fullscreen mode and the split pane |
 | Over the pane | Trackpad or wheel | Scroll, wherever the focus is |
 | Both | `q` | Hide the pane |
 
@@ -294,6 +297,7 @@ Pass options to `setup()` (the `opts` table in lazy.nvim). The defaults are show
 ```lua
 require("emakicc").setup({
   width_percentage = 0.5,   -- pane width as a share of the screen
+  fullscreen = false,       -- open in fullscreen mode (filling the whole terminal)
   input_height = 5,         -- prompt height in lines
   wheel_step = nil,         -- pixels per wheel event; defaults to three lines
   wheel_zoom = 0.03,        -- zoom change per Ctrl+scroll event (about 3%)
