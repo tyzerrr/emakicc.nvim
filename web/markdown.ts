@@ -6,6 +6,7 @@
 import { Marked } from "marked";
 
 const SCHEME_OR_WWW = /^(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)/;
+const EMAIL = /^[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])/;
 const HOST = "[a-zA-Z0-9][a-zA-Z0-9_-]*(?:\\.[a-zA-Z0-9][a-zA-Z0-9_-]*)*\\.?";
 // RFC 3986 の userinfo(unreserved / pct-encoded / sub-delims / ":")。記号を含むパスワードで手前の語がホスト扱いされないようにする。
 const USERINFO = "[A-Za-z0-9\\-._~!$&'()*+,;=:%]+@";
@@ -91,25 +92,27 @@ export const markdown = new Marked({
     url(src) {
       // メールアドレスなどは marked 既定の解析に任せる
       if (!SCHEME_OR_WWW.test(src)) return false;
+      // www.user@example.com や www.first+tag@example.com を www. の URL として途中で切らない
+      if (src.startsWith("www.")) {
+        const email = EMAIL.exec(src);
+        if (email) {
+          return {
+            type: "link",
+            raw: email[0],
+            text: email[0],
+            href: "mailto:" + email[0],
+            autolink: true,
+            tokens: [{ type: "text", raw: email[0], text: email[0] }],
+          };
+        }
+      }
       const cap = BARE_URL.exec(src);
       if (!cap) return undefined;
       const prefix = cap[1] ?? cap[3] ?? "";
       const host = cap[2] ?? cap[4] ?? "";
       const suffix = cap[5] ?? "";
       const rest = src.slice(cap[0].length);
-      // www.user@example.com のように @ が続く場合は、www. を URL として途中で切らずメールとして扱う
-      if (cap[3] && !suffix && rest.startsWith("@")) {
-        const email = /^[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\w-])/.exec(src);
-        if (!email) return undefined;
-        return {
-          type: "link",
-          raw: email[0],
-          text: email[0],
-          href: "mailto:" + email[0],
-          autolink: true,
-          tokens: [{ type: "text", raw: email[0], text: email[0] }],
-        };
-      }
+      if (cap[3] && !suffix && rest.startsWith("@")) return undefined;
       if (!suffix && isTruncatedHost(host, rest)) return undefined;
       const authority = cap[0].slice(0, cap[0].length - suffix.length);
       const text = trimBareUrl(authority, suffix, prefix.length);

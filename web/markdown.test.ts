@@ -166,6 +166,9 @@ describe("会話の markdown の URL 解析", () => {
     expect(links("www.user@example.com（連絡先）")).toEqual([
       { href: "mailto:www.user@example.com", label: "www.user@example.com" },
     ]);
+    expect(links("www.first+tag@example.com（連絡先）")).toEqual([
+      { href: "mailto:www.first+tag@example.com", label: "www.first+tag@example.com" },
+    ]);
     expect(links("[PR][1]\n\n[1]: https://github.com/org/repo/pull/123")).toEqual([
       { href: "https://github.com/org/repo/pull/123", label: "PR" },
     ]);
