@@ -2123,19 +2123,15 @@ function M.resume_session(opts)
 		end
 		local trimmed = vim.trim((tostring(query):gsub("[%z\1-\31]+", " ")))
 		if trimmed ~= "" then
-			for _, s in ipairs(sessions) do
-				if s.id == trimmed then
-					resume(s)
-					return
-				end
+			-- 確認なしで即再開するのは、従来どおり ID 完全一致か題名の部分一致が 1 件だけのときに限る
+			local direct = commands.find_sessions(sessions, trimmed)
+			if #direct == 1 then
+				resume(direct[1])
+				return
 			end
 			local matched = picker.filter(sessions, trimmed)
 			if #matched == 0 then
 				vim.notify("「" .. trimmed .. "」に当てはまるセッションがありません", vim.log.levels.INFO)
-				return
-			elseif #matched == 1 and matched[1].match_source == "title" then
-				-- 履歴本文のみの一致はプレビューで確認してから再開する(Codex 等の部分補完で誤って即再開するのも防ぐ)
-				resume(matched[1].item)
 				return
 			end
 		end
