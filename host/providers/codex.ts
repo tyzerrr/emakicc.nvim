@@ -64,17 +64,6 @@ export function resolveCodexCommand(config: ChatConfig): { cmd: string; args: st
   return { cmd, args };
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} がタイムアウトしました`)), ms);
-    timer.unref?.();
-    promise.then(
-      (v) => { clearTimeout(timer); resolve(v); },
-      (e) => { clearTimeout(timer); reject(e); },
-    );
-  });
-}
-
 function mapPlanStatus(status: unknown): string {
   if (status === "completed") return "completed";
   if (status === "inProgress" || status === "in_progress") return "in_progress";
@@ -84,20 +73,107 @@ function mapPlanStatus(status: unknown): string {
 function extractUserText(content: any): string {
   if (!Array.isArray(content)) return "";
   return content
-    .map((c: any) => (c?.type === "text" && typeof c.text === "string" ? c.text : ""))
+    .map((c: any) => {
+      if (c?.type === "text" && typeof c.text === "string") return c.text;
+      if (c?.type === "skill" && typeof c.name === "string" && c.name) return `/${c.name}`;
+      return "";
+    })
     .filter(Boolean)
     .join("\n");
 }
 
-function buildFileChangeEdit(changes: any): FileEdit | null {
-  if (!Array.isArray(changes)) return null;
-  for (const ch of changes) {
-    if (typeof ch?.path !== "string" || typeof ch?.diff !== "string") continue;
-    const parsed = diffFromUnified(ch.path, ch.diff);
-    if (parsed) return parsed;
-    if (ch.kind?.type === "add" && ch.diff) return diffFromTexts(ch.path, null, ch.diff);
-  }
+function buildSingleFileChangeEdit(ch: any): FileEdit | null {
+  if (typeof ch?.path !== "string" || typeof ch?.diff !== "string") return null;
+  const parsed = diffFromUnified(ch.path, ch.diff);
+  if (parsed) return parsed;
+  if (ch.kind?.type === "add" && ch.diff) return diffFromTexts(ch.path, null, ch.diff);
   return null;
+}
+
+type FileChangeToolEntry = {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+  result: string;
+  edit: FileEdit | null;
+};
+
+// 1つの fileChange に複数ファイルが含まれる場合でも各ファイルの差分を失わないよう、ファイル単位のツール項目へ展開する
+function fileChangeEntries(item: any): FileChangeToolEntry[] {
+  const changes = Array.isArray(item?.changes) ? item.changes : [];
+  if (changes.length === 0) {
+    return [{ id: item.id, name: "Edit", input: {}, result: "", edit: null }];
+  }
+  return changes.map((ch: any, idx: number) => ({
+    id: idx === 0 ? item.id : `${item.id}#${idx}`,
+    name: ch?.kind?.type === "add" ? "Write" : "Edit",
+    input: typeof ch?.path === "string" && ch.path ? { file_path: ch.path } : {},
+    result: typeof ch?.path === "string" ? ch.path : "",
+    edit: buildSingleFileChangeEdit(ch),
+  }));
+}
+
+export type CodexSkillRecord = {
+  commandName: string;
+  name: string;
+  path: string;
+  description: string;
+  aliases: string[];
+};
+
+export type CodexUserInput =
+  | { type: "text"; text: string; text_elements: unknown[] }
+  | { type: "skill"; name: string; path: string };
+
+const BUILTIN_COMMAND_NAMES = new Set(["model", "effort", "compact"]);
+
+// skills/list の結果からスキル名とパスを保持し、組み込みコマンド(/model・/effort・/compact)と同名のスキルは skill: 接頭辞で区別する
+export function registerCodexSkills(rawData: any): CodexSkillRecord[] {
+  if (!Array.isArray(rawData)) return [];
+  const usedCommands = new Set<string>();
+  const seenSkillKeys = new Set<string>();
+  const out: CodexSkillRecord[] = [];
+  for (const entry of rawData) {
+    for (const s of Array.isArray(entry?.skills) ? entry.skills : []) {
+      if (typeof s?.name !== "string" || !s.name || typeof s?.path !== "string" || !s.path || s.enabled === false) continue;
+      const key = `${s.name}\0${s.path}`;
+      if (seenSkillKeys.has(key)) continue;
+      seenSkillKeys.add(key);
+      const collidesBuiltin = BUILTIN_COMMAND_NAMES.has(s.name);
+      let commandName = collidesBuiltin || usedCommands.has(s.name) ? `skill:${s.name}` : s.name;
+      if (usedCommands.has(commandName)) {
+        let n = 2;
+        while (usedCommands.has(`${commandName}-${n}`)) n++;
+        commandName = `${commandName}-${n}`;
+      }
+      usedCommands.add(commandName);
+      out.push({
+        commandName,
+        name: s.name,
+        path: s.path,
+        description: String(s.interface?.shortDescription || s.shortDescription || s.description || ""),
+        aliases: collidesBuiltin ? [s.name] : [],
+      });
+    }
+  }
+  return out;
+}
+
+// 補完で選んだ `/<skill>` を Codex の skill UserInput へ変換する(後ろに文章が続く場合は text 入力も併せて送る)
+export function buildCodexTurnInput(text: string, skills: CodexSkillRecord[]): CodexUserInput[] {
+  const m = text.trim().match(/^\/([^\s/]+)(?:\s+([\s\S]*))?$/);
+  if (m) {
+    const cmd = m[1];
+    const rest = (m[2] ?? "").trim();
+    const skill = skills.find((s) => s.commandName === cmd)
+      ?? (cmd.startsWith("skill:") ? skills.find((s) => s.name === cmd.slice("skill:".length)) : undefined);
+    if (skill) {
+      const inputs: CodexUserInput[] = [{ type: "skill", name: skill.name, path: skill.path }];
+      if (rest) inputs.push({ type: "text", text: rest, text_elements: [] });
+      return inputs;
+    }
+  }
+  return [{ type: "text", text, text_elements: [] }];
 }
 
 function formatMcpResult(result: any, error: any): string {
@@ -125,14 +201,6 @@ function toolStartFromItem(item: any): { id: string; name: string; input: Record
           ...(typeof item.cwd === "string" ? { cwd: item.cwd } : {}),
         },
       };
-    case "fileChange": {
-      const first = Array.isArray(item.changes) ? item.changes[0] : undefined;
-      return {
-        id: item.id,
-        name: first?.kind?.type === "add" ? "Write" : "Edit",
-        input: typeof first?.path === "string" ? { file_path: first.path } : {},
-      };
-    }
     case "mcpToolCall":
       return {
         id: item.id,
@@ -157,12 +225,6 @@ function toolResultFromItem(item: any): { result: string; isError: boolean; edit
       const isError = item.status === "failed" || item.status === "declined" || (typeof item.exitCode === "number" && item.exitCode !== 0);
       return { result: typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : "", isError, edit: null };
     }
-    case "fileChange": {
-      const isError = item.status === "failed" || item.status === "declined";
-      const edit = buildFileChangeEdit(item.changes);
-      const summary = Array.isArray(item.changes) ? item.changes.map((c: any) => c?.path).filter(Boolean).join(", ") : "";
-      return { result: summary, isError, edit };
-    }
     case "mcpToolCall": {
       const isError = item.status === "failed" || !!item.error;
       return { result: formatMcpResult(item.result, item.error), isError, edit: null };
@@ -174,15 +236,22 @@ function toolResultFromItem(item: any): { result: string; isError: boolean; edit
   }
 }
 
+export type FileChangeTarget = {
+  paths: string[];
+  incomplete: boolean;
+};
+
 // Codex app-server の通知をプロバイダ非依存の AgentEvent 列へ変換する
 export class CodexEventTranslator {
   private streamedItems = new Set<string>();
   private seenTools = new Set<string>();
-  // fileChange 承認時に itemId から対象パスを引けるよう保持する
-  private fileChangePaths = new Map<string, string>();
+  // fileChange 承認時に itemId から全対象パスを引けるよう保持する
+  private fileChangeTargets = new Map<string, FileChangeTarget>();
+  private fileChangeSubIds = new Map<string, string[]>();
+  private compactedTurns = new Set<string>();
 
-  filePathForItem(itemId: string): string | undefined {
-    return this.fileChangePaths.get(itemId);
+  fileChangeTargetForItem(itemId: string): FileChangeTarget | undefined {
+    return this.fileChangeTargets.get(itemId);
   }
 
   finishTurn(): CodexTranslatedEvent[] {
@@ -192,8 +261,17 @@ export class CodexEventTranslator {
     }
     this.streamedItems.clear();
     this.seenTools.clear();
-    this.fileChangePaths.clear();
+    this.fileChangeTargets.clear();
+    this.fileChangeSubIds.clear();
+    this.compactedTurns.clear();
     return out;
+  }
+
+  private emitCompactedNotice(turnId: unknown): CodexTranslatedEvent[] {
+    const key = typeof turnId === "string" && turnId ? turnId : "__compact__";
+    if (this.compactedTurns.has(key)) return [];
+    this.compactedTurns.add(key);
+    return [{ event: { type: "notice", text: "会話を要約して圧縮しました" } }];
   }
 
   translate(method: string, params: any, discarding = false): CodexTranslatedEvent[] {
@@ -239,8 +317,32 @@ export class CodexEventTranslator {
         const item = params.item;
         if (!item || typeof item !== "object") return [];
         if (item.type === "reasoning") return [{ event: { type: "thinking" }, visual: false }];
-        if (item.type === "fileChange" && typeof item.id === "string" && typeof item.changes?.[0]?.path === "string") {
-          this.fileChangePaths.set(item.id, item.changes[0].path);
+        if (item.type === "fileChange" && typeof item.id === "string") {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          if (changes.length > 0) {
+            const paths: string[] = [];
+            const seen = new Set<string>();
+            let incomplete = false;
+            for (const ch of changes) {
+              if (typeof ch?.path === "string" && ch.path) {
+                if (!seen.has(ch.path)) {
+                  seen.add(ch.path);
+                  paths.push(ch.path);
+                }
+              } else {
+                incomplete = true;
+              }
+            }
+            this.fileChangeTargets.set(item.id, { paths, incomplete });
+          }
+          const entries = fileChangeEntries(item);
+          this.fileChangeSubIds.set(item.id, entries.map((e) => e.id));
+          const out: CodexTranslatedEvent[] = [];
+          for (const e of entries) {
+            this.seenTools.add(e.id);
+            out.push({ event: { type: "tool_start", id: e.id, name: e.name, input: e.input } });
+          }
+          return out;
         }
         const tool = toolStartFromItem(item);
         if (!tool) return [];
@@ -262,6 +364,34 @@ export class CodexEventTranslator {
           }
           return [];
         }
+        if (item.type === "contextCompaction") {
+          return this.emitCompactedNotice(params.turnId);
+        }
+        if (item.type === "fileChange" && typeof item.id === "string") {
+          const isError = item.status === "failed" || item.status === "declined";
+          const entries = fileChangeEntries(item);
+          const completedIds = new Set<string>();
+          const out: CodexTranslatedEvent[] = [];
+          for (const e of entries) {
+            completedIds.add(e.id);
+            if (!this.seenTools.has(e.id)) {
+              this.seenTools.add(e.id);
+              out.push({ event: { type: "tool_start", id: e.id, name: e.name, input: e.input } });
+            } else if (Object.keys(e.input).length > 0) {
+              out.push({ event: { type: "tool_input", id: e.id, input: e.input }, visual: false });
+            }
+            out.push({ event: { type: "tool_result", id: e.id, result: e.result, isError, edit: e.edit } });
+          }
+          for (const prevId of this.fileChangeSubIds.get(item.id) ?? []) {
+            if (!completedIds.has(prevId)) {
+              out.push({ event: { type: "tool_result", id: prevId, result: "", isError, edit: null } });
+            }
+          }
+          out.push({ event: { type: "files_changed" }, visual: false });
+          this.fileChangeTargets.delete(item.id);
+          this.fileChangeSubIds.delete(item.id);
+          return out;
+        }
         const tool = toolStartFromItem(item);
         const res = toolResultFromItem(item);
         if (!tool || !res) return [];
@@ -274,7 +404,6 @@ export class CodexEventTranslator {
         }
         out.push({ event: { type: "tool_result", id: tool.id, result: res.result, isError: res.isError, edit: res.edit } });
         out.push({ event: { type: "files_changed" }, visual: false });
-        this.fileChangePaths.delete(tool.id);
         return out;
       }
 
@@ -289,7 +418,7 @@ export class CodexEventTranslator {
       }
 
       case "thread/compacted":
-        return [{ event: { type: "notice", text: "会話を要約して圧縮しました" } }];
+        return this.emitCompactedNotice(params.turnId);
     }
     return [];
   }
@@ -308,6 +437,12 @@ export function translateCodexHistoryTurns(turns: any): AgentEvent[] {
         if (text) out.push({ type: "user_replay", text });
       } else if (item.type === "agentMessage" && typeof item.text === "string" && item.text) {
         out.push({ type: "text", text: item.text });
+      } else if (item.type === "fileChange" && typeof item.id === "string") {
+        const isError = item.status === "failed" || item.status === "declined";
+        for (const e of fileChangeEntries(item)) {
+          out.push({ type: "tool_start", id: e.id, name: e.name, input: e.input });
+          out.push({ type: "tool_result", id: e.id, result: e.result, isError, edit: e.edit });
+        }
       } else {
         const tool = toolStartFromItem(item);
         const res = toolResultFromItem(item);
@@ -348,6 +483,17 @@ const FALLBACK_EFFORTS: EffortChoice[] = [
   { value: "max", name: "Max" },
 ];
 
+export type CodexProviderOptions = {
+  listTimeoutMs?: number;
+  initTimeoutMs?: number;
+  discoveryTimeoutMs?: number;
+};
+
+type CodexTimeouts = {
+  initTimeoutMs: number;
+  discoveryTimeoutMs: number;
+};
+
 class CodexAgentSession implements AgentSession {
   readonly provider: ProviderId = "codex";
   private transport: AcpTransport;
@@ -358,7 +504,7 @@ class CodexAgentSession implements AgentSession {
   private modeQueue: Promise<void> = Promise.resolve();
   private threadId: string | null = null;
   private models: CodexModelRecord[] = [];
-  private skills: Command[] = [];
+  private skills: CodexSkillRecord[] = [];
   private currentModel: string | null = null;
   private currentEffort: string | null = null;
   private currentMode = "default";
@@ -384,6 +530,7 @@ class CodexAgentSession implements AgentSession {
     private spec: SessionSpec,
     private conversation: Conversation,
     private callbacks: AgentSessionCallbacks,
+    private timeouts: CodexTimeouts = { initTimeoutMs: 15000, discoveryTimeoutMs: 5000 },
   ) {
     const { cmd, args } = resolveCodexCommand(config);
     this.transport = new AcpTransport(cmd, args, config.cwd);
@@ -407,8 +554,11 @@ class CodexAgentSession implements AgentSession {
     if (!this.readyPromise) {
       this.readyPromise = this.initializeSession()
         .catch((e: any) => {
-          this.initError = String(e?.message ?? e);
+          if (this.closed) return;
+          const msg = String(e?.message ?? e);
+          this.initError = msg;
           this.transport.stop();
+          this.callbacks.onError(msg);
         })
         .finally(() => {
           this.ready = true;
@@ -421,14 +571,15 @@ class CodexAgentSession implements AgentSession {
     await this.transport.request("initialize", {
       clientInfo: { name: "emakicc.nvim", title: "emakicc.nvim", version: "0.1.0" },
       capabilities: null,
-    });
+    }, this.timeouts.initTimeoutMs);
     if (this.closed) return;
     this.transport.notify("initialized");
     this.callbacks.onInit();
 
+    // 候補一覧の取得が応答しなくても、タイムアウト後に候補なしでスレッド作成へ進む
     const [modelsRes, skillsRes] = await Promise.all([
-      this.transport.request("model/list", { limit: 100 }).catch(() => null),
-      this.transport.request("skills/list", { cwds: [this.config.cwd] }).catch(() => null),
+      this.transport.request("model/list", { limit: 100 }, this.timeouts.discoveryTimeoutMs).catch(() => null),
+      this.transport.request("skills/list", { cwds: [this.config.cwd] }, this.timeouts.discoveryTimeoutMs).catch(() => null),
     ]);
     if (this.closed) return;
 
@@ -450,22 +601,7 @@ class CodexAgentSession implements AgentSession {
     }
 
     if (Array.isArray(skillsRes?.data)) {
-      const seen = new Set<string>();
-      const cmds: Command[] = [];
-      for (const entry of skillsRes.data) {
-        for (const s of Array.isArray(entry?.skills) ? entry.skills : []) {
-          if (typeof s?.name !== "string" || !s.name || s.enabled === false || seen.has(s.name)) continue;
-          seen.add(s.name);
-          cmds.push({
-            name: s.name,
-            description: String(s.shortDescription || s.description || ""),
-            argumentHint: "",
-            aliases: [],
-            builtin: false,
-          });
-        }
-      }
-      this.skills = cmds;
+      this.skills = registerCodexSkills(skillsRes.data);
     }
 
     const providerCfg = resolveProviderSettings(this.config);
@@ -485,9 +621,9 @@ class CodexAgentSession implements AgentSession {
     let res: any;
     if (this.spec.resume) {
       const method = this.spec.fork ? "thread/fork" : "thread/resume";
-      res = await this.transport.request(method, { threadId: this.spec.resume, ...baseParams });
+      res = await this.transport.request(method, { threadId: this.spec.resume, ...baseParams }, this.timeouts.initTimeoutMs);
     } else {
-      res = await this.transport.request("thread/start", baseParams);
+      res = await this.transport.request("thread/start", baseParams, this.timeouts.initTimeoutMs);
     }
     if (this.closed) return;
 
@@ -548,16 +684,22 @@ class CodexAgentSession implements AgentSession {
     }));
     const efforts = this.currentEffortChoices();
     const modes: ModeChoice[] = CODEX_MODES.map((m) => ({ id: m.id, name: m.name, description: m.description }));
-    const commands: Command[] = [...this.skills];
-    const hasCmd = (name: string) => commands.some((c) => c.name === name);
-    if (models.length > 0 && !hasCmd("model")) {
+    const commands: Command[] = [];
+    if (models.length > 0) {
       commands.push({ name: "model", description: "モデルを切り替える", argumentHint: "<model>", aliases: [], builtin: true });
     }
-    if (efforts.length > 0 && !hasCmd("effort")) {
+    if (efforts.length > 0) {
       commands.push({ name: "effort", description: "思考の深さを切り替える", argumentHint: "<level>", aliases: [], builtin: true });
     }
-    if (!hasCmd("compact")) {
-      commands.push({ name: "compact", description: "会話を要約してコンテキストを圧縮する", argumentHint: "", aliases: [], builtin: true });
+    commands.push({ name: "compact", description: "会話を要約してコンテキストを圧縮する", argumentHint: "", aliases: [], builtin: true });
+    for (const s of this.skills) {
+      commands.push({
+        name: s.commandName,
+        description: s.description,
+        argumentHint: "",
+        aliases: s.aliases,
+        builtin: false,
+      });
     }
     this.callbacks.onCapabilities({ commands, models, modes, efforts });
   }
@@ -572,9 +714,44 @@ class CodexAgentSession implements AgentSession {
     });
   }
 
+  private beginTurn(): Promise<any> {
+    let resolveTurn!: (turn: any) => void;
+    let rejectTurn!: (err: Error) => void;
+    const turnDone = new Promise<any>((resolve, reject) => {
+      resolveTurn = resolve;
+      rejectTurn = reject;
+    });
+    // 開始 RPC の応答待ち中に stop()/onExit で reject されても未処理拒否にならないよう先に捕捉する
+    turnDone.catch(() => {});
+    this.activeTurn = { id: null, resolve: resolveTurn, reject: rejectTurn };
+    return turnDone;
+  }
+
+  private bindTurnId(turnId: string | null) {
+    if (!turnId || !this.activeTurn || this.activeTurn.id) return;
+    if (this.completedTurns.has(turnId)) {
+      const completed = this.completedTurns.get(turnId);
+      this.completedTurns.delete(turnId);
+      const w = this.activeTurn;
+      this.activeTurn = null;
+      w.resolve(completed);
+      return;
+    }
+    this.activeTurn.id = turnId;
+    if (this.interruptRequested && this.threadId) {
+      this.transport.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(() => {});
+    }
+  }
+
   private onNotification(method: string, params: any) {
     if (this.closed) return;
     if (typeof params?.threadId === "string" && this.threadId && params.threadId !== this.threadId) return;
+
+    if (method === "turn/started") {
+      const turnId = typeof params?.turn?.id === "string" ? params.turn.id : null;
+      this.bindTurnId(turnId);
+      return;
+    }
 
     if (method === "turn/completed") {
       const turn = params?.turn;
@@ -613,14 +790,20 @@ class CodexAgentSession implements AgentSession {
     this.pendingRpcPermissions.add(id);
 
     if (method === "item/commandExecution/requestApproval") {
+      const net = params?.networkApprovalContext;
+      const isNetwork = Boolean(net && typeof net === "object" && (typeof net.host === "string" || typeof net.protocol === "string"));
       const input: Record<string, unknown> = {};
+      if (isNetwork) {
+        if (typeof net.protocol === "string" && net.protocol) input.protocol = net.protocol;
+        if (typeof net.host === "string" && net.host) input.host = net.host;
+      }
       if (typeof params?.command === "string" && params.command) input.command = params.command;
       if (typeof params?.cwd === "string" && params.cwd) input.cwd = params.cwd;
       if (typeof params?.reason === "string" && params.reason) input.reason = params.reason;
       this.callbacks.onEvent({
         type: "permission_request",
         id: String(id),
-        tool: "Bash",
+        tool: isNetwork ? "Network" : "Bash",
         input,
         description: typeof params?.reason === "string" ? params.reason : undefined,
         alwaysLabel: "セッション中ずっと許可",
@@ -629,17 +812,26 @@ class CodexAgentSession implements AgentSession {
       return;
     }
 
-    const filePath = typeof params?.itemId === "string" ? this.translator.filePathForItem(params.itemId) : undefined;
-    const input: Record<string, unknown> = {};
-    if (filePath) input.file_path = filePath;
-    if (typeof params?.reason === "string" && params.reason) input.reason = params.reason;
-    if (typeof params?.grantRoot === "string" && params.grantRoot) input.grantRoot = params.grantRoot;
+    const target = typeof params?.itemId === "string" ? this.translator.fileChangeTargetForItem(params.itemId) : undefined;
+    const paths = target?.paths ?? [];
+    const incomplete = target?.incomplete ?? false;
+    const grantRoot = typeof params?.grantRoot === "string" && params.grantRoot ? params.grantRoot : undefined;
+    const reason = typeof params?.reason === "string" && params.reason ? params.reason : undefined;
+    const singleFile = paths.length === 1 && !incomplete && !grantRoot;
+    const input: Record<string, unknown> = singleFile
+      ? { file_path: paths[0], ...(reason ? { reason } : {}) }
+      : {
+          ...(paths.length > 0 ? { files: paths } : {}),
+          ...(incomplete ? { incomplete: true } : {}),
+          ...(grantRoot ? { grantRoot } : {}),
+          ...(reason ? { reason } : {}),
+        };
     this.callbacks.onEvent({
       type: "permission_request",
       id: String(id),
-      tool: "Edit",
+      tool: singleFile ? "Edit" : "FileChange",
       input,
-      description: typeof params?.reason === "string" ? params.reason : undefined,
+      description: reason,
       alwaysLabel: "セッション中ずっと許可",
       meta,
     });
@@ -694,48 +886,48 @@ class CodexAgentSession implements AgentSession {
         return;
       }
       if (trimmed === "/compact") {
+        // thread/compact/start は受付応答の後に圧縮ターンが走るため、turn/completed まで待ってから次の質問へ進む
+        const turnDone = this.beginTurn();
         try {
           await this.transport.request("thread/compact/start", { threadId: this.threadId });
-          this.callbacks.onEvent({ type: "notice", text: "会話の圧縮を開始しました" });
-          this.callbacks.onEvent({ type: "turn_end", isError: false });
+          const turn = await turnDone;
+          this.cancelling = false;
+          this.interruptRequested = false;
+          if (this.closed) return;
+          for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
+          const isError = turn?.status === "failed";
+          const interrupted = turn?.status === "interrupted";
+          this.callbacks.onEvent({
+            type: "turn_end",
+            isError,
+            errorText: isError ? String(turn?.error?.message ?? "会話の圧縮に失敗しました") : undefined,
+            interrupted,
+          });
+          this.emitStatus();
         } catch (e: any) {
+          this.activeTurn = null;
+          this.cancelling = false;
+          this.interruptRequested = false;
+          if (this.closed) return;
+          for (const item of this.translator.finishTurn()) this.callbacks.onEvent(item.event, item.visual);
           this.callbacks.onEvent({ type: "turn_end", isError: true, errorText: String(e?.message ?? e) });
         }
         return;
       }
 
       const modeCfg = this.modeDirty ? CODEX_MODE_MAP.get(this.currentMode) : undefined;
-      let resolveTurn!: (turn: any) => void;
-      let rejectTurn!: (err: Error) => void;
-      const turnDone = new Promise<any>((resolve, reject) => {
-        resolveTurn = resolve;
-        rejectTurn = reject;
-      });
-      this.activeTurn = { id: null, resolve: resolveTurn, reject: rejectTurn };
+      const turnDone = this.beginTurn();
 
       try {
         const startRes = await this.transport.request("turn/start", {
           threadId: this.threadId,
-          input: [{ type: "text", text, text_elements: [] }],
+          input: buildCodexTurnInput(text, this.skills),
           ...(this.modelDirty && this.currentModel ? { model: this.currentModel } : {}),
           ...(this.effortDirty && this.currentEffort ? { effort: this.currentEffort } : {}),
           ...(modeCfg ? { approvalPolicy: modeCfg.approvalPolicy, sandboxPolicy: sandboxToPolicy(modeCfg.sandbox, this.config.cwd) } : {}),
         });
         const turnId = typeof startRes?.turn?.id === "string" ? startRes.turn.id : null;
-        if (turnId && this.completedTurns.has(turnId)) {
-          const completed = this.completedTurns.get(turnId);
-          this.completedTurns.delete(turnId);
-          if (this.activeTurn) {
-            const w = this.activeTurn;
-            this.activeTurn = null;
-            w.resolve(completed);
-          }
-        } else if (this.activeTurn) {
-          this.activeTurn.id = turnId;
-          if (this.interruptRequested && turnId && this.threadId) {
-            this.transport.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(() => {});
-          }
-        }
+        this.bindTurnId(turnId);
 
         const turn = await turnDone;
         this.cancelling = false;
@@ -897,10 +1089,13 @@ export class CodexProvider implements AgentProvider {
   readonly id: ProviderId = "codex";
   private listTransports = new Set<AcpTransport>();
 
-  constructor(private opts: { listTimeoutMs?: number } = {}) {}
+  constructor(private opts: CodexProviderOptions = {}) {}
 
   createSession(config: ChatConfig, spec: SessionSpec, conversation: Conversation, callbacks: AgentSessionCallbacks): AgentSession {
-    return new CodexAgentSession(config, spec, conversation, callbacks);
+    return new CodexAgentSession(config, spec, conversation, callbacks, {
+      initTimeoutMs: this.opts.initTimeoutMs ?? 15000,
+      discoveryTimeoutMs: this.opts.discoveryTimeoutMs ?? 5000,
+    });
   }
 
   // Codex は thread/resume・thread/fork の応答に turns を含めて返すため、事前ファイル読み込みは行わない
@@ -913,33 +1108,30 @@ export class CodexProvider implements AgentProvider {
     const transport = new AcpTransport(cmd, args, config.cwd);
     this.listTransports.add(transport);
     const deadline = Date.now() + (this.opts.listTimeoutMs ?? 10000);
-    const remaining = () => Math.max(1, deadline - Date.now());
+    const remaining = (label: string) => {
+      const ms = deadline - Date.now();
+      if (ms <= 0) throw new Error(`${label} がタイムアウトしました`);
+      return ms;
+    };
     try {
       transport.start();
-      await withTimeout(
-        transport.request("initialize", {
-          clientInfo: { name: "emakicc.nvim", title: "emakicc.nvim", version: "0.1.0" },
-          capabilities: null,
-        }),
-        remaining(),
-        "Codex initialize",
-      );
+      await transport.request("initialize", {
+        clientInfo: { name: "emakicc.nvim", title: "emakicc.nvim", version: "0.1.0" },
+        capabilities: null,
+      }, remaining("Codex initialize"));
       transport.notify("initialized");
 
       const items: any[] = [];
       let cursor: string | undefined;
       const seenCursors = new Set<string>();
       for (let page = 0; page < 10; page++) {
-        const res = await withTimeout(
-          transport.request("thread/list", {
-            cwd: config.cwd,
-            limit: 30,
-            archived: false,
-            ...(cursor ? { cursor } : {}),
-          }),
-          remaining(),
-          "Codex thread/list",
-        );
+        const res = await transport.request("thread/list", {
+          cwd: config.cwd,
+          limit: 30,
+          archived: false,
+          sortKey: "updated_at",
+          ...(cursor ? { cursor } : {}),
+        }, remaining("Codex thread/list"));
         if (Array.isArray(res?.data)) items.push(...res.data);
         const next = typeof res?.nextCursor === "string" && res.nextCursor ? res.nextCursor : undefined;
         if (!next || seenCursors.has(next)) break;
@@ -963,8 +1155,6 @@ export class CodexProvider implements AgentProvider {
       return [...byId.values()]
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 30);
-    } catch {
-      return [];
     } finally {
       this.listTransports.delete(transport);
       transport.stop();

@@ -48,4 +48,22 @@ describe("許可の確認に出す、実行しようとしている内容", () =
     expect(write.title).toBe("/repo/a.ts");
     expect(write.rows.map((r) => r.text).join("\n")).toContain('"text": "hello"');
   });
+
+  test("Network 承認は接続先ホストとプロトコルを明示する", () => {
+    const d = permissionDetail("Network", { protocol: "https", host: "api.example.com", command: "curl https://api.example.com" });
+    expect(d.title).toBe("https://api.example.com");
+    expect(d.rows.map((r) => r.text)).toContain("protocol: https");
+    expect(d.rows.map((r) => r.text)).toContain("host: api.example.com");
+    expect(d.rows.map((r) => r.text)).toContain("curl https://api.example.com");
+  });
+
+  test("FileChange 承認は複数ファイルの全パスや対象不明を隠さず表示する", () => {
+    const multi = permissionDetail("FileChange", { files: ["a.ts", "b.ts", "c.ts"], reason: "Apply patch" });
+    expect(multi.title).toBe("3 件のファイル変更");
+    expect(multi.rows.map((r) => r.text)).toEqual(["a.ts", "b.ts", "c.ts", "Apply patch"]);
+
+    const unknown = permissionDetail("FileChange", {});
+    expect(unknown.title).toBe("対象ファイル不明");
+    expect(unknown.rows.map((r) => r.text)).toEqual(["対象ファイルが特定できません"]);
+  });
 });

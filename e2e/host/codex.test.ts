@@ -93,11 +93,45 @@ describe("Codex プロバイダ", () => {
     expect(turn.approvalPolicy).toBe("on-request");
     expect(turn.sandboxPolicy).toEqual({ type: "readOnly", networkAccess: false });
 
-    await h.ask(tab, "/compact");
-    expect(readCodexLog().some((e) => e.event === "compact")).toBe(true);
+    // /compact は圧縮ターン(turn/completed)の完了まで待ってから次の質問を送る
+    const fromCompact = h.messages.length;
+    h.send({ type: "prompt", tab, text: "/compact" });
+    h.send({ type: "prompt", tab, text: "圧縮後の質問" });
+    await h.until(() => readCodexLog().some((e) => e.event === "turn.start" && e.text === "圧縮後の質問"), "圧縮後の質問開始");
+    await h.until(() => h.messages.slice(fromCompact).filter((m) => m.type === "state" && m.tab === tab && m.busy === false).length >= 1, "完了");
+    await h.idle(tab);
+    const logs = readCodexLog();
+    const compactDoneIdx = logs.findIndex((e) => e.event === "compact.done");
+    const afterPromptIdx = logs.findIndex((e) => e.event === "turn.start" && e.text === "圧縮後の質問");
+    expect(compactDoneIdx).toBeGreaterThanOrEqual(0);
+    expect(afterPromptIdx).toBeGreaterThan(compactDoneIdx);
   });
 
-  test("コマンド実行とファイル変更(unified diff)を会話に出し、ファイル再読込通知も届く", async () => {
+  test("補完スキルを skill UserInput として送り、組み込みコマンドと同名(compact)でも区別できる", async () => {
+    const tab = await h.tab({ provider: "codex" });
+    await h.until(() => lastCommands(tab)?.commands?.some((c: any) => c.name === "skill:compact"), "スキル一覧");
+    const cmdNames = lastCommands(tab).commands.map((c: any) => c.name);
+    expect(cmdNames).toContain("compact");
+    expect(cmdNames).toContain("skill:compact");
+    expect(cmdNames).toContain("review-pr");
+
+    await h.ask(tab, "/review-pr check tests");
+    const reviewTurn = readCodexLog().filter((e) => e.event === "turn.start").at(-1);
+    expect(reviewTurn.input).toEqual([
+      { type: "skill", name: "review-pr", path: "/skills/review-pr/SKILL.md" },
+      { type: "text", text: "check tests", text_elements: [] },
+    ]);
+
+    const compactBefore = readCodexLog().filter((e) => e.event === "compact.start").length;
+    await h.ask(tab, "/skill:compact");
+    const skillCompactTurn = readCodexLog().filter((e) => e.event === "turn.start").at(-1);
+    expect(skillCompactTurn.input).toEqual([
+      { type: "skill", name: "compact", path: "/skills/compact/SKILL.md" },
+    ]);
+    expect(readCodexLog().filter((e) => e.event === "compact.start").length).toBe(compactBefore);
+  });
+
+  test("コマンド実行と複数ファイル変更(unified diff)を個別に表示し、diff RPC でパッチを返し、ファイル再読込通知も届く", async () => {
     const tab = await h.tab({ provider: "codex" });
     const filesBefore = h.messages.filter((m) => m.type === "files" && m.tab === tab).length;
 
@@ -106,10 +140,19 @@ describe("Codex プロバイダ", () => {
     const items = await h.items();
     expect(items.some((i) => i.cls.includes("tool") && i.text.includes("Bash") && i.text.includes("ls -la"))).toBe(true);
     expect(items.some((i) => i.cls.includes("tool") && i.text.includes("Edit") && i.text.includes("src/app.ts") && i.text.includes("+1 -1"))).toBe(true);
+    expect(items.some((i) => i.cls.includes("tool") && i.text.includes("Edit") && i.text.includes("src/util.ts") && i.text.includes("+1 -1"))).toBe(true);
     expect(h.messages.filter((m) => m.type === "files" && m.tab === tab).length).toBeGreaterThan(filesBefore);
+
+    const diff1 = await h.call<any>({ type: "diff", tab, tool: "fc-1" });
+    expect(diff1).toMatchObject({ path: "src/app.ts", before: null, after: null });
+    expect(diff1.patch).toContain("-line2\n+LINE2");
+
+    const diff2 = await h.call<any>({ type: "diff", tab, tool: "fc-1#1" });
+    expect(diff2).toMatchObject({ path: "src/util.ts", before: null, after: null });
+    expect(diff2.patch).toContain("-a\n+b");
   });
 
-  test("コマンド実行・ファイル変更の許可確認に allow / always / deny および中断で答えられる", async () => {
+  test("コマンド・ネットワーク・複数ファイル変更の許可確認で対象を明示し、allow / always / deny / 中断で答えられる", async () => {
     const tab = await h.tab({ provider: "codex" });
     let from = h.messages.length;
     h.send({ type: "prompt", tab, text: "scenario:permission" });
@@ -118,6 +161,33 @@ describe("Codex プロバイダ", () => {
     await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "完了");
     await h.idle(tab);
     expect((await h.items()).at(-1)?.text).toBe("許可結果: acceptForSession");
+
+    // ネットワーク承認は接続先ホストとプロトコルを表示する
+    from = h.messages.length;
+    h.send({ type: "prompt", tab, text: "scenario:network-permission" });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "permission" && m.tab === tab && m.count === 1), "ネットワーク許可待ち");
+    const netCard = (await h.items()).find((i) => i.cls.includes("permission") && i.cls.includes("pending"));
+    expect(netCard?.text).toContain("Network");
+    expect(netCard?.text).toContain("https://api.example.com");
+    expect(netCard?.text).toContain("protocol: https");
+    expect(netCard?.text).toContain("host: api.example.com");
+    h.send({ type: "permission", tab, decision: "allow" });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "ネットワーク許可完了");
+    await h.idle(tab);
+    expect((await h.items()).at(-1)?.text).toBe("ネットワーク許可: accept");
+
+    // 複数ファイル変更の承認は対象パスをすべて表示する
+    from = h.messages.length;
+    h.send({ type: "prompt", tab, text: "scenario:multi-file-permission" });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "permission" && m.tab === tab && m.count === 1), "複数ファイル許可待ち");
+    const multiCard = (await h.items()).find((i) => i.cls.includes("permission") && i.cls.includes("pending"));
+    expect(multiCard?.text).toContain("FileChange");
+    expect(multiCard?.text).toContain("src/first.ts");
+    expect(multiCard?.text).toContain("src/second.ts");
+    h.send({ type: "permission", tab, decision: "deny" });
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "複数ファイル拒否完了");
+    await h.idle(tab);
+    expect((await h.items()).at(-1)?.text).toBe("複数ファイル許可: decline");
 
     from = h.messages.length;
     h.send({ type: "prompt", tab, text: "scenario:file-permission" });
@@ -161,11 +231,14 @@ describe("Codex プロバイダ", () => {
     expect(readCodexLog().filter((e) => e.event === "interrupt").length).toBeGreaterThan(interruptBefore);
   });
 
-  test("sessions.list(ページング)・thread/resume・thread/fork が動き、履歴再生後に続けて質問できる", async () => {
+  test("sessions.list(updated_at・ページング)・thread/resume・thread/fork が動き、履歴再生後に続けて質問できる", async () => {
     const list = await h.call({ type: "sessions.list", provider: "codex" });
     expect(list).toHaveLength(2);
     expect(list[0]).toMatchObject({ id: "codex-s1", title: "過去のCodex会話", updatedAt: 1764550800000 });
     expect(list[1]).toMatchObject({ id: "codex-s2", title: "2ページ目のCodex会話", updatedAt: 1764464400000 });
+    const listCalls = readCodexLog().filter((e) => e.event === "thread.list");
+    expect(listCalls.length).toBeGreaterThanOrEqual(2);
+    expect(listCalls.every((e) => e.sortKey === "updated_at")).toBe(true);
 
     const tab = await h.tab({ provider: "codex", resume: "codex-s1" });
     await h.until(async () => (await h.items()).length === 2, "過去の会話の再生");

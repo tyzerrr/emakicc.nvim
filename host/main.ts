@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { addUser, applyEvent, create, fail, interrupt, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
+import { formatUnifiedPatch } from "./diff";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 import { DEFAULT_PROVIDER, ProviderRegistry, type AgentEvent, type AgentSession, type ChatConfig, type ProviderId, type SessionSummary } from "./provider";
 import { ClaudeProvider } from "./providers/claude";
@@ -348,9 +349,14 @@ async function handle(msg: any) {
       await closeSession(msg.tab);
       break;
     case "diff": {
-      // Neovim の差分表示で開く、編集の前後の中身
+      // Neovim の差分表示で開く、編集の前後の中身(全文がない編集はハンクを unified diff として渡す)
       const edit = sessions.get(msg.tab)?.conversation.edits.get(msg.tool);
-      send({ type: "result", id: msg.id, value: edit ? { path: edit.path, before: edit.before ?? null, after: edit.after ?? null } : null });
+      const patch = edit && (edit.before == null || edit.after == null) && edit.hunks.length > 0 ? formatUnifiedPatch(edit) : null;
+      send({
+        type: "result",
+        id: msg.id,
+        value: edit ? { path: edit.path, before: edit.before ?? null, after: edit.after ?? null, patch } : null,
+      });
       break;
     }
     case "sessions.list": {
@@ -358,14 +364,16 @@ async function handle(msg: any) {
       await opened;
       const providerId = msg.provider ?? chat?.provider ?? DEFAULT_PROVIDER;
       let value: SessionSummary[] = [];
+      let error: string | undefined;
       if (chat) {
         try {
           value = await registry.get(providerId).listSessions(chat);
         } catch (e: any) {
-          send({ type: "error", message: String(e?.message ?? e) });
+          error = String(e?.message ?? e);
+          send({ type: "error", message: error });
         }
       }
-      send({ type: "result", id: msg.id, value });
+      send({ type: "result", id: msg.id, value, ...(error ? { error } : {}) });
       break;
     }
     case "prompt": {

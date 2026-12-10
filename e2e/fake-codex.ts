@@ -62,9 +62,13 @@ function askClient(method: string, params: unknown): Promise<any> {
 log({ event: "start", argv: process.argv.slice(2), cwd: process.cwd() });
 
 async function runTurn(threadId: string, turnId: string, params: any) {
-  const text = (params?.input ?? []).map((p: any) => (p?.type === "text" ? p.text : "")).join("");
+  const text = (params?.input ?? [])
+    .map((p: any) => (p?.type === "text" ? p.text : p?.type === "skill" ? `skill:${p.name}` : ""))
+    .filter(Boolean)
+    .join(" ");
   log({
     event: "turn.start", threadId, turnId, text,
+    input: params?.input,
     model: params?.model, effort: params?.effort,
     approvalPolicy: params?.approvalPolicy, sandboxPolicy: params?.sandboxPolicy,
   });
@@ -89,14 +93,23 @@ async function runTurn(threadId: string, turnId: string, params: any) {
     });
     notify("item/started", {
       threadId, turnId, startedAtMs: Date.now(),
-      item: { type: "fileChange", id: "fc-1", status: "inProgress", changes: [{ path: "src/app.ts", kind: { type: "update", move_path: null }, diff: "" }] },
+      item: {
+        type: "fileChange", id: "fc-1", status: "inProgress",
+        changes: [
+          { path: "src/app.ts", kind: { type: "update", move_path: null }, diff: "" },
+          { path: "src/util.ts", kind: { type: "update", move_path: null }, diff: "" },
+        ],
+      },
     });
     await sleep(15);
     notify("item/completed", {
       threadId, turnId, completedAtMs: Date.now(),
       item: {
         type: "fileChange", id: "fc-1", status: "completed",
-        changes: [{ path: "src/app.ts", kind: { type: "update", move_path: null }, diff: "@@ -1,2 +1,2 @@\n line1\n-line2\n+LINE2" }],
+        changes: [
+          { path: "src/app.ts", kind: { type: "update", move_path: null }, diff: "@@ -1,2 +1,2 @@\n line1\n-line2\n+LINE2" },
+          { path: "src/util.ts", kind: { type: "update", move_path: null }, diff: "@@ -1,2 +1,2 @@\n old\n-a\n+b" },
+        ],
       },
     });
     notify("item/agentMessage/delta", { threadId, turnId, itemId: "m-tool", delta: "編集しました。" });
@@ -117,6 +130,21 @@ async function runTurn(threadId: string, turnId: string, params: any) {
     return;
   }
 
+  if (text === "scenario:network-permission") {
+    const res = await askClient("item/commandExecution/requestApproval", {
+      threadId, turnId, itemId: "cmd-net",
+      command: "curl https://api.example.com/health",
+      cwd: process.cwd(),
+      networkApprovalContext: { host: "api.example.com", protocol: "https" },
+    });
+    const decision = res?.decision ?? "unknown";
+    const msg = `ネットワーク許可: ${decision}`;
+    notify("item/agentMessage/delta", { threadId, turnId, itemId: "m-net", delta: msg });
+    notify("item/completed", { threadId, turnId, completedAtMs: Date.now(), item: { type: "agentMessage", id: "m-net", text: msg } });
+    notify("turn/completed", { threadId, turn: { id: turnId, items: [], status: "completed", error: null } });
+    return;
+  }
+
   if (text === "scenario:file-permission") {
     notify("item/started", {
       threadId, turnId, startedAtMs: Date.now(),
@@ -129,6 +157,28 @@ async function runTurn(threadId: string, turnId: string, params: any) {
     const msg = `ファイル許可: ${decision}`;
     notify("item/agentMessage/delta", { threadId, turnId, itemId: "m-fperm", delta: msg });
     notify("item/completed", { threadId, turnId, completedAtMs: Date.now(), item: { type: "agentMessage", id: "m-fperm", text: msg } });
+    notify("turn/completed", { threadId, turn: { id: turnId, items: [], status: "completed", error: null } });
+    return;
+  }
+
+  if (text === "scenario:multi-file-permission") {
+    notify("item/started", {
+      threadId, turnId, startedAtMs: Date.now(),
+      item: {
+        type: "fileChange", id: "fc-mperm", status: "inProgress",
+        changes: [
+          { path: "src/first.ts", kind: { type: "update", move_path: null }, diff: "" },
+          { path: "src/second.ts", kind: { type: "update", move_path: null }, diff: "" },
+        ],
+      },
+    });
+    const res = await askClient("item/fileChange/requestApproval", {
+      threadId, turnId, itemId: "fc-mperm", startedAtMs: Date.now(), reason: "Apply multi-file patch",
+    });
+    const decision = res?.decision ?? "unknown";
+    const msg = `複数ファイル許可: ${decision}`;
+    notify("item/agentMessage/delta", { threadId, turnId, itemId: "m-mfperm", delta: msg });
+    notify("item/completed", { threadId, turnId, completedAtMs: Date.now(), item: { type: "agentMessage", id: "m-mfperm", text: msg } });
     notify("turn/completed", { threadId, turn: { id: turnId, items: [], status: "completed", error: null } });
     return;
   }
@@ -200,16 +250,21 @@ process.stdin.on("data", (chunk) => {
     } else if (method === "model/list") {
       send({ id, result: { data: MODELS, nextCursor: null } });
     } else if (method === "skills/list") {
+      if (process.env.FAKE_CODEX_HANG_SKILLS === "1") continue;
       send({
         id,
         result: {
           data: [{
             cwd: process.cwd(),
-            skills: [{ name: "review-pr", description: "Review the current pull request", enabled: true }],
+            skills: [
+              { name: "review-pr", path: "/skills/review-pr/SKILL.md", description: "Review the current pull request", enabled: true },
+              { name: "compact", path: "/skills/compact/SKILL.md", description: "Compact helper skill", enabled: true },
+            ],
           }],
         },
       });
     } else if (method === "thread/start") {
+      if (process.env.FAKE_CODEX_HANG_THREAD_START === "1") continue;
       const threadId = crypto.randomUUID();
       log({ event: "thread.start", threadId, cwd: params?.cwd, developerInstructions: params?.developerInstructions, model: params?.model, approvalPolicy: params?.approvalPolicy, sandbox: params?.sandbox });
       send({
@@ -246,6 +301,11 @@ process.stdin.on("data", (chunk) => {
         },
       });
     } else if (method === "thread/list") {
+      log({ event: "thread.list", sortKey: params?.sortKey ?? null, cursor: params?.cursor ?? null });
+      if (process.env.FAKE_CODEX_FAIL_LIST === "1") {
+        send({ id, error: { code: -32000, message: "simulated thread/list failure" } });
+        continue;
+      }
       const preset: any[] = process.env.FAKE_CODEX_SESSIONS ? JSON.parse(process.env.FAKE_CODEX_SESSIONS) : [];
       const pageSize = Number(process.env.FAKE_CODEX_PAGE_SIZE || 0);
       if (pageSize > 0) {
@@ -257,13 +317,25 @@ process.stdin.on("data", (chunk) => {
         send({ id, result: { data: preset, nextCursor: null } });
       }
     } else if (method === "thread/compact/start") {
-      log({ event: "compact", threadId: params?.threadId });
+      const threadId = String(params?.threadId ?? "");
+      const turnId = `compact-${++turnSeq}`;
+      log({ event: "compact.start", threadId, turnId });
       send({ id, result: {} });
-      notify("thread/compacted", { threadId: params?.threadId });
+      notify("turn/started", { threadId, turn: { id: turnId, items: [], status: "inProgress", error: null } });
+      setTimeout(() => {
+        notify("item/completed", { threadId, turnId, completedAtMs: Date.now(), item: { type: "contextCompaction", id: `cc-${turnId}` } });
+        notify("thread/compacted", { threadId, turnId });
+        log({ event: "compact.done", threadId, turnId });
+        notify("turn/completed", { threadId, turn: { id: turnId, items: [], status: "completed", error: null } });
+      }, 60);
     } else if (method === "thread/unsubscribe") {
       log({ event: "unsubscribe", threadId: params?.threadId });
       send({ id, result: {} });
     } else if (method === "turn/start") {
+      if (process.env.FAKE_CODEX_HANG_TURN_START === "1") {
+        log({ event: "turn.start.hanging", threadId: params?.threadId });
+        continue;
+      }
       const turnId = `turn-${++turnSeq}`;
       send({ id, result: { turn: { id: turnId, items: [], status: "inProgress", error: null } } });
       runTurn(String(params?.threadId ?? ""), turnId, params);

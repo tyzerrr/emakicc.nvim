@@ -200,6 +200,24 @@ T.describe("複数プロバイダの混在タブ", function()
 		T.idle()
 		T.eq("許可結果: accept", T.texts()[#T.texts()])
 
+		-- 全文のない Codex の unified diff も gd で読み取り専用の diff タブとして開ける
+		T.ask("scenario:tool")
+		T.normal()
+		vim.api.nvim_set_current_win(T.wins().pane)
+		T.sleep(40)
+		local orig_tab = vim.api.nvim_get_current_tabpage()
+		T.keys("gd")
+		T.wait(function()
+			return vim.api.nvim_get_current_tabpage() ~= orig_tab and vim.bo.filetype == "diff"
+		end, "Codex パッチ差分タブが開く")
+		local patch_text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+		T.ok(patch_text:find("@@ ", 1, true) ~= nil, "unified diff のハンクを含む")
+		T.eq(false, vim.bo.modifiable, "読み取り専用")
+		T.keys("q")
+		T.wait(function()
+			return vim.api.nvim_get_current_tabpage() == orig_tab
+		end, "元のタブへ戻る")
+
 		-- 同じ Neovim に Claude と Antigravity のタブも追加して混在表示を確かめる
 		vim.cmd("EmakiccNew claude")
 		vim.cmd("EmakiccNew antigravity")

@@ -424,7 +424,7 @@ local function on_message(msg)
 		local cb = state.callbacks[msg.id]
 		state.callbacks[msg.id] = nil
 		if cb then
-			cb(msg.value)
+			cb(msg.value, msg.error)
 		end
 	elseif msg.type == "state" then
 		local tab = tabs.find_by_id(state.tabs, msg.tab)
@@ -991,6 +991,30 @@ local function show_diff(edit)
 	end
 end
 
+-- 前後の全文がない編集(Codex の fileChange 等)は、保存済みハンクを unified diff として読み取り専用タブで開く
+local function show_patch(edit)
+	diff_seq = diff_seq + 1
+	vim.cmd("tabnew")
+	local win = vim.api.nvim_get_current_win()
+	local empty = vim.api.nvim_get_current_buf()
+	local buf = vim.api.nvim_create_buf(false, true)
+	local lines = vim.split(edit.patch, "\n", { plain = true })
+	if #lines > 1 and lines[#lines] == "" then
+		table.remove(lines)
+	end
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+	vim.api.nvim_buf_set_name(buf, ("emakicc://%d/patch/%s"):format(diff_seq, edit.path))
+	vim.bo[buf].buftype = "nofile"
+	vim.bo[buf].bufhidden = "wipe"
+	vim.bo[buf].filetype = "diff"
+	vim.bo[buf].modifiable = false
+	vim.keymap.set("n", "q", "<Cmd>tabclose<CR>", { buffer = buf, nowait = true, desc = "emakicc: 差分を閉じる" })
+	vim.api.nvim_win_set_buf(win, buf)
+	if vim.api.nvim_buf_is_valid(empty) then
+		vim.api.nvim_buf_delete(empty, { force = true })
+	end
+end
+
 -- 画面の中央にいちばん近い編集を、Neovim の差分表示(左が前、右が後)で新しいタブページに開く
 function M.open_diff()
 	if not win_valid() then
@@ -1007,10 +1031,12 @@ function M.open_diff()
 		state.callbacks[state.eval_id] = function(edit)
 			if type(edit) ~= "table" then
 				vim.notify("emakicc: 開ける編集がありません")
-			elseif type(edit.before) ~= "string" or type(edit.after) ~= "string" then
-				vim.notify("emakicc: この編集は元の中身が分からないので、比べて開けません", vim.log.levels.WARN)
-			else
+			elseif type(edit.before) == "string" and type(edit.after) == "string" then
 				show_diff(edit)
+			elseif type(edit.patch) == "string" and edit.patch ~= "" then
+				show_patch(edit)
+			else
+				vim.notify("emakicc: この編集は元の中身が分からないので、比べて開けません", vim.log.levels.WARN)
 			end
 		end
 		send({ type = "diff", tab = tab.id, tool = tool, id = state.eval_id })
@@ -1391,8 +1417,11 @@ update_completion = function()
 			-- 一覧はホストが持っている。届いたら、そのときの入力に合わせて出し直す。
 			if not state.sessions_pending then
 				state.sessions_pending = true
-				list_sessions(function(sessions)
+				list_sessions(function(sessions, err)
 					state.sessions_pending = false
+					if err then
+						return
+					end
 					state.sessions = sessions
 					state.sessions_provider = cur_provider
 					vim.schedule(update_completion)
@@ -2065,7 +2094,10 @@ function M.resume_session(opts)
 		select_active_tab()
 		M.focus_input()
 	end
-	list_sessions(function(sessions)
+	list_sessions(function(sessions, err)
+		if err then
+			return
+		end
 		if #sessions == 0 then
 			vim.notify("このディレクトリには再開できるセッションがありません", vim.log.levels.INFO)
 			return

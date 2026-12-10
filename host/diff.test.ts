@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyPatch, diffFromTexts, diffFromUnified, diffView, fileEdit } from "./diff";
+import { applyPatch, diffFromTexts, diffFromUnified, diffView, fileEdit, formatUnifiedPatch } from "./diff";
 
 // 本物の Claude Code が Edit の結果に付けてくるもの(stream-json の tool_use_result)
 const EDIT_RESULT = {
@@ -174,5 +174,10 @@ describe("unified diff 文字列から差分を作る(diffFromUnified)", () => {
   test("ハンクのない文字列や空文字は null を返す", () => {
     expect(diffFromUnified("a.ts", "")).toBeNull();
     expect(diffFromUnified("a.ts", "just text")).toBeNull();
+  });
+
+  test("formatUnifiedPatch で Hunk[] から unified diff 文字列を再構築できる", () => {
+    const edit = diffFromUnified("src/app.ts", "@@ -1,2 +1,2 @@\n a\n-b\n+B\n")!;
+    expect(formatUnifiedPatch(edit)).toBe("--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n");
   });
 });

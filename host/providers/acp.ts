@@ -95,11 +95,26 @@ export class AcpTransport {
     if (this.proc?.stdin?.writable) this.proc.stdin.write(JSON.stringify(msg) + "\n");
   }
 
-  request(method: string, params?: unknown): Promise<any> {
+  request(method: string, params?: unknown, timeoutMs?: number): Promise<any> {
     if (!this.proc?.stdin?.writable) return Promise.reject(new Error(`${this.bin} とつながっていません`));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (fn: () => void) => {
+        if (timer) clearTimeout(timer);
+        fn();
+      };
+      this.pending.set(id, {
+        resolve: (v) => done(() => resolve(v)),
+        reject: (e) => done(() => reject(e)),
+      });
+      if (timeoutMs !== undefined && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (!this.pending.delete(id)) return;
+          reject(new Error(`${method} がタイムアウトしました`));
+        }, timeoutMs);
+        timer.unref?.();
+      }
       this.write({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) });
     });
   }

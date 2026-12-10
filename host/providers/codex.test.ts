@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
 import { addUser, applyEvents, create } from "../conversation";
-import { CodexEventTranslator, inferCodexMode, resolveCodexCommand, sandboxToPolicy, translateCodexHistoryTurns } from "./codex";
+import type { AgentEvent } from "../provider";
+import {
+  buildCodexTurnInput, CodexEventTranslator, CodexProvider, inferCodexMode,
+  registerCodexSkills, resolveCodexCommand, sandboxToPolicy, translateCodexHistoryTurns,
+} from "./codex";
+
+const FAKE_CODEX = resolve(import.meta.dir, "../../e2e/fake-codex.ts");
 
 describe("resolveCodexCommand", () => {
   test("既定は codex app-server --stdio で、providers.codex があれば上書きする", () => {
@@ -54,7 +61,7 @@ describe("CodexEventTranslator", () => {
     feed("item/started", {
       item: { type: "fileChange", id: "fc1", status: "inProgress", changes: [{ path: "src/app.ts", kind: { type: "update", move_path: null }, diff: "" }] },
     });
-    expect(tr.filePathForItem("fc1")).toBe("src/app.ts");
+    expect(tr.fileChangeTargetForItem("fc1")).toEqual({ paths: ["src/app.ts"], incomplete: false });
 
     feed("item/completed", {
       item: {
@@ -64,6 +71,30 @@ describe("CodexEventTranslator", () => {
     });
     expect(c.items[3]).toMatchObject({ kind: "tool", id: "fc1", name: "Edit", status: "done", diff: { added: 1, removed: 1, hidden: 0 } });
     expect(c.edits.get("fc1")?.path).toBe("src/app.ts");
+
+    // 複数ファイルの変更はファイルごとにツール項目と差分を保持し、承認対象も全パスを保持する
+    feed("item/started", {
+      item: {
+        type: "fileChange", id: "fc-multi", status: "inProgress",
+        changes: [
+          { path: "src/a.ts", kind: { type: "update", move_path: null }, diff: "" },
+          { path: "src/b.ts", kind: { type: "add", move_path: null }, diff: "" },
+        ],
+      },
+    });
+    expect(tr.fileChangeTargetForItem("fc-multi")).toEqual({ paths: ["src/a.ts", "src/b.ts"], incomplete: false });
+    feed("item/completed", {
+      item: {
+        type: "fileChange", id: "fc-multi", status: "completed",
+        changes: [
+          { path: "src/a.ts", kind: { type: "update", move_path: null }, diff: "@@ -1,1 +1,1 @@\n-old\n+new" },
+          { path: "src/b.ts", kind: { type: "add", move_path: null }, diff: "hello\n" },
+        ],
+      },
+    });
+    expect(c.edits.get("fc-multi")?.path).toBe("src/a.ts");
+    expect(c.edits.get("fc-multi#1")?.path).toBe("src/b.ts");
+    expect(c.items.some((i) => i.kind === "tool" && i.id === "fc-multi#1" && i.name === "Write" && i.status === "done")).toBe(true);
 
     feed("turn/plan/updated", {
       plan: [
@@ -93,12 +124,19 @@ describe("CodexEventTranslator", () => {
 });
 
 describe("translateCodexHistoryTurns", () => {
-  test("thread/resume や thread/fork の turns 配列を過去の会話イベント列へ変換する", () => {
+  test("thread/resume や thread/fork の turns 配列を過去の会話イベント列へ変換し、複数ファイル差分も復元する", () => {
     const events = translateCodexHistoryTurns([
       {
         id: "turn-1",
         items: [
-          { type: "userMessage", id: "u1", content: [{ type: "text", text: "前の質問", text_elements: [] }] },
+          { type: "userMessage", id: "u1", content: [{ type: "skill", name: "review-pr", path: "/skills/review-pr/SKILL.md" }, { type: "text", text: "前の質問", text_elements: [] }] },
+          {
+            type: "fileChange", id: "fc-hist", status: "completed",
+            changes: [
+              { path: "a.ts", kind: { type: "update" }, diff: "@@ -1,1 +1,1 @@\n-1\n+2" },
+              { path: "b.ts", kind: { type: "update" }, diff: "@@ -1,1 +1,1 @@\n-x\n+y" },
+            ],
+          },
           { type: "agentMessage", id: "a1", text: "前の答え" },
         ],
       },
@@ -106,9 +144,168 @@ describe("translateCodexHistoryTurns", () => {
     const c = create();
     applyEvents(c, events);
     expect(c.busy).toBe(false);
-    expect(c.items).toEqual([
-      { kind: "user", text: "前の質問" },
-      { kind: "text", text: "前の答え", streaming: false },
+    expect(c.items[0]).toEqual({ kind: "user", text: "/review-pr\n前の質問" });
+    expect(c.edits.get("fc-hist")?.path).toBe("a.ts");
+    expect(c.edits.get("fc-hist#1")?.path).toBe("b.ts");
+    expect(c.items.at(-1)).toEqual({ kind: "text", text: "前の答え", streaming: false });
+  });
+});
+
+describe("registerCodexSkills / buildCodexTurnInput", () => {
+  test("スキルのパスを保持して skill 入力へ変換し、組み込みコマンドと同名なら skill: で区別する", () => {
+    const skills = registerCodexSkills([{
+      cwd: "/repo",
+      skills: [
+        { name: "review-pr", path: "/skills/review-pr/SKILL.md", description: "PR review", enabled: true },
+        { name: "compact", path: "/skills/compact/SKILL.md", description: "Compact skill", enabled: true },
+        { name: "disabled", path: "/skills/disabled/SKILL.md", description: "Off", enabled: false },
+      ],
+    }]);
+    expect(skills.map((s) => ({ commandName: s.commandName, name: s.name, aliases: s.aliases }))).toEqual([
+      { commandName: "review-pr", name: "review-pr", aliases: [] },
+      { commandName: "skill:compact", name: "compact", aliases: ["compact"] },
     ]);
+
+    expect(buildCodexTurnInput("/review-pr", skills)).toEqual([
+      { type: "skill", name: "review-pr", path: "/skills/review-pr/SKILL.md" },
+    ]);
+    expect(buildCodexTurnInput("/review-pr focus on diff", skills)).toEqual([
+      { type: "skill", name: "review-pr", path: "/skills/review-pr/SKILL.md" },
+      { type: "text", text: "focus on diff", text_elements: [] },
+    ]);
+    expect(buildCodexTurnInput("/skill:compact extra", skills)).toEqual([
+      { type: "skill", name: "compact", path: "/skills/compact/SKILL.md" },
+      { type: "text", text: "extra", text_elements: [] },
+    ]);
+    expect(buildCodexTurnInput("/compact", skills)).toEqual([
+      { type: "text", text: "/compact", text_elements: [] },
+    ]);
+  });
+});
+
+describe("CodexProvider のタイムアウトと異常系", () => {
+  const waitUntil = async (fn: () => boolean, ms = 3000) => {
+    const deadline = Date.now() + ms;
+    while (!fn()) {
+      if (Date.now() > deadline) throw new Error("timeout");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+
+  test("skills/list が応答しなくてもタイムアウト後にスレッドを開始し、最初の質問を処理できる", async () => {
+    const prev = process.env.FAKE_CODEX_HANG_SKILLS;
+    process.env.FAKE_CODEX_HANG_SKILLS = "1";
+    const provider = new CodexProvider({ discoveryTimeoutMs: 120, initTimeoutMs: 3000 });
+    const conv = create();
+    const events: AgentEvent[] = [];
+    const session = provider.createSession(
+      { cwd: process.cwd(), providers: { codex: { cmd: FAKE_CODEX, args: [] } } },
+      {},
+      conv,
+      {
+        onEvent: (e) => { events.push(e); applyEvents(conv, [e]); },
+        onCapabilities: () => {},
+        onStatus: () => {},
+        onError: () => {},
+        onSpawn: () => {},
+        onInit: () => {},
+        onExit: () => {},
+      },
+    );
+    try {
+      session.prompt("疎通テスト");
+      await waitUntil(() => events.some((e) => e.type === "turn_end"));
+      expect(events.some((e) => e.type === "turn_end" && !e.isError)).toBe(true);
+      expect(conv.items.some((i) => i.kind === "text" && i.text.includes("codexこたえ: 疎通テスト"))).toBe(true);
+    } finally {
+      session.stop();
+      if (prev === undefined) delete process.env.FAKE_CODEX_HANG_SKILLS;
+      else process.env.FAKE_CODEX_HANG_SKILLS = prev;
+    }
+  });
+
+  test("必須 RPC(thread/start)がタイムアウトしたら停止してエラーを通知する", async () => {
+    const prev = process.env.FAKE_CODEX_HANG_THREAD_START;
+    process.env.FAKE_CODEX_HANG_THREAD_START = "1";
+    const provider = new CodexProvider({ discoveryTimeoutMs: 100, initTimeoutMs: 150 });
+    const conv = create();
+    const events: AgentEvent[] = [];
+    const errors: string[] = [];
+    const session = provider.createSession(
+      { cwd: process.cwd(), providers: { codex: { cmd: FAKE_CODEX, args: [] } } },
+      {},
+      conv,
+      {
+        onEvent: (e) => { events.push(e); applyEvents(conv, [e]); },
+        onCapabilities: () => {},
+        onStatus: () => {},
+        onError: (m) => errors.push(m),
+        onSpawn: () => {},
+        onInit: () => {},
+        onExit: () => {},
+      },
+    );
+    try {
+      session.prompt("待たされない質問");
+      await waitUntil(() => events.some((e) => e.type === "turn_end"));
+      expect(errors.some((m) => m.includes("タイムアウト"))).toBe(true);
+      expect(events.some((e) => e.type === "turn_end" && e.isError)).toBe(true);
+    } finally {
+      session.stop();
+      if (prev === undefined) delete process.env.FAKE_CODEX_HANG_THREAD_START;
+      else process.env.FAKE_CODEX_HANG_THREAD_START = prev;
+    }
+  });
+
+  test("turn/start の応答待ち中に stop() しても未処理の Promise 拒否を起こさない", async () => {
+    const prev = process.env.FAKE_CODEX_HANG_TURN_START;
+    process.env.FAKE_CODEX_HANG_TURN_START = "1";
+    const provider = new CodexProvider();
+    const conv = create();
+    let ready = false;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown) => unhandled.push(err);
+    process.on("unhandledRejection", onUnhandled);
+    const session = provider.createSession(
+      { cwd: process.cwd(), providers: { codex: { cmd: FAKE_CODEX, args: [] } } },
+      {},
+      conv,
+      {
+        onEvent: (e) => { if (e.type === "session_info") ready = true; },
+        onCapabilities: () => {},
+        onStatus: () => {},
+        onError: () => {},
+        onSpawn: () => {},
+        onInit: () => {},
+        onExit: () => {},
+      },
+    );
+    try {
+      session.start();
+      await waitUntil(() => ready);
+      session.prompt("応答が返らない質問");
+      await new Promise((r) => setTimeout(r, 40));
+      session.stop();
+      await new Promise((r) => setTimeout(r, 60));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      if (prev === undefined) delete process.env.FAKE_CODEX_HANG_TURN_START;
+      else process.env.FAKE_CODEX_HANG_TURN_START = prev;
+    }
+  });
+
+  test("listSessions は thread/list の失敗を空配列へ握り潰さずエラーを伝播する", async () => {
+    const prev = process.env.FAKE_CODEX_FAIL_LIST;
+    process.env.FAKE_CODEX_FAIL_LIST = "1";
+    const provider = new CodexProvider({ listTimeoutMs: 3000 });
+    try {
+      await expect(provider.listSessions({ cwd: process.cwd(), providers: { codex: { cmd: FAKE_CODEX, args: [] } } }))
+        .rejects.toThrow("simulated thread/list failure");
+    } finally {
+      provider.dispose();
+      if (prev === undefined) delete process.env.FAKE_CODEX_FAIL_LIST;
+      else process.env.FAKE_CODEX_FAIL_LIST = prev;
+    }
   });
 });
