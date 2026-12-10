@@ -2133,7 +2133,8 @@ function M.resume_session(opts)
 			if #matched == 0 then
 				vim.notify("「" .. trimmed .. "」に当てはまるセッションがありません", vim.log.levels.INFO)
 				return
-			elseif #matched == 1 then
+			elseif #matched == 1 and matched[1].match_source == "title" then
+				-- 履歴本文のみの一致はプレビューで確認してから再開する(Codex 等の部分補完で誤って即再開するのも防ぐ)
 				resume(matched[1].item)
 				return
 			end

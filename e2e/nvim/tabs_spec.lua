@@ -504,6 +504,21 @@ T.describe("過去のセッションの再開", function()
 		T.eq("eeeeeeee-0000-0000-0000-000000000006", T.stats().tabs[1].session_id)
 	end)
 
+	T.it("/resume に付けた言葉が履歴本文だけに 1 件一致するときも、プレビューで確認できるようピッカーを開く", function()
+		write_transcript("eeeeeeee-0000-0000-0000-000000000008", { "認証の話" }, 60, { "OAuth のトークン更新手順" })
+		T.open()
+
+		emakicc.prompt("/resume OAuth")
+		T.wait_picker()
+		T.eq("OAuth", T.stats().picker.query, "検索語が初期入力されている")
+		T.eq(1, T.stats().picker.count, "1件に絞られている")
+		T.eq("history", T.stats().picker.match_source, "履歴一致として扱われる")
+
+		T.keys("<CR>", 300)
+		T.wait(function() return #T.stats().tabs == 1 and #T.items() == 2 end, "確認後に再開")
+		T.eq("eeeeeeee-0000-0000-0000-000000000008", T.stats().tabs[1].session_id)
+	end)
+
 	T.it("会話画面を開いていないときは、空のタブを作らずに、選んだ会話だけを開く", function()
 		write_transcript("cccccccc-0000-0000-0000-000000000001", { "閉じた状態からの再開" }, 60)
 
