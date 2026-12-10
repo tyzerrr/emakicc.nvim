@@ -304,6 +304,44 @@ describe("過去のセッション", () => {
     expect((await list()).length).toBe(30);
   });
 
+  test("一覧には履歴検索用の searchLines が含まれ、sessions.preview で会話履歴の Markdown を取れる", async () => {
+    const id = "66666666-0000-0000-0000-000000000001";
+    h.writeTranscript(id, [
+      user("キャッシュの相談"),
+      assistant("Redis を使う案とローカルメモリの案があります"),
+      user("Redis にしよう"),
+      assistant("承知しました。設定を書きます。"),
+      { type: "ai-title", aiTitle: "キャッシュ設計" },
+    ], NOW + 60_000);
+
+    const sessions = await h.call<{ id: string; title: string; searchLines?: string[] }[]>({ type: "sessions.list" });
+    const entry = sessions.find((s) => s.id === id);
+    expect(entry?.title).toBe("キャッシュ設計");
+    expect(entry?.searchLines).toContain("Redis を使う案とローカルメモリの案があります");
+
+    const preview = await h.call<string[] | null>({ type: "sessions.preview", sessionId: id });
+    expect(preview).toEqual([
+      "## You",
+      "",
+      "キャッシュの相談",
+      "",
+      "## Assistant",
+      "",
+      "Redis を使う案とローカルメモリの案があります",
+      "",
+      "## You",
+      "",
+      "Redis にしよう",
+      "",
+      "## Assistant",
+      "",
+      "承知しました。設定を書きます。",
+    ]);
+
+    expect(await h.call({ type: "sessions.preview", sessionId: "no-such-session" })).toBeNull();
+    expect(await h.call({ type: "sessions.preview", sessionId: "../escape" })).toBeNull();
+  });
+
   test("不明なプロバイダで一覧を求めても、エラーを知らせつつ空配列で応答を返す", async () => {
     const before = h.messages.length;
     const result = await h.call({ type: "sessions.list", provider: "unknown" });

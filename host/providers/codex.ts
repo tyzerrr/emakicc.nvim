@@ -3,6 +3,7 @@
 import type { Command, ModelChoice } from "../commands";
 import { applyEvents, create as createConversation, type Conversation, type Decision, type Task } from "../conversation";
 import { diffFromTexts, diffFromUnified, type FileEdit } from "../diff";
+import { extractSearchLines, formatConversationPreview } from "../preview";
 import type {
   AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig,
   EffortChoice, ModeChoice, ProviderId, SessionSpec, SessionSummary,
@@ -1141,22 +1142,107 @@ export class CodexProvider implements AgentProvider {
         cursor = next;
       }
 
-      const byId = new Map<string, SessionSummary>();
+      const byId = new Map<string, { summary: SessionSummary; hasTurns: boolean; baseChunks: string[] }>();
       for (const t of items) {
         if (typeof t?.id !== "string") continue;
         // Codex の Thread.updatedAt は Unix 秒なのでミリ秒へ揃える
         const rawTime = typeof t.updatedAt === "number" ? t.updatedAt : (typeof t.createdAt === "number" ? t.createdAt : 0);
         const updatedAt = rawTime > 0 && rawTime < 1e12 ? rawTime * 1000 : (rawTime || Date.now());
+        const baseChunks: string[] = [];
+        if (typeof t.name === "string") baseChunks.push(t.name);
+        if (typeof t.preview === "string") baseChunks.push(t.preview);
+        const hasTurns = Array.isArray(t.turns) && t.turns.length > 0;
+        if (hasTurns) {
+          for (const ev of translateCodexHistoryTurns(t.turns)) {
+            if ((ev.type === "user_replay" || ev.type === "text") && ev.text) baseChunks.push(ev.text);
+          }
+        }
+        const searchLines = extractSearchLines(baseChunks);
         byId.set(t.id, {
-          id: t.id,
-          title: String(t.name || t.preview || t.id.slice(0, 8)),
-          prompts: Array.isArray(t.turns) && t.turns.length > 0 ? t.turns.length : 1,
-          updatedAt,
+          hasTurns,
+          baseChunks,
+          summary: {
+            id: t.id,
+            title: String(t.name || t.preview || t.id.slice(0, 8)),
+            prompts: hasTurns ? t.turns.length : 1,
+            updatedAt,
+            ...(searchLines.length > 0 ? { searchLines } : {}),
+          },
         });
       }
-      return [...byId.values()]
-        .sort((a, b) => b.updatedAt - a.updatedAt)
+
+      const sorted = [...byId.values()]
+        .sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
         .slice(0, 30);
+
+      // 公式 Codex の thread/list は turns: [] を返すため、起動済みトランスポートをそのまま使って
+      // 期限と件数の上限内で thread/read から会話本文の検索行を補う
+      const MAX_ENRICH = 15;
+      let enriched = 0;
+      for (const entry of sorted) {
+        if (entry.hasTurns || enriched >= MAX_ENRICH) continue;
+        const left = deadline - Date.now();
+        if (left < 400) break;
+        enriched++;
+        try {
+          const readRes = await transport.request("thread/read", {
+            threadId: entry.summary.id,
+            includeTurns: true,
+          }, Math.min(1500, left));
+          const turns = readRes?.thread?.turns;
+          if (Array.isArray(turns) && turns.length > 0) {
+            const chunks = [...entry.baseChunks];
+            for (const ev of translateCodexHistoryTurns(turns)) {
+              if ((ev.type === "user_replay" || ev.type === "text") && ev.text) chunks.push(ev.text);
+            }
+            const lines = extractSearchLines(chunks);
+            if (lines.length > 0) entry.summary.searchLines = lines;
+            entry.summary.prompts = turns.length;
+          }
+        } catch {
+          // 1件の履歴読み込み失敗で一覧全体を落とさない
+        }
+      }
+
+      return sorted.map((e) => e.summary);
+    } finally {
+      this.listTransports.delete(transport);
+      transport.stop();
+    }
+  }
+
+  async previewSession(config: ChatConfig, sessionId: string): Promise<string[] | null> {
+    const { cmd, args } = resolveCodexCommand(config);
+    const transport = new AcpTransport(cmd, args, config.cwd);
+    this.listTransports.add(transport);
+    const deadline = Date.now() + (this.opts.listTimeoutMs ?? 10000);
+    const remaining = (label: string) => {
+      const ms = deadline - Date.now();
+      if (ms <= 0) throw new Error(`${label} がタイムアウトしました`);
+      return ms;
+    };
+    try {
+      transport.start();
+      await transport.request("initialize", {
+        clientInfo: { name: "emakicc.nvim", title: "emakicc.nvim", version: "0.1.0" },
+        capabilities: null,
+      }, remaining("Codex initialize"));
+      transport.notify("initialized");
+
+      const res = await transport.request("thread/read", {
+        threadId: sessionId,
+        includeTurns: true,
+      }, remaining("Codex thread/read"));
+      const turns = res?.thread?.turns;
+      if (Array.isArray(turns) && turns.length > 0) {
+        const conv = createConversation();
+        applyEvents(conv, translateCodexHistoryTurns(turns));
+        return formatConversationPreview(conv);
+      }
+      if (typeof res?.thread?.preview === "string" && res.thread.preview.trim()) {
+        return ["## You", "", ...res.thread.preview.replace(/\r\n/g, "\n").split("\n")];
+      }
+      return [];
     } finally {
       this.listTransports.delete(transport);
       transport.stop();

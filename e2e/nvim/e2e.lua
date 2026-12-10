@@ -335,12 +335,12 @@ function M.ask(text)
 	M.idle()
 end
 
--- 一覧から選ぶ画面(vim.ui.select)が出るまで待つ。一覧はホストから過去の会話を受け取ってから出るので、
--- 負荷が高いと遅れる。出る前に打った番号は、ふつうのキーとして扱われてしまう。
+-- 一覧から選ぶピッカーが開くまで待つ。一覧はホストから過去の会話を受け取ってから出るので、
+-- 負荷が高いと遅れる。出る前に打ったキーは、ふつうのキーとして扱われてしまう。
 function M.wait_picker()
 	return M.wait(function()
-		local mode = vim.api.nvim_get_mode().mode:sub(1, 1)
-		return mode == "c" or mode == "r"
+		local s = emakicc.stats()
+		return s and s.picker and s.picker.open == true
 	end, "一覧の表示", 20000)
 end
 

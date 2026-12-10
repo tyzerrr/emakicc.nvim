@@ -4,7 +4,7 @@
 local M = {}
 
 local LOCAL = {
-	{ name = "resume", description = "過去の会話を選んで再開する", argumentHint = "[会話のIDか、題名に含まれる言葉]", aliases = {} },
+	{ name = "resume", description = "過去の会話を選んで再開する", argumentHint = "[ID・題名・履歴のキーワード]", aliases = {} },
 }
 
 -- 入力欄の文が emakicc の実行するコマンドなら { name = 名前, arg = 引数 } を返す

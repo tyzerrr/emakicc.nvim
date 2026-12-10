@@ -235,10 +235,24 @@ describe("Codex プロバイダ", () => {
     const list = await h.call({ type: "sessions.list", provider: "codex" });
     expect(list).toHaveLength(2);
     expect(list[0]).toMatchObject({ id: "codex-s1", title: "過去のCodex会話", updatedAt: 1764550800000 });
+    expect(list[0].searchLines).toContain("過去のCodex会話");
+    expect(list[0].searchLines).toContain("プレビュー応答: 過去のCodex会話");
     expect(list[1]).toMatchObject({ id: "codex-s2", title: "2ページ目のCodex会話", updatedAt: 1764464400000 });
     const listCalls = readCodexLog().filter((e) => e.event === "thread.list");
     expect(listCalls.length).toBeGreaterThanOrEqual(2);
     expect(listCalls.every((e) => e.sortKey === "updated_at")).toBe(true);
+
+    const preview = await h.call<string[] | null>({ type: "sessions.preview", provider: "codex", sessionId: "codex-s1" });
+    expect(preview).toEqual([
+      "## You",
+      "",
+      "preview1",
+      "",
+      "## Assistant",
+      "",
+      "プレビュー応答: 過去のCodex会話",
+    ]);
+    expect(readCodexLog().some((e) => e.event === "thread.read" && e.threadId === "codex-s1" && e.includeTurns === true)).toBe(true);
 
     const tab = await h.tab({ provider: "codex", resume: "codex-s1" });
     await h.until(async () => (await h.items()).length === 2, "過去の会話の再生");

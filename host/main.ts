@@ -424,6 +424,22 @@ async function handle(msg: any) {
       send({ type: "result", id: msg.id, value, ...(error ? { error } : {}) });
       break;
     }
+    case "sessions.preview": {
+      await opened;
+      const providerId = msg.provider ?? chat?.provider ?? DEFAULT_PROVIDER;
+      let value: string[] | null = null;
+      let error: string | undefined;
+      if (chat && typeof msg.sessionId === "string" && msg.sessionId) {
+        try {
+          const provider = registry.get(providerId);
+          value = provider.previewSession ? await provider.previewSession(chat, msg.sessionId) : null;
+        } catch (e: any) {
+          error = String(e?.message ?? e);
+        }
+      }
+      send({ type: "result", id: msg.id, value, ...(error ? { error } : {}) });
+      break;
+    }
     case "prompt": {
       const s = target(msg);
       if (!s) break;

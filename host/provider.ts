@@ -7,7 +7,13 @@ import type { Segment } from "./status";
 
 export type ProviderId = string;
 
-export type SessionSummary = { id: string; title: string; prompts: number; updatedAt: number };
+export type SessionSummary = {
+  id: string;
+  title: string;
+  prompts: number;
+  updatedAt: number;
+  searchLines?: string[];
+};
 
 export type StatusUpdate = {
   mode: string | null;
@@ -97,6 +103,7 @@ export interface AgentProvider {
   createSession(config: ChatConfig, spec: SessionSpec, conversation: Conversation, callbacks: AgentSessionCallbacks): AgentSession;
   loadConversation(config: ChatConfig, sessionId: string): Conversation | null;
   listSessions(config: ChatConfig): Promise<SessionSummary[]> | SessionSummary[];
+  previewSession?(config: ChatConfig, sessionId: string): Promise<string[] | null> | string[] | null;
   dispose(): void;
 }
 

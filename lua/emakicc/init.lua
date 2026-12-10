@@ -12,6 +12,7 @@ local theme = require("emakicc.theme")
 local pinch = require("emakicc.pinch")
 local commands = require("emakicc.commands")
 local history = require("emakicc.history")
+local picker = require("emakicc.picker")
 
 local M = {}
 
@@ -608,7 +609,7 @@ local function pass_through(key)
 end
 
 local function on_wheel(key, direction)
-	if not win_visible() then
+	if not win_visible() or picker.is_open() then
 		return pass_through(key)
 	end
 	local p = pointer()
@@ -633,7 +634,7 @@ end
 
 -- クリックとドラッグをページへ渡す。ボタンを押す、図をつかんで動かす、といった操作はページ側が判断する。
 local function on_mouse(key)
-	if not win_visible() then
+	if not win_visible() or picker.is_open() then
 		if state then
 			state.dragging = false
 		end
@@ -1382,6 +1383,19 @@ local function list_sessions(cb, provider)
 	send({ type = "sessions.list", id = state.eval_id, provider = target })
 end
 
+-- 指定セッションの会話履歴プレビュー(Markdown 行配列)をホストから非同期で受け取る
+local function preview_session(session_id, provider, cb)
+	if not state then
+		cb(nil, "ホストが起動していません")
+		return
+	end
+	local active = tabs.active(state.tabs)
+	local target = provider or (active and active.provider) or state.opts.provider
+	state.eval_id = state.eval_id + 1
+	state.callbacks[state.eval_id] = cb
+	send({ type = "sessions.preview", id = state.eval_id, provider = target, sessionId = session_id })
+end
+
 -- 打った文字が / や @ の続きなら、候補を出し直す
 local update_completion
 update_completion = function()
@@ -1674,6 +1688,7 @@ local function release_window(win)
 end
 
 function M.hide()
+	picker.close(false)
 	if not state then
 		return
 	end
@@ -2106,19 +2121,29 @@ function M.resume_session(opts)
 			vim.notify("このディレクトリには再開できるセッションがありません", vim.log.levels.INFO)
 			return
 		end
-		local found = commands.find_sessions(sessions, query)
-		if #found == 0 then
-			vim.notify("「" .. query .. "」に当てはまるセッションがありません", vim.log.levels.INFO)
-		elseif query ~= "" and #found == 1 then
-			resume(found[1])
-		else
-			vim.ui.select(found, {
-				prompt = "再開するセッション",
-				format_item = function(item)
-					return string.format("%s  (%d回 %s)", item.title, item.prompts, os.date("%m/%d %H:%M", item.updatedAt / 1000))
-				end,
-			}, resume)
+		local trimmed = vim.trim((tostring(query):gsub("[%z\1-\31]+", " ")))
+		if trimmed ~= "" then
+			-- 確認なしで即再開するのは、従来どおり ID 完全一致か題名の部分一致が 1 件だけのときに限る
+			local direct = commands.find_sessions(sessions, trimmed)
+			if #direct == 1 then
+				resume(direct[1])
+				return
+			end
+			local matched = picker.filter(sessions, trimmed)
+			if #matched == 0 then
+				vim.notify("「" .. trimmed .. "」に当てはまるセッションがありません", vim.log.levels.INFO)
+				return
+			end
 		end
+		picker.open({
+			sessions = sessions,
+			initial_query = trimmed,
+			provider = provider,
+			fetch_preview = function(item, cb)
+				preview_session(item.id, provider, cb)
+			end,
+			on_select = resume,
+		})
 	end, provider)
 end
 
@@ -2192,6 +2217,7 @@ function M.send_selection()
 end
 
 function M.close()
+	picker.close(false)
 	if not state then
 		return
 	end
@@ -2237,6 +2263,7 @@ function M.stats()
 		pinch = pinch.running(),
 		active_tab = (tabs.active(state.tabs) or {}).id,
 		commands = #((tabs.active(state.tabs) or {}).commands or {}),
+		picker = picker.state(),
 		tabs = vim.tbl_map(function(t)
 			return { id = t.id, provider = t.provider, title = t.title, status = t.status, busy = t.busy, forked = t.forked, session_id = t.session_id, prompts = t.prompts }
 		end, state.tabs.items),
