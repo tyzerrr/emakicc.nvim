@@ -730,8 +730,12 @@ class AcpAgentSession implements AgentSession {
     this.pendingRpcPermissions.add(id);
     const tool = formatToolName(tc.name, tc.kind, tc.title);
     const input = normalizeToolInput(tc.rawInput, tc.locations, tc.title);
-    // Bash へ正規化したときに rawInput.command がなくても、locations のみで title(例: "npm test")が消えないよう残す
-    if (tool === "Bash" && typeof input.command !== "string" && typeof tc.title === "string" && tc.title && input.description === undefined) {
+    // 短縮ツール名へ正規化した許可要求で専用フィールドがないときは、title に書かれた操作内容がカードから消えないよう残す
+    const hasDedicated =
+      (tool === "Bash" && typeof input.command === "string" && input.command !== "")
+      || (tool === "Edit" && (typeof input.old_string === "string" || typeof input.new_string === "string"))
+      || (tool === "Write" && typeof input.content === "string");
+    if (!hasDedicated && typeof tc.title === "string" && tc.title && tc.title !== tool && input.description === undefined) {
       input.description = tc.title;
     }
     this.callbacks.onEvent({
