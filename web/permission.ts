@@ -28,5 +28,6 @@ export function permissionDetail(tool: string, input: any): Detail {
     const rows = lines(i.content, "+");
     if (rows.length > 0 || (i.file_path && !hasOtherKeys(i, "file_path"))) return { title: i.file_path, rows: clip(rows) };
   }
-  return { rows: Object.keys(i).length ? clip(lines(JSON.stringify(i, null, 2), " ")) : [] };
+  const title = (tool === "Edit" || tool === "Write") && typeof i.file_path === "string" && i.file_path !== "" ? i.file_path : undefined;
+  return { ...(title ? { title } : {}), rows: Object.keys(i).length ? clip(lines(JSON.stringify(i, null, 2), " ")) : [] };
 }

@@ -163,7 +163,7 @@ export function formatToolName(name?: unknown, kind?: unknown, title?: unknown):
   return "Tool";
 }
 
-function normalizeToolInput(rawInput: any, locations: any, title?: string): Record<string, unknown> {
+function normalizeToolInput(rawInput: any, locations: any, title?: string, toolName?: string): Record<string, unknown> {
   const input: Record<string, unknown> = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) ? { ...rawInput } : {};
   if (input.command === undefined && typeof input.CommandLine === "string") input.command = input.CommandLine;
   if (input.file_path === undefined) {
@@ -172,7 +172,16 @@ function normalizeToolInput(rawInput: any, locations: any, title?: string): Reco
     else if (typeof input.path === "string") input.file_path = input.path;
     else if (Array.isArray(locations) && typeof locations[0]?.path === "string") input.file_path = locations[0].path;
   }
-  if (Object.keys(input).length === 0 && typeof title === "string" && title) input.description = title;
+  if (typeof title === "string" && title && title !== toolName && input.description === undefined) {
+    // 専用の要約フィールド(command / file_path / pattern / url)がない場合や Bash に command がない場合は title を残す
+    const hasCommand = typeof input.command === "string" && input.command !== "";
+    const hasSummary =
+      hasCommand
+      || (typeof input.file_path === "string" && input.file_path !== "")
+      || (typeof input.pattern === "string" && input.pattern !== "")
+      || (typeof input.url === "string" && input.url !== "");
+    if (!hasSummary || (toolName === "Bash" && !hasCommand)) input.description = title;
+  }
   return input;
 }
 
@@ -304,7 +313,7 @@ export class AcpEventTranslator {
           edit: extractToolEdit(update.content),
         };
         this.toolStates.set(id, state);
-        const input = normalizeToolInput(state.rawInput, state.locations, state.title);
+        const input = normalizeToolInput(state.rawInput, state.locations, state.title, name);
         this.seenTools.add(id);
         out.push({ event: { type: "tool_start", id, name, input } });
         if (update.status === "completed" || update.status === "failed") {
@@ -332,13 +341,13 @@ export class AcpEventTranslator {
           edit: update.content !== undefined ? extractToolEdit(update.content) : prev.edit,
         };
         this.toolStates.set(id, state);
+        const toolName = formatToolName(state.name, state.kind, state.title);
         if (!this.seenTools.has(id)) {
           this.closeText(out);
           this.seenTools.add(id);
-          const name = formatToolName(state.name, state.kind, state.title);
-          out.push({ event: { type: "tool_start", id, name, input: normalizeToolInput(state.rawInput, state.locations, state.title) } });
+          out.push({ event: { type: "tool_start", id, name: toolName, input: normalizeToolInput(state.rawInput, state.locations, state.title, toolName) } });
         } else if (update.rawInput !== undefined || update.locations !== undefined || update.title !== undefined) {
-          out.push({ event: { type: "tool_input", id, input: normalizeToolInput(state.rawInput, state.locations, state.title) }, visual: false });
+          out.push({ event: { type: "tool_input", id, input: normalizeToolInput(state.rawInput, state.locations, state.title, toolName) }, visual: false });
         }
         if (update.status === "completed" || update.status === "failed") {
           const result = extractToolText(state.content, state.rawOutput);
