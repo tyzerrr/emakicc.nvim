@@ -305,28 +305,31 @@ async function handle(msg: any) {
     case "open": {
       const t0 = now();
       try {
-        await host.start({ url: msg.url, width: msg.width, height: msg.height, dpr: msg.dpr });
-      } catch (e: any) {
-        fatal(String(e?.message ?? e));
-        break;
+        try {
+          await host.start({ url: msg.url, width: msg.width, height: msg.height, dpr: msg.dpr });
+        } catch (e: any) {
+          fatal(String(e?.message ?? e));
+          break;
+        }
+        await host.eval("window.emakicc && emakicc.ready", true);
+        // 画面を送り始める前に色を合わせる(既定の色の画面が一瞬見えるのを避ける)
+        if (msg.theme) {
+          await setTheme(msg.theme);
+          // 配色に対応していないページ(計測用のダミー画面など)には、待つ手段がない
+          await host.eval("window.emakicc?.painted?.()", true).catch(() => {});
+        }
+        await host.startScreencast("png");
+        startup.chromeAndPageMs = Math.round(now() - t0);
+        if (msg.chat) {
+          chat = msg.chat;
+          // タブを指定しない呼び出し(計測用のスクリプトなど)のために、最初の会話を1つ用意する
+          if (msg.chat.session !== false) await openSession({ tab: DEFAULT_TAB, ...(msg.chat.session ?? {}) });
+        }
+        send({ type: "ready" });
+      } finally {
+        openedResolve?.();
+        openedResolve = null;
       }
-      await host.eval("window.emakicc && emakicc.ready", true);
-      // 画面を送り始める前に色を合わせる(既定の色の画面が一瞬見えるのを避ける)
-      if (msg.theme) {
-        await setTheme(msg.theme);
-        // 配色に対応していないページ(計測用のダミー画面など)には、待つ手段がない
-        await host.eval("window.emakicc?.painted?.()", true).catch(() => {});
-      }
-      await host.startScreencast("png");
-      startup.chromeAndPageMs = Math.round(now() - t0);
-      if (msg.chat) {
-        chat = msg.chat;
-        // タブを指定しない呼び出し(計測用のスクリプトなど)のために、最初の会話を1つ用意する
-        if (msg.chat.session !== false) await openSession({ tab: DEFAULT_TAB, ...(msg.chat.session ?? {}) });
-      }
-      openedResolve?.();
-      openedResolve = null;
-      send({ type: "ready" });
       break;
     }
     case "theme":

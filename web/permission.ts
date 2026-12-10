@@ -15,8 +15,9 @@ function clip(rows: DetailRow[]): DetailRow[] {
 
 export function permissionDetail(tool: string, input: any): Detail {
   const i = input && typeof input === "object" ? input : {};
-  if (tool === "Bash") return { rows: clip(lines(i.command, " ")) };
-  if (tool === "Edit") return { title: i.file_path, rows: clip([...lines(i.old_string, "-"), ...lines(i.new_string, "+")]) };
-  if (tool === "Write") return { title: i.file_path, rows: clip(lines(i.content, "+")) };
+  // ACP の正規化後などで専用フィールド(command 等)が欠けているときは、汎用の JSON 表示へフォールバックして内容が消えないようにする
+  if (tool === "Bash" && typeof i.command === "string" && i.command !== "") return { rows: clip(lines(i.command, " ")) };
+  if (tool === "Edit" && (i.file_path || i.old_string || i.new_string)) return { title: i.file_path, rows: clip([...lines(i.old_string, "-"), ...lines(i.new_string, "+")]) };
+  if (tool === "Write" && (i.file_path || i.content)) return { title: i.file_path, rows: clip(lines(i.content, "+")) };
   return { rows: Object.keys(i).length ? clip(lines(JSON.stringify(i, null, 2), " ")) : [] };
 }

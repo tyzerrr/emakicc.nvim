@@ -38,4 +38,9 @@ describe("許可の確認に出す、実行しようとしている内容", () =
     expect(permissionDetail("Edit", { file_path: "/p/a" }).rows).toEqual([]);
     expect(permissionDetail("Write", null).rows).toEqual([]);
   });
+
+  test("Bash/Edit/Write でも専用フィールドがなければ、汎用の引数表示へフォールバックする", () => {
+    expect(permissionDetail("Bash", { description: "npm test" }).rows.map((r) => r.text).join("\n")).toContain('"description": "npm test"');
+    expect(permissionDetail("Edit", { description: "ファイル編集" }).rows.map((r) => r.text).join("\n")).toContain('"description": "ファイル編集"');
+  });
 });
