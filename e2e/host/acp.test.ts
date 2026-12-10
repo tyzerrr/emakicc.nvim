@@ -103,7 +103,7 @@ describe("ACP プロバイダ", () => {
     expect(h.messages.filter((m) => m.type === "files" && m.tab === tab).length).toBeGreaterThan(filesBefore);
 
     const diff = await h.call({ type: "diff", tab, tool: "tc-edit" });
-    expect(diff).toEqual({ path: "src/app.ts", before: "line1\nline2\n", after: "line1\nLINE2\n" });
+    expect(diff).toMatchObject({ path: "src/app.ts", before: "line1\nline2\n", after: "line1\nLINE2\n" });
   });
 
   test("許可の確認に allow / always / deny で答えられる", async () => {

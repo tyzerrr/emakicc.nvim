@@ -1,6 +1,6 @@
 // 記録した素材(demo/out/)から、デモ動画を作る。
-// 画面なしの Chrome で1コマずつ描いて画像にし、ffmpeg で mp4 と GIF にまとめる。
-// 使い方: bun demo/render.ts   (出力は docs/demo.mp4 と docs/demo.gif)
+// 画面なしの Chrome で1コマずつ描いて画像にし、ffmpeg で mp4 と動く WebP にまとめる。
+// 使い方: bun demo/render.ts   (出力は docs/demo.mp4 と docs/demo.webp)
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -64,9 +64,7 @@ const input = ["-framerate", String(FPS), "-i", join(pngDir, "%05d.png")];
 mkdirSync(join(ROOT, "docs"), { recursive: true });
 // 縦横は偶数でないと、広く再生できる形式(yuv420p)にできない
 ffmpeg([...input, "-vf", "scale=1560:-2:flags=lanczos", "-c:v", "libx264", "-preset", "slow", "-crf", "24", "-pix_fmt", "yuv420p", "-movflags", "+faststart", join(ROOT, "docs/demo.mp4")]);
-// GIF は README にそのまま表示される。大きくなりすぎないよう、幅・コマ数・色数を抑える。
-const palette = join(OUT, "palette.png");
-const filters = "fps=10,scale=1040:-1:flags=lanczos";
-ffmpeg([...input, "-vf", `${filters},palettegen=max_colors=160:stats_mode=diff`, palette]);
-ffmpeg([...input, "-i", palette, "-lavfi", `${filters}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`, join(ROOT, "docs/demo.gif")]);
-for (const name of ["demo.mp4", "demo.gif"]) console.log(name, (readFileSync(join(ROOT, "docs", name)).length / 1024 / 1024).toFixed(2), "MB");
+// README にそのまま表示されるのは画像だけなので、動く WebP にする。GIF より色が正確で(256色に減らさない)、
+// 幅を広くしても半分ほどの大きさで済む。大きくなりすぎないよう、幅とコマ数は抑える。
+ffmpeg([...input, "-vf", "fps=10,scale=1200:-1:flags=lanczos", "-c:v", "libwebp_anim", "-lossless", "0", "-q:v", "60", "-compression_level", "6", "-loop", "0", join(ROOT, "docs/demo.webp")]);
+for (const name of ["demo.mp4", "demo.webp"]) console.log(name, (readFileSync(join(ROOT, "docs", name)).length / 1024 / 1024).toFixed(2), "MB");

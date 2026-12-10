@@ -34,7 +34,7 @@ bench-page:
 demo: web
 	nvim -u bench/nvim_init.lua README.md "+EmakiccOpen"
 
-# README に載せているデモ動画(docs/demo.gif と docs/demo.mp4)を作り直す。ffmpeg が必要。
+# README に載せているデモ動画(docs/demo.webp と docs/demo.mp4)を作り直す。ffmpeg が必要。
 # 擬似端末の中の本物の Neovim を筋書き(demo/script.lua)どおりに動かして記録し、その記録から描き直す。
 demo-video: web
 	python3 demo/record.py
