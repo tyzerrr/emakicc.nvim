@@ -1924,6 +1924,10 @@ function M.open(opts)
 		callback = function(args)
 			if state then
 				state.focused = args.event == "FocusGained"
+				-- スリープ復帰などで端末へ戻ったときに Chrome の接続切れをすぐ検知して再接続する
+				if state.focused and state.ready then
+					send({ type = "wakeup" })
+				end
 			end
 		end,
 	})

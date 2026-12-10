@@ -393,41 +393,67 @@ T.describe("異常終了", function()
 		T.eq({ "復旧後の質問", "こたえ: 復旧後の質問" }, T.texts(), "会話")
 	end)
 
-	T.it("Chrome が落ちたら、理由と対処を1回だけ知らせて、会話画面を閉じる", function()
+	T.it("Chrome が落ちても自動で再接続し、会話画面を閉じずにそのまま続けられる", function()
 		T.open()
-		local chrome
-		for _, pid in ipairs(vim.api.nvim_get_proc_children(T.host_pids()[1])) do
+		T.ask("切断前の質問")
+		local host = T.host_pids()[1]
+		local old_chrome
+		for _, pid in ipairs(vim.api.nvim_get_proc_children(host)) do
 			if vim.api.nvim_get_proc(pid).name:find("Chrome", 1, true) then
-				chrome = pid
+				old_chrome = pid
 			end
 		end
-		T.ok(chrome, "Chrome のプロセスが見つかる")
+		T.ok(old_chrome, "Chrome のプロセスが見つかる")
 
-		vim.uv.kill(chrome, "sigkill")
+		vim.uv.kill(old_chrome, "sigkill")
 
-		local n = T.notified("Chrome が終了しました")
-		T.contains(n.msg, "もう一度開いてください")
-		T.eq(vim.log.levels.ERROR, n.level, "エラーとして知らせる")
-		T.wait(function() return T.stats() == nil end, "会話画面を閉じる")
-		T.sleep(300)
-		T.eq(1, #T.notifications, "知らせは1回だけ")
+		-- 新しい Chrome が自動起動し、元の会話が残ったまま続けて質問できる
+		T.wait(function()
+			for _, pid in ipairs(vim.api.nvim_get_proc_children(host)) do
+				if pid ~= old_chrome and vim.api.nvim_get_proc(pid).name:find("Chrome", 1, true) then
+					return true
+				end
+			end
+		end, "新しい Chrome の自動再起動", 15000)
+		T.wait(function()
+			return vim.deep_equal(T.texts(), { "切断前の質問", "こたえ: 切断前の質問" })
+		end, "会話の復元", 15000)
+		T.ok(T.wins().pane, "会話画面が閉じない")
+		T.ask("自動復旧後の質問")
+		T.eq({ "切断前の質問", "こたえ: 切断前の質問", "自動復旧後の質問", "こたえ: 自動復旧後の質問" }, T.texts(), "そのまま続けられる")
 	end)
 
-	T.it("Chrome が落ちた後、開き直せば使える", function()
-		T.open()
-		for _, pid in ipairs(vim.api.nvim_get_proc_children(T.host_pids()[1])) do
-			if vim.api.nvim_get_proc(pid).name:find("Chrome", 1, true) then
-				vim.uv.kill(pid, "sigkill")
+	T.it("Chrome が落ちて再接続できないときは、理由と対処を1回だけ知らせて会話画面を閉じ、開き直せば使える", function()
+		local prev = vim.env.EMAKICC_MAX_RECONNECTS
+		vim.env.EMAKICC_MAX_RECONNECTS = "0"
+		local ok, err = pcall(function()
+			T.open()
+			local chrome
+			for _, pid in ipairs(vim.api.nvim_get_proc_children(T.host_pids()[1])) do
+				if vim.api.nvim_get_proc(pid).name:find("Chrome", 1, true) then
+					chrome = pid
+				end
 			end
+			T.ok(chrome, "Chrome のプロセスが見つかる")
+
+			vim.uv.kill(chrome, "sigkill")
+
+			local n = T.notified("Chrome が終了しました")
+			T.contains(n.msg, "もう一度開いてください")
+			T.eq(vim.log.levels.ERROR, n.level, "エラーとして知らせる")
+			T.wait(function() return T.stats() == nil end, "会話画面を閉じる")
+			T.sleep(300)
+			T.eq(1, #T.notifications, "知らせは1回だけ")
+
+			T.normal()
+			T.open()
+			T.ask("復旧後の質問")
+			T.eq({ "復旧後の質問", "こたえ: 復旧後の質問" }, T.texts(), "会話")
+		end)
+		vim.env.EMAKICC_MAX_RECONNECTS = prev
+		if not ok then
+			error(err)
 		end
-		T.notified("Chrome が終了しました")
-		T.wait(function() return T.stats() == nil end, "会話画面を閉じる")
-		T.normal()
-
-		T.open()
-		T.ask("復旧後の質問")
-
-		T.eq({ "復旧後の質問", "こたえ: 復旧後の質問" }, T.texts(), "会話")
 	end)
 end)
 

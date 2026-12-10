@@ -85,12 +85,43 @@ host.onNotify = (message) => {
   else send({ type: "page", ...message });
 };
 host.onSpawn = (pid, profile) => send({ type: "chrome", pid, profile });
-// Chromeがなければ何も描けない。壊れた画面を残さないよう、理由を知らせて終了する(Neovim側が会話画面を閉じる)。
+// Chromeがなければ何も描けない。自動再接続でも復旧できなかったときだけ、理由を知らせて終了する(Neovim側が会話画面を閉じる)。
 function fatal(message: string) {
   send({ type: "fatal", message });
   shutdown(1);
 }
 host.onExit = (reason) => fatal(`${reason}。もう一度開いてください。`);
+// ページ再読込や Chrome 再起動で画面が作り直されたとき、配色と全タブの会話をそのまま復元する
+host.onRestore = async (evalRaw) => {
+  await evalRaw("window.emakicc && emakicc.ready", true);
+  if (currentTheme) {
+    await evalRaw(`window.emakicc?.theme?.(${JSON.stringify(currentTheme)})`).catch(() => {});
+    await evalRaw("window.emakicc?.painted?.()", true).catch(() => {});
+  }
+  for (const s of sessions.values()) {
+    if (s.closed) continue;
+    const c = s.conversation;
+    // 復元中に届いた新しい差分を取りこぼさないよう、送る前のスナップショットを取ってから dirty を空にする
+    const items = [...c.items];
+    const tasks = c.tasks;
+    const tasksVersion = c.tasksVersion;
+    const busy = c.busy;
+    const activity = c.activity;
+    s.dirty.clear();
+    s.shown = items.length;
+    s.lastTasks = tasksVersion;
+    s.lastBusy = busy;
+    s.lastActivity = activity;
+    const tab = JSON.stringify(s.tab);
+    const calls = items.map((item, i) => `emakicc.set(${tab}, ${i}, ${JSON.stringify(item)})`);
+    if (tasks.length) calls.push(`emakicc.tasks(${tab}, ${JSON.stringify(tasks)})`);
+    calls.push(`emakicc.status(${tab}, ${JSON.stringify({ busy, activity })})`);
+    if (calls.length) await evalRaw(calls.join(";") + ";0");
+  }
+  if (active && sessions.has(active)) {
+    await evalRaw(`emakicc.show(${JSON.stringify(active)})`);
+  }
+};
 
 // 想定していない失敗でホストが黙って落ちると、会話画面が固まったまま理由が分からない。知らせて動き続ける。
 process.on("uncaughtException", (e) => send({ type: "error", message: String(e?.stack ?? e) }));
@@ -123,6 +154,7 @@ type Session = {
 };
 const sessions = new Map<string, Session>();
 let chat: ChatConfig | null = null;
+let currentTheme: unknown = null;
 let openedResolve: (() => void) | null = null;
 const opened = new Promise<void>((r) => { openedResolve = r; });
 let active: string | null = null;
@@ -168,7 +200,7 @@ async function flush(s: Session) {
         tool: first ? (c.items[first.item] as any).tool : undefined, summary: waiting.length ? permissionSummary(c, waiting[0]) : undefined,
       });
     }
-    await host.eval(calls.join(";") + ";0").catch((e) => send({ type: "error", message: String(e) }));
+    await host.eval(calls.join(";") + ";0", false, { skipAfterReload: true }).catch((e) => send({ type: "error", message: String(e) }));
     if (update) update.evalAt = now();
   }
   s.flushing = false;
@@ -284,7 +316,10 @@ function answerPermission(s: Session | undefined, id: string | undefined, decisi
 }
 
 // 配色を受け付けないページ(計測用のダミー画面など)でも止まらないようにする
-const setTheme = (theme: unknown) => host.eval(`window.emakicc?.theme?.(${JSON.stringify(theme)})`).catch((e) => send({ type: "error", message: String(e) }));
+const setTheme = (theme: unknown) => {
+  currentTheme = theme;
+  return host.eval(`window.emakicc?.theme?.(${JSON.stringify(theme)})`).catch((e) => send({ type: "error", message: String(e) }));
+};
 
 const target = (msg: any) => sessions.get(msg.tab ?? active ?? DEFAULT_TAB);
 
@@ -407,8 +442,13 @@ async function handle(msg: any) {
       answerPermission(target(msg), msg.id, msg.decision);
       break;
     case "refresh":
-      // 会話画面を表示し直したとき、画面が変わっていなくても最新のコマを送り直す
+      // 会話画面を表示し直したとき、画面が変わっていなくても最新のコマを送り直す。接続確認も兼ねる。
       if (lastFrame && !awaitingAck) emit(lastFrame);
+      host.checkHealth().catch(() => {});
+      break;
+    case "wakeup":
+      // スリープ復帰や端末のフォーカス復帰時に Chrome との疎通を確かめ、切れていれば自動で再接続する
+      await host.checkHealth();
       break;
     case "metrics":
       send({ type: "result", id: msg.id, value: await metrics() });
