@@ -134,6 +134,18 @@ describe("tabs", function()
 				tabs.label(state)
 			)
 		end)
+
+		it("異なるプロバイダのタブが混ざっているときだけ、タブ番号の前にプロバイダの印を添える", function()
+			local same = tabs.new()
+			tabs.add(same, { buf = 10, provider = "antigravity" })
+			tabs.add(same, { buf = 20, provider = "antigravity" })
+			assert.are.equal("%#TabLine# 1 %#TabLineSel# 2 %#TabLineFill#", tabs.label(same))
+
+			local mixed = tabs.new()
+			tabs.add(mixed, { buf = 10, provider = "claude" })
+			tabs.add(mixed, { buf = 20, provider = "antigravity", title = "調査" })
+			assert.are.equal("%#TabLine# ✻1 %#TabLineSel# ✦2 調査 %#TabLineFill#", tabs.label(mixed))
+		end)
 	end)
 
 	describe("clean_title", function()

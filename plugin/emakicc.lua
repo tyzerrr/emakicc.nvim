@@ -7,7 +7,15 @@ end
 command("EmakiccOpen", "open")
 command("EmakiccClose", "close")
 command("EmakiccToggle", "toggle")
-command("EmakiccNew", "new_session")
+-- プロバイダ名(claude / antigravity)を渡せばそのプロバイダで新しいタブを開く
+vim.api.nvim_create_user_command("EmakiccNew", function(args)
+	require("emakicc").new_session(args.args ~= "" and args.args or nil)
+end, {
+	nargs = "?",
+	complete = function()
+		return require("emakicc").available_providers()
+	end,
+})
 command("EmakiccResume", "resume_session")
 command("EmakiccFork", "fork_session")
 command("EmakiccNext", "next_tab")
@@ -30,7 +38,7 @@ vim.api.nvim_create_user_command("EmakiccMode", function(args)
 end, {
 	nargs = "?",
 	complete = function()
-		return { "default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions" }
+		return require("emakicc").available_modes()
 	end,
 })
 -- 言葉を渡せばそれを探し、省けば聞く

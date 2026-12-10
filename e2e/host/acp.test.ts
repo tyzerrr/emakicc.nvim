@@ -18,7 +18,11 @@ describe("ACP プロバイダ", () => {
     h = await startHost({
       chat: {
         provider: "acp",
-        providers: { acp: { cmd: FAKE_ACP, args: [] } },
+        appendSystemPrompt: "図示は mermaid で書く",
+        providers: {
+          acp: { cmd: FAKE_ACP, args: [] },
+          antigravity: { cmd: FAKE_ACP, args: [] },
+        },
       },
       env: {
         FAKE_ACP_LOG: acpLog,
@@ -178,5 +182,16 @@ describe("ACP プロバイダ", () => {
     const items = await h.items();
     expect(items.map((i) => i.cls)).toEqual(["item user", "item error"]);
     expect(items[1].text).toContain("分岐");
+  });
+
+  test("antigravity プロバイダは session/new に systemPrompt.append の _meta を渡す", async () => {
+    const before = readAcpLog().filter((e) => e.event === "session.new").length;
+    const tab = await h.tab({ provider: "antigravity" });
+    await h.until(() => readAcpLog().filter((e) => e.event === "session.new").length > before, "antigravity session/new");
+
+    const entry = readAcpLog().filter((e) => e.event === "session.new").at(-1);
+    expect(entry.meta).toEqual({ antigravity: { systemPrompt: { append: "図示は mermaid で書く" } } });
+    await h.ask(tab, "Antigravity テスト");
+    expect((await h.items()).at(-1)?.text).toBe("acpこたえ: Antigravity テスト");
   });
 });

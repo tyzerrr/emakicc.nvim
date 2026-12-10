@@ -210,4 +210,23 @@ describe("complete.effort_items", function()
 			return i.word
 		end, complete.effort_items("h")))
 	end)
+
+	it("プロバイダから届いた候補が渡されたときは、その一覧を補完に使う", function()
+		local choices = {
+			{ value = "low", name = "Low" },
+			{ value = "medium", name = "Medium" },
+			{ value = "high", name = "High", description = "Deep reasoning" },
+		}
+		local items = complete.effort_items("", choices)
+		assert.are.same({ "low", "medium", "high" }, vim.tbl_map(function(i)
+			return i.word
+		end, items))
+		assert.are.equal("Low", items[1].menu)
+		assert.are.equal("Deep reasoning", items[3].menu)
+		assert.are.same({ "high" }, vim.tbl_map(function(i)
+			return i.word
+		end, complete.effort_items("hi", choices)))
+		-- 空テーブルは effort 未対応として扱い、Claude の既定候補へフォールバックしない
+		assert.are.same({}, complete.effort_items("", {}))
+	end)
 end)

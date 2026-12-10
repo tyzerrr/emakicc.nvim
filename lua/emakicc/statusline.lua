@@ -58,14 +58,20 @@ function M.render(lines)
 	return out
 end
 
--- 印と名前は Claude Code の TUI に合わせる
+-- 印と名前は Claude Code の TUI に合わせる(ACP の kebab-case 名も同じ見た目にする)
 local MODES = {
 	default = { "default", "EmakiccModeDefault" },
 	acceptEdits = { "⏵⏵ accept edits", "EmakiccModeAcceptEdits" },
+	["accept-edits"] = { "⏵⏵ accept edits", "EmakiccModeAcceptEdits" },
 	plan = { "⏸ plan", "EmakiccModePlan" },
 	auto = { "⏵⏵ auto", "EmakiccModeAuto" },
 	bypassPermissions = { "⏵⏵ bypass permissions", "EmakiccModeBypass" },
 	dontAsk = { "don't ask", "EmakiccModeDontAsk" },
+}
+
+local PROVIDERS = {
+	claude = { "✻", "EmakiccClaude" },
+	antigravity = { "✦", "EmakiccAntigravity" },
 }
 
 local EFFORTS = { xhigh = "XHigh" }
@@ -74,7 +80,7 @@ local function escape(text)
 	return (text:gsub("%%", "%%%%"))
 end
 
--- 入力欄の上の右端に出す、許可のモードと「✻ モデル effort」。info はホストから届いた状態。
+-- 入力欄の上の右端に出す、許可のモードと「✻/✦ モデル effort」。info はホストから届いた状態。
 function M.bar(info)
 	local parts = {}
 	if info.mode then
@@ -82,23 +88,25 @@ function M.bar(info)
 		table.insert(parts, ("%%#%s#%s%%*"):format(m[2], escape(m[1])))
 	end
 	if info.model or info.effort then
-		local claude = "%#EmakiccClaude#✻%*"
+		local p = PROVIDERS[info.provider or "claude"] or { "◆", "EmakiccClaude" }
+		local agent = ("%%#%s#%s%%*"):format(p[2], p[1])
 		if info.model then
-			claude = claude .. " " .. escape(info.model)
+			agent = agent .. " " .. escape(info.model)
 		end
 		if info.effort then
 			local label = EFFORTS[info.effort] or (info.effort:sub(1, 1):upper() .. info.effort:sub(2))
-			claude = claude .. (" %%#EmakiccEffort#%s%%*"):format(escape(label))
+			agent = agent .. (" %%#EmakiccEffort#%s%%*"):format(escape(label))
 		end
-		table.insert(parts, claude)
+		table.insert(parts, agent)
 	end
 	return #parts > 0 and (table.concat(parts, "  ") .. " ") or ""
 end
 
 -- カラースキームを読み込むと消えるので、読み込むたびに呼ぶ
 function M.define_highlights()
-	-- Claude のロゴの色
+	-- Claude と Google Antigravity の印の色
 	vim.api.nvim_set_hl(0, "EmakiccClaude", { fg = "#d97757", default = true })
+	vim.api.nvim_set_hl(0, "EmakiccAntigravity", { fg = "#4285f4", default = true })
 	vim.api.nvim_set_hl(0, "EmakiccEffort", { link = "Comment", default = true })
 	vim.api.nvim_set_hl(0, "EmakiccModeDefault", { link = "Comment", default = true })
 	vim.api.nvim_set_hl(0, "EmakiccModeAcceptEdits", { link = "DiagnosticHint", default = true })

@@ -142,11 +142,28 @@ function M.title_from_prompt(prompt, commands)
 	return M.clean_title((first_line:gsub("@%S+%s*", "")))
 end
 
+local PROVIDER_ICONS = {
+	claude = "✻",
+	antigravity = "✦",
+}
+
 function M.label(state)
+	-- 複数プロバイダのタブが混ざっているときだけ、各タブに小さな印を添えて見分けられるようにする
+	local mixed, first_provider = false, nil
+	for _, item in ipairs(state.items) do
+		local p = item.provider or "claude"
+		if first_provider == nil then
+			first_provider = p
+		elseif first_provider ~= p then
+			mixed = true
+			break
+		end
+	end
 	local parts = {}
 	for i, item in ipairs(state.items) do
 		local hl = item == state.active and "%#TabLineSel#" or "%#TabLine#"
-		local text = " " .. i .. (item.forked and "⑂" or "") .. (item.title and " " .. item.title or "")
+		local icon = mixed and (PROVIDER_ICONS[item.provider or "claude"] or "◆") or ""
+		local text = " " .. icon .. i .. (item.forked and "⑂" or "") .. (item.title and " " .. item.title or "")
 		local marker = ""
 		if item.status == "attention" then
 			marker = "%#DiagnosticError#!" .. hl
