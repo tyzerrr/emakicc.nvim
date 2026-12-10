@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { addUser, applyEvents, create } from "../conversation";
 import type { AgentEvent } from "../provider";
 import {
@@ -88,13 +90,28 @@ describe("CodexEventTranslator", () => {
         type: "fileChange", id: "fc-multi", status: "completed",
         changes: [
           { path: "src/a.ts", kind: { type: "update", move_path: null }, diff: "@@ -1,1 +1,1 @@\n-old\n+new" },
-          { path: "src/b.ts", kind: { type: "add", move_path: null }, diff: "hello\n" },
+          // add の本文が unified diff に見える文字列でも、全行追加として扱う
+          { path: "src/b.ts", kind: { type: "add", move_path: null }, diff: "@@ -1 +1 @@\n-old\n+new\n" },
+          // delete の本文は削除前コンテンツから空文字列への差分として保持する
+          { path: "src/c.ts", kind: { type: "delete", move_path: null }, diff: "obsolete\n" },
         ],
       },
     });
     expect(c.edits.get("fc-multi")?.path).toBe("src/a.ts");
-    expect(c.edits.get("fc-multi#1")?.path).toBe("src/b.ts");
+    expect(c.edits.get("fc-multi#1")).toMatchObject({
+      path: "src/b.ts",
+      before: "",
+      after: "@@ -1 +1 @@\n-old\n+new\n",
+      hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 3, lines: ["+@@ -1 +1 @@", "+-old", "++new"] }],
+    });
+    expect(c.edits.get("fc-multi#2")).toMatchObject({
+      path: "src/c.ts",
+      before: "obsolete\n",
+      after: "",
+      hunks: [{ oldStart: 1, oldLines: 1, newStart: 0, newLines: 0, lines: ["-obsolete"] }],
+    });
     expect(c.items.some((i) => i.kind === "tool" && i.id === "fc-multi#1" && i.name === "Write" && i.status === "done")).toBe(true);
+    expect(c.items.some((i) => i.kind === "tool" && i.id === "fc-multi#2" && i.name === "Edit" && i.status === "done")).toBe(true);
 
     feed("turn/plan/updated", {
       plan: [
@@ -152,18 +169,20 @@ describe("translateCodexHistoryTurns", () => {
 });
 
 describe("registerCodexSkills / buildCodexTurnInput", () => {
-  test("スキルのパスを保持して skill 入力へ変換し、組み込みコマンドと同名なら skill: で区別する", () => {
+  test("スキルのパスを保持して skill 入力へ変換し、組み込み・ローカルコマンドと同名なら skill: で区別する", () => {
     const skills = registerCodexSkills([{
       cwd: "/repo",
       skills: [
         { name: "review-pr", path: "/skills/review-pr/SKILL.md", description: "PR review", enabled: true },
         { name: "compact", path: "/skills/compact/SKILL.md", description: "Compact skill", enabled: true },
+        { name: "resume", path: "/skills/resume/SKILL.md", description: "Resume skill", enabled: true },
         { name: "disabled", path: "/skills/disabled/SKILL.md", description: "Off", enabled: false },
       ],
     }]);
     expect(skills.map((s) => ({ commandName: s.commandName, name: s.name, aliases: s.aliases }))).toEqual([
       { commandName: "review-pr", name: "review-pr", aliases: [] },
       { commandName: "skill:compact", name: "compact", aliases: ["compact"] },
+      { commandName: "skill:resume", name: "resume", aliases: ["resume"] },
     ]);
 
     expect(buildCodexTurnInput("/review-pr", skills)).toEqual([
@@ -176,6 +195,9 @@ describe("registerCodexSkills / buildCodexTurnInput", () => {
     expect(buildCodexTurnInput("/skill:compact extra", skills)).toEqual([
       { type: "skill", name: "compact", path: "/skills/compact/SKILL.md" },
       { type: "text", text: "extra", text_elements: [] },
+    ]);
+    expect(buildCodexTurnInput("/skill:resume", skills)).toEqual([
+      { type: "skill", name: "resume", path: "/skills/resume/SKILL.md" },
     ]);
     expect(buildCodexTurnInput("/compact", skills)).toEqual([
       { type: "text", text: "/compact", text_elements: [] },
@@ -227,10 +249,11 @@ describe("CodexProvider のタイムアウトと異常系", () => {
   test("必須 RPC(thread/start)がタイムアウトしたら停止してエラーを通知する", async () => {
     const prev = process.env.FAKE_CODEX_HANG_THREAD_START;
     process.env.FAKE_CODEX_HANG_THREAD_START = "1";
-    const provider = new CodexProvider({ discoveryTimeoutMs: 100, initTimeoutMs: 150 });
+    const provider = new CodexProvider({ discoveryTimeoutMs: 100, initTimeoutMs: 400 });
     const conv = create();
     const events: AgentEvent[] = [];
     const errors: string[] = [];
+    let initialized = false;
     const session = provider.createSession(
       { cwd: process.cwd(), providers: { codex: { cmd: FAKE_CODEX, args: [] } } },
       {},
@@ -241,14 +264,15 @@ describe("CodexProvider のタイムアウトと異常系", () => {
         onStatus: () => {},
         onError: (m) => errors.push(m),
         onSpawn: () => {},
-        onInit: () => {},
+        onInit: () => { initialized = true; },
         onExit: () => {},
       },
     );
     try {
       session.prompt("待たされない質問");
       await waitUntil(() => events.some((e) => e.type === "turn_end"));
-      expect(errors.some((m) => m.includes("タイムアウト"))).toBe(true);
+      expect(initialized).toBe(true);
+      expect(errors.some((m) => m.includes("thread/start がタイムアウトしました"))).toBe(true);
       expect(events.some((e) => e.type === "turn_end" && e.isError)).toBe(true);
     } finally {
       session.stop();
@@ -258,8 +282,16 @@ describe("CodexProvider のタイムアウトと異常系", () => {
   });
 
   test("turn/start の応答待ち中に stop() しても未処理の Promise 拒否を起こさない", async () => {
-    const prev = process.env.FAKE_CODEX_HANG_TURN_START;
+    const prevHang = process.env.FAKE_CODEX_HANG_TURN_START;
+    const prevLog = process.env.FAKE_CODEX_LOG;
+    const tmpDir = mkdtempSync(join(tmpdir(), "emakicc-codex-unit-"));
+    const logFile = join(tmpDir, "codex.log");
     process.env.FAKE_CODEX_HANG_TURN_START = "1";
+    process.env.FAKE_CODEX_LOG = logFile;
+    const readLogs = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const isAlive = (pid: number) => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
     const provider = new CodexProvider();
     const conv = create();
     let ready = false;
@@ -284,14 +316,21 @@ describe("CodexProvider のタイムアウトと異常系", () => {
       session.start();
       await waitUntil(() => ready);
       session.prompt("応答が返らない質問");
-      await new Promise((r) => setTimeout(r, 40));
+      // 偽サーバーが turn/start を受信したことを確認してから停止する
+      await waitUntil(() => readLogs().some((e) => e.event === "turn.start.hanging"));
+      const childPid = readLogs().find((e) => e.event === "start")?.pid as number;
+      expect(typeof childPid).toBe("number");
       session.stop();
-      await new Promise((r) => setTimeout(r, 60));
+      await waitUntil(() => readLogs().some((e) => e.event === "unsubscribe") && !isAlive(childPid));
+      await new Promise((r) => setImmediate(r));
       expect(unhandled).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);
-      if (prev === undefined) delete process.env.FAKE_CODEX_HANG_TURN_START;
-      else process.env.FAKE_CODEX_HANG_TURN_START = prev;
+      if (prevHang === undefined) delete process.env.FAKE_CODEX_HANG_TURN_START;
+      else process.env.FAKE_CODEX_HANG_TURN_START = prevHang;
+      if (prevLog === undefined) delete process.env.FAKE_CODEX_LOG;
+      else process.env.FAKE_CODEX_LOG = prevLog;
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 

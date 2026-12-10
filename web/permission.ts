@@ -1,6 +1,7 @@
 // 許可の確認カードに出す、これから実行しようとしている内容の整形。
 export type DetailRow = { sign: "+" | "-" | " "; text: string };
-export type Detail = { title?: string; rows: DetailRow[] };
+// path は実ファイル参照として開ける対象がある場合だけ設定し、表示専用の見出し(title)と分離する
+export type Detail = { title?: string; path?: string; rows: DetailRow[] };
 
 const MAX_ROWS = 12;
 
@@ -50,12 +51,14 @@ export function permissionDetail(tool: string, input: any): Detail {
   if (tool === "Bash" && typeof i.command === "string" && i.command !== "") return { rows: clip(lines(i.command, " ")) };
   if (tool === "Edit") {
     const rows = [...lines(i.old_string, "-"), ...lines(i.new_string, "+")];
-    if (rows.length > 0 || (i.file_path && !hasOtherKeys(i, "file_path"))) return { title: i.file_path, rows: clip(rows) };
+    const path = typeof i.file_path === "string" && i.file_path !== "" ? i.file_path : undefined;
+    if (rows.length > 0 || (path && !hasOtherKeys(i, "file_path"))) return { ...(path ? { title: path, path } : {}), rows: clip(rows) };
   }
   if (tool === "Write") {
     const rows = lines(i.content, "+");
-    if (rows.length > 0 || (i.file_path && !hasOtherKeys(i, "file_path"))) return { title: i.file_path, rows: clip(rows) };
+    const path = typeof i.file_path === "string" && i.file_path !== "" ? i.file_path : undefined;
+    if (rows.length > 0 || (path && !hasOtherKeys(i, "file_path"))) return { ...(path ? { title: path, path } : {}), rows: clip(rows) };
   }
-  const title = (tool === "Edit" || tool === "Write") && typeof i.file_path === "string" && i.file_path !== "" ? i.file_path : undefined;
-  return { ...(title ? { title } : {}), rows: Object.keys(i).length ? clip(lines(JSON.stringify(i, null, 2), " ")) : [] };
+  const path = (tool === "Edit" || tool === "Write") && typeof i.file_path === "string" && i.file_path !== "" ? i.file_path : undefined;
+  return { ...(path ? { title: path, path } : {}), rows: Object.keys(i).length ? clip(lines(JSON.stringify(i, null, 2), " ")) : [] };
 }

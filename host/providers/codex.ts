@@ -84,10 +84,11 @@ function extractUserText(content: any): string {
 
 function buildSingleFileChangeEdit(ch: any): FileEdit | null {
   if (typeof ch?.path !== "string" || typeof ch?.diff !== "string") return null;
-  const parsed = diffFromUnified(ch.path, ch.diff);
-  if (parsed) return parsed;
-  if (ch.kind?.type === "add" && ch.diff) return diffFromTexts(ch.path, null, ch.diff);
-  return null;
+  const kind = ch.kind?.type;
+  // Codex の add / delete は unified diff ではなくファイル本文そのものが入る
+  if (kind === "add") return ch.diff ? diffFromTexts(ch.path, null, ch.diff) : null;
+  if (kind === "delete") return ch.diff ? diffFromTexts(ch.path, ch.diff, "") : null;
+  return diffFromUnified(ch.path, ch.diff);
 }
 
 type FileChangeToolEntry = {
@@ -125,7 +126,8 @@ export type CodexUserInput =
   | { type: "text"; text: string; text_elements: unknown[] }
   | { type: "skill"; name: string; path: string };
 
-const BUILTIN_COMMAND_NAMES = new Set(["model", "effort", "compact"]);
+// プロバイダ組み込みコマンドおよび Neovim 側のローカルコマンド(/resume)と同名のスキルを区別する
+const BUILTIN_COMMAND_NAMES = new Set(["model", "effort", "compact", "resume"]);
 
 // skills/list の結果からスキル名とパスを保持し、組み込みコマンド(/model・/effort・/compact)と同名のスキルは skill: 接頭辞で区別する
 export function registerCodexSkills(rawData: any): CodexSkillRecord[] {
