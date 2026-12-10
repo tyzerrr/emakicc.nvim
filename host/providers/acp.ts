@@ -126,38 +126,38 @@ export class AcpTransport {
 
 export type AcpTranslatedEvent = { event: AgentEvent; visual?: boolean };
 
-const TOOL_NAMES: Record<string, string> = {
-  read_file: "Read",
-  edit_file: "Edit",
-  write_file: "Write",
-  run_command: "Bash",
-  grep_search: "Grep",
-  find_by_name: "Glob",
-  search_web: "WebSearch",
-  read_url_content: "WebFetch",
-  view_file: "Read",
-  replace_file_content: "Edit",
-  multi_replace_file_content: "Edit",
-  write_to_file: "Write",
-};
+const TOOL_NAMES = new Map<string, string>([
+  ["read_file", "Read"],
+  ["edit_file", "Edit"],
+  ["write_file", "Write"],
+  ["run_command", "Bash"],
+  ["grep_search", "Grep"],
+  ["find_by_name", "Glob"],
+  ["search_web", "WebSearch"],
+  ["read_url_content", "WebFetch"],
+  ["view_file", "Read"],
+  ["replace_file_content", "Edit"],
+  ["multi_replace_file_content", "Edit"],
+  ["write_to_file", "Write"],
+]);
 
-const KIND_NAMES: Record<string, string> = {
-  read: "Read",
-  edit: "Edit",
-  delete: "Delete",
-  move: "Move",
-  search: "Search",
-  execute: "Bash",
-  fetch: "Fetch",
-  think: "Think",
-};
+const KIND_NAMES = new Map<string, string>([
+  ["read", "Read"],
+  ["edit", "Edit"],
+  ["delete", "Delete"],
+  ["move", "Move"],
+  ["search", "Search"],
+  ["execute", "Bash"],
+  ["fetch", "Fetch"],
+  ["think", "Think"],
+]);
 
 // agy acp などは title に "File ../../../path" のように対象パスを含めるため、
 // name や kind から短いツール名を取り出して summary 側のパス表示と重複しないようにする。
 export function formatToolName(name?: unknown, kind?: unknown, title?: unknown): string {
-  if (typeof name === "string" && name) return TOOL_NAMES[name] ?? name;
+  if (typeof name === "string" && name) return TOOL_NAMES.get(name) ?? name;
   if (typeof title === "string" && title && !/[\s/\\]/.test(title)) return title;
-  if (typeof kind === "string" && KIND_NAMES[kind]) return KIND_NAMES[kind];
+  if (typeof kind === "string" && KIND_NAMES.has(kind)) return KIND_NAMES.get(kind)!;
   if (typeof title === "string" && title) return title;
   if (typeof kind === "string" && kind) return kind;
   return "Tool";

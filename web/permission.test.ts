@@ -41,6 +41,7 @@ describe("許可の確認に出す、実行しようとしている内容", () =
 
   test("Bash/Edit/Write でも専用フィールドがなければ、汎用の引数表示へフォールバックする", () => {
     expect(permissionDetail("Bash", { description: "npm test" }).rows.map((r) => r.text).join("\n")).toContain('"description": "npm test"');
-    expect(permissionDetail("Edit", { description: "ファイル編集" }).rows.map((r) => r.text).join("\n")).toContain('"description": "ファイル編集"');
+    expect(permissionDetail("Edit", { file_path: "/repo/a.ts", instruction: "replace foo" }).rows.map((r) => r.text).join("\n")).toContain('"instruction": "replace foo"');
+    expect(permissionDetail("Write", { file_path: "/repo/a.ts", text: "hello" }).rows.map((r) => r.text).join("\n")).toContain('"text": "hello"');
   });
 });

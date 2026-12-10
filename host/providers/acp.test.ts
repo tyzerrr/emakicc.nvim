@@ -173,6 +173,8 @@ describe("AcpEventTranslator", () => {
     expect(formatToolName("run_command", "execute", "Running ls")).toBe("Bash");
     expect(formatToolName(undefined, "edit", "File src/app.ts")).toBe("Edit");
     expect(formatToolName(undefined, "other", "Custom Tool")).toBe("Custom Tool");
+    expect(formatToolName("__proto__", "read", "x")).toBe("__proto__");
+    expect(formatToolName("constructor", "read", "x")).toBe("constructor");
 
     const tr = new AcpEventTranslator();
     const c = create();
