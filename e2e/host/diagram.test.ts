@@ -154,6 +154,12 @@ describe("図の拡大ビューア", () => {
     expect(h.messages.slice(from).filter((m) => m.type === "page")).toEqual([{ type: "page", event: "viewer", open: true }]);
   });
 
+  test("操作の案内は、図の邪魔にならない地味な文字で出す(パスを開く目印の、目立つ色の札にしない)", async () => {
+    await open();
+
+    expect(await h.eval(`getComputedStyle(document.querySelector("#viewer .hint")).backgroundColor`)).toBe("rgba(0, 0, 0, 0)");
+  });
+
   test("図をダブルクリックしても開く", async () => {
     await close();
     const [x, y] = await center(`${VISIBLE} .diagram svg`);

@@ -4,7 +4,7 @@
 
 Use Claude Code inside a Neovim split, rendered as a GUI instead of a TUI. Mermaid diagrams, tables and code blocks are drawn as they would be in a desktop app, and you never leave Neovim.
 
-![Demo: asking a question from Neovim, a diagram streaming in, zooming into it, and the pane following a colorscheme change](docs/demo.gif)
+![Demo: asking a question from Neovim, a diagram streaming in, zooming into it, and the pane following a colorscheme change](docs/demo.webp)
 
 <sub>[Higher-quality video](docs/demo.mp4). The demo is generated, not screen-captured: a real Neovim session is recorded (its screen contents and the images sent to the terminal) and redrawn, and the reply is scripted. Regenerate it with `make demo-video`.</sub>
 
@@ -395,7 +395,7 @@ make test    # type check, unit tests (Bun and plenary); a few seconds
 make e2e     # end-to-end tests; about four minutes
 make demo    # Neovim with a minimal config
 make bench   # opens a Ghostty window and measures latency
-make demo-video  # regenerates docs/demo.gif and docs/demo.mp4 (needs ffmpeg)
+make demo-video  # regenerates docs/demo.webp and docs/demo.mp4 (needs ffmpeg)
 ```
 
 `bench/` also has scripts that drive Neovim in a pseudo terminal (`pty-*.py`) and that check a real config for conflicts (`compat_check.lua`).

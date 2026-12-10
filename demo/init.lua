@@ -11,6 +11,8 @@ vim.opt.termguicolors = true
 vim.opt.swapfile = false
 vim.opt.number = true
 vim.opt.cursorline = true
+-- 折り返すと、長い行が何行にも分かれてコードの形が読み取れなくなる
+vim.opt.wrap = false
 vim.opt.shadafile = "NONE"
 vim.opt.mouse = "a"
 vim.opt.more = false
