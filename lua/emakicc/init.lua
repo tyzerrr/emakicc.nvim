@@ -310,7 +310,11 @@ local function render_footer()
 end
 
 local function status_info(tab)
-	return statusline.bar(tab and tab.info or { model = state.model })
+	local info = tab and tab.info or { model = tab and tab.model or (not tab and state.model or nil) }
+	if tab and tab.provider then
+		info = vim.tbl_extend("force", info, { provider = tab.provider })
+	end
+	return statusline.bar(info)
 end
 
 local function render_status()
@@ -426,6 +430,12 @@ local function on_message(msg)
 		local tab = tabs.find_by_id(state.tabs, msg.tab)
 		if tab then
 			tab.busy = msg.busy
+			if type(msg.sessionId) == "string" and msg.sessionId ~= "" then
+				tab.session_id = msg.sessionId
+			end
+			if type(msg.model) == "string" and msg.model ~= "" then
+				tab.model = msg.model
+			end
 			-- 裏のタブで応答が終わったら、タブに完了の印を付ける
 			tabs.apply_event(state.tabs, tab, msg.busy and "UserPromptSubmit" or "Stop")
 		end
@@ -481,6 +491,12 @@ local function on_message(msg)
 		if tab then
 			tab.commands = msg.commands
 			tab.models = msg.models
+			if type(msg.modes) == "table" then
+				tab.modes = msg.modes
+			end
+			if type(msg.efforts) == "table" then
+				tab.efforts = msg.efforts
+			end
 		end
 	elseif msg.type == "files" then
 		reload_files()
@@ -893,6 +909,20 @@ function M.cycle_mode(mode)
 	if tab then
 		send({ type = "mode", tab = tab.id, mode = mode })
 	end
+end
+
+function M.available_providers()
+	return { "claude", "antigravity" }
+end
+
+function M.available_modes()
+	local tab = state and tabs.active(state.tabs)
+	if tab and type(tab.modes) == "table" and #tab.modes > 0 then
+		return vim.tbl_map(function(m)
+			return m.id
+		end, tab.modes)
+	end
+	return { "default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions" }
 end
 
 -- 応答を中断し、送った質問を入力欄に戻す(間違えて送った質問を直せる)。応答がまだ何も出ていなければ、会話からも消える。
@@ -1321,10 +1351,12 @@ local function submit_or_accept()
 end
 
 -- このディレクトリの過去の会話を、新しい順に cb へ渡す
-local function list_sessions(cb)
+local function list_sessions(cb, provider)
+	local active = tabs.active(state.tabs)
+	local target = provider or (active and active.provider) or state.opts.provider
 	state.eval_id = state.eval_id + 1
 	state.callbacks[state.eval_id] = cb
-	send({ type = "sessions.list", id = state.eval_id })
+	send({ type = "sessions.list", id = state.eval_id, provider = target })
 end
 
 -- 打った文字が / や @ の続きなら、候補を出し直す
@@ -1343,6 +1375,7 @@ update_completion = function()
 	-- 過去の会話の一覧は、/resume の後ろを打ち始めるたびに聞き直す(その間に増えているかもしれない)
 	if not ctx or ctx.kind ~= "resume" then
 		state.sessions = nil
+		state.sessions_provider = nil
 	end
 	if not ctx then
 		-- / や @ まで消したら、前の一覧を残さない
@@ -1356,15 +1389,17 @@ update_completion = function()
 	if ctx.kind == "command" then
 		items = complete.command_items(commands.with_local(active and active.commands or {}), ctx.query)
 	elseif ctx.kind == "resume" then
-		if not state.sessions then
+		local cur_provider = (active and active.provider) or state.opts.provider or "claude"
+		if not state.sessions or state.sessions_provider ~= cur_provider then
 			-- 一覧はホストが持っている。届いたら、そのときの入力に合わせて出し直す。
 			if not state.sessions_pending then
 				state.sessions_pending = true
 				list_sessions(function(sessions)
 					state.sessions_pending = false
 					state.sessions = sessions
+					state.sessions_provider = cur_provider
 					vim.schedule(update_completion)
-				end)
+				end, cur_provider)
 			end
 			return
 		end
@@ -1372,7 +1407,7 @@ update_completion = function()
 	elseif ctx.kind == "model" then
 		items = complete.model_items(active and active.models or {}, ctx.query)
 	elseif ctx.kind == "effort" then
-		items = complete.effort_items(ctx.query)
+		items = complete.effort_items(ctx.query, active and active.efforts)
 	else
 		if not state.files then
 			state.files = complete.list_files(state.cwd)
@@ -1656,16 +1691,18 @@ function close_with_last_editor()
 	M.close()
 end
 
--- spec.resume: 読み込む元のセッション / spec.fork: 元を書き換えずに分岐する
+-- spec.resume: 読み込む元のセッション / spec.fork: 元を書き換えずに分岐する / spec.provider: 使うプロバイダ
 local function add_tab(spec)
 	spec = spec or {}
 	state.tab_seq = state.tab_seq + 1
 	local id = tostring(state.tab_seq)
+	local provider = spec.provider or state.opts.provider or "claude"
 	-- 再開(分岐なし)は元のセッションをそのまま続けるので、新しいIDは付けない
 	local continuing = spec.resume ~= nil and not spec.fork
-	local session_id = continuing and spec.resume or uuid()
+	local session_id = continuing and spec.resume or (provider == "claude" and uuid() or nil)
 	tabs.add(state.tabs, {
 		id = id,
+		provider = provider,
 		session_id = session_id,
 		forked = spec.fork or nil,
 		-- 再開でも引き継ぎでもなく、空のまま始まった会話
@@ -1676,6 +1713,7 @@ local function add_tab(spec)
 	send({
 		type = "session.new",
 		tab = id,
+		provider = provider,
 		sessionId = not continuing and session_id or nil,
 		resume = spec.resume,
 		fork = spec.fork,
@@ -1822,6 +1860,8 @@ function M.open(opts)
 		theme = state.theme,
 		chat = chat and {
 			cwd = vim.fn.getcwd(),
+			provider = opts.provider,
+			providers = opts.providers,
 			claude = opts.claude_cmd,
 			appendSystemPrompt = opts.append_system_prompt or DIAGRAM_PROMPT,
 			permissionMode = opts.permission_mode,
@@ -1967,13 +2007,23 @@ local function ensure_visible(open_opts)
 	end
 end
 
-function M.new_session()
+function M.new_session(provider)
 	if not state then
-		M.open()
+		if provider then
+			M.open({ first_tab = false })
+			if not state then
+				return
+			end
+			add_tab({ provider = provider })
+			select_active_tab()
+			M.focus_input()
+		else
+			M.open()
+		end
 		return
 	end
 	show()
-	add_tab()
+	add_tab({ provider = provider })
 	select_active_tab()
 	M.focus_input()
 end
@@ -1981,12 +2031,12 @@ end
 -- 今の会話の文脈を引き継いだ、別の会話を始める。元の会話はそのまま残る。
 function M.fork_session()
 	local source = state and tabs.active(state.tabs)
-	if not source or (source.prompts or 0) == 0 then
+	if not source or (source.prompts or 0) == 0 or not source.session_id then
 		vim.notify("引き継ぎ元の会話がまだありません", vim.log.levels.WARN)
 		return
 	end
 	show()
-	add_tab({ resume = source.session_id, fork = true, title = source.title, prompts = source.prompts })
+	add_tab({ provider = source.provider, resume = source.session_id, fork = true, title = source.title, prompts = source.prompts })
 	select_active_tab()
 	M.focus_input()
 end
@@ -1998,13 +2048,18 @@ function M.resume_session(opts)
 	opts = opts or {}
 	local query = opts.query or ""
 	ensure_visible({ first_tab = false })
-	local origin = opts.replace_unused and tabs.active(state.tabs) or nil
+	if not state then
+		return
+	end
+	local active = tabs.active(state.tabs)
+	local provider = opts.provider or (active and active.provider) or state.opts.provider or "claude"
+	local origin = opts.replace_unused and active or nil
 	local function resume(item)
 		if not item or not state then
 			return
 		end
 		show()
-		add_tab({ resume = item.id, title = tabs.clean_title(item.title), prompts = item.prompts })
+		add_tab({ provider = provider, resume = item.id, title = tabs.clean_title(item.title), prompts = item.prompts })
 		-- 選んでいる間に質問していたら、そのタブは残す
 		if origin and origin.fresh and origin.prompts == 0 and tabs.find_by_id(state.tabs, origin.id) then
 			send({ type = "session.close", tab = origin.id })
@@ -2031,7 +2086,7 @@ function M.resume_session(opts)
 				end,
 			}, resume)
 		end
-	end)
+	end, provider)
 end
 
 local function cycle_tab(delta)
@@ -2150,7 +2205,7 @@ function M.stats()
 		active_tab = (tabs.active(state.tabs) or {}).id,
 		commands = #((tabs.active(state.tabs) or {}).commands or {}),
 		tabs = vim.tbl_map(function(t)
-			return { id = t.id, title = t.title, status = t.status, busy = t.busy, forked = t.forked, session_id = t.session_id, prompts = t.prompts }
+			return { id = t.id, provider = t.provider, title = t.title, status = t.status, busy = t.busy, forked = t.forked, session_id = t.session_id, prompts = t.prompts }
 		end, state.tabs.items),
 	}
 end

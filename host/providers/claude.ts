@@ -303,6 +303,18 @@ class ClaudeAgentSession implements AgentSession {
   private modeRequests = new Map<string, string>();
   private closed = false;
 
+  private claudeConfig(): { bin?: string; model?: string; effort?: string; permissionMode?: string } {
+    const entry = this.config.providers?.claude;
+    const cfg = entry && typeof entry === "object" ? entry : {};
+    const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+    return {
+      bin: str(cfg.cmd) ?? this.config.claude,
+      model: str(cfg.model) ?? this.config.model,
+      effort: str(cfg.effort) ?? this.config.effort,
+      permissionMode: str(cfg.permissionMode) ?? str(cfg.permission_mode) ?? str(cfg.mode) ?? this.config.permissionMode,
+    };
+  }
+
   constructor(
     private owner: ClaudeProvider,
     private config: ChatConfig,
@@ -310,17 +322,18 @@ class ClaudeAgentSession implements AgentSession {
     private conversation: Conversation,
     private callbacks: AgentSessionCallbacks,
   ) {
+    const cc = this.claudeConfig();
     this.translator = new ClaudeEventTranslator(conversation.tasks, conversation.model);
     this.claude = new ClaudeSession({
       cwd: config.cwd,
-      bin: config.claude,
+      bin: cc.bin,
       sessionId: spec.sessionId,
       resume: spec.resume,
       fork: spec.fork,
       appendSystemPrompt: config.appendSystemPrompt,
-      permissionMode: config.permissionMode,
-      model: config.model,
-      effort: config.effort,
+      permissionMode: cc.permissionMode,
+      model: cc.model,
+      effort: cc.effort,
     });
     this.claude.onSpawn = () => this.callbacks.onSpawn();
     this.claude.onInitialize = (response) => {
@@ -365,7 +378,7 @@ class ClaudeAgentSession implements AgentSession {
     const current = this.conversation.permissionMode ?? this.initialMode ?? "default";
     const next = typeof mode === "string" ? mode : nextMode(current, {
       // 起動時に許していなければ、Claude Code が断る
-      bypass: this.config.permissionMode === "bypassPermissions" || this.initialMode === "bypassPermissions",
+      bypass: this.claudeConfig().permissionMode === "bypassPermissions" || this.initialMode === "bypassPermissions",
       auto: autoModeAvailable(this.models, this.currentModelId(readSettings(this.config.cwd, homedir()).model)),
     });
     this.modeRequests.set(this.claude.setPermissionMode(next), current);
@@ -418,19 +431,20 @@ class ClaudeAgentSession implements AgentSession {
   private currentModelId(settingsModel: string | null): string | null {
     const c = this.conversation;
     // 起動時に渡したモデル(--model)は、設定ファイルのモデルより優先される
-    return c.modelLabel ? modelFromLabel(this.models, c.modelLabel) : c.model ?? initialModel(this.models, this.config.model ?? settingsModel);
+    return c.modelLabel ? modelFromLabel(this.models, c.modelLabel) : c.model ?? initialModel(this.models, this.claudeConfig().model ?? settingsModel);
   }
 
   private refreshEffort(model: string) {
     // /effort auto の後は、起動時に渡した値も使わずモデルの既定に戻る
-    const flag = this.conversation.effort === "auto" ? undefined : this.config.effort;
+    const cc = this.claudeConfig();
+    const flag = this.conversation.effort === "auto" ? undefined : cc.effort;
     const key = JSON.stringify([this.config.cwd, model, flag ?? null]);
     const fresh = this.owner.effortFresh(key);
     if (this.effortKey === key && fresh) return;
     // モデルが変わったら、前のモデルの値は出さない
     if (this.effortKey !== key) this.baseEffort = undefined;
     this.effortKey = key;
-    this.owner.queryEffort(key, this.config.claude ?? "claude", effortQuery(model, flag), this.config.cwd).then((effort) => {
+    this.owner.queryEffort(key, cc.bin ?? "claude", effortQuery(model, flag), this.config.cwd).then((effort) => {
       if (this.closed || this.effortKey !== key) return;
       this.baseEffort = effort;
       this.scheduleStatus();
@@ -469,7 +483,7 @@ class ClaudeAgentSession implements AgentSession {
       }
       // /effort で選んだ値を優先し、なければ別のプロセスに聞いた値。聞けなかったときは、起動時に渡した値や設定の値で補う。
       const chosen = c.effort && c.effort !== "auto" ? c.effort : null;
-      const fallback = c.effort === "auto" ? null : this.config.effort ?? settings.effort ?? null;
+      const fallback = c.effort === "auto" ? null : this.claudeConfig().effort ?? settings.effort ?? null;
       const effort = chosen ?? (this.baseEffort === undefined || this.baseEffort === null ? fallback : this.baseEffort);
       if (!this.closed) {
         this.callbacks.onStatus({ mode: c.permissionMode ?? this.initialMode ?? null, effort, model, lines });

@@ -114,10 +114,18 @@ local EFFORTS = {
 	{ word = "ultracode off", menu = "Turn ultracode off" },
 }
 
-function M.effort_items(query)
+-- choices: プロバイダから届いた effort 候補({ value, name, description })。省けば Claude Code の既定一覧を使う。
+function M.effort_items(query, choices)
+	local list = EFFORTS
+	if type(choices) == "table" and #choices > 0 then
+		list = vim.tbl_map(function(e)
+			local menu = (e.description and e.description ~= "") and e.description or (e.name or "")
+			return { word = e.value, menu = menu }
+		end, choices)
+	end
 	return vim.tbl_map(function(e)
-		return { word = e.word, menu = truncate(e.menu), dup = 1 }
-	end, pick(EFFORTS, query, "word"))
+		return { word = e.word, menu = truncate(e.menu or ""), dup = 1 }
+	end, pick(list, query, "word"))
 end
 
 -- /resume の後ろに出す、過去の会話。選ぶと会話の ID が入る(題名は空白を含むので、そのままでは1語として書けない)。

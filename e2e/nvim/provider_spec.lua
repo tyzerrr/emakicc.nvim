@@ -1,0 +1,149 @@
+-- マルチプロバイダ対応と Google Antigravity (ACP) プロバイダ
+local T = require("e2e")
+local emakicc = require("emakicc")
+
+local FAKE_ACP = vim.env.EMAKICC_E2E_ROOT .. "/e2e/fake-acp.ts"
+
+local function open_antigravity(extra)
+	local opts = vim.tbl_deep_extend("force", {
+		provider = "antigravity",
+		providers = {
+			antigravity = { cmd = FAKE_ACP, args = {} },
+		},
+	}, extra or {})
+	T.open(opts)
+end
+
+T.describe("Google Antigravity プロバイダ", function()
+	T.it("Antigravity で会話でき、winbar に青い ✦・モード・モデル・effort が出る", function()
+		open_antigravity()
+
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "default  ✦ Gemini 4 Neon High ")
+		end, "Antigravity の初期状態")
+		T.eq("EmakiccAntigravity", T.winbar_group("✦"), "Antigravity の印の色")
+		T.eq(0x4285f4, vim.api.nvim_get_hl(0, { name = "EmakiccAntigravity", link = false }).fg)
+
+		T.ask("こんにちは")
+		T.eq({ "こんにちは", "acpこたえ: こんにちは" }, T.texts())
+		T.ok(type(T.stats().tabs[1].session_id) == "string" and #T.stats().tabs[1].session_id > 0, "session_id が反映される")
+	end)
+
+	T.it("Shift+Tab で ACP モードを循環し、:EmakiccMode の補完に ACP のモード一覧が出る", function()
+		open_antigravity()
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "default  ✦ Gemini 4 Neon High ")
+		end, "初期状態")
+
+		T.eq({ "default", "accept-edits", "auto", "plan" }, emakicc.available_modes(), "ACP モード補完")
+
+		T.keys("<S-Tab>")
+		T.wait(function()
+			return T.winbar_rendered().text:find("⏵⏵ accept edits", 1, true) ~= nil
+		end, "accept-edits へ切替")
+		T.eq("EmakiccModeAcceptEdits", T.winbar_group("⏵⏵ accept edits"))
+
+		vim.cmd("EmakiccMode plan")
+		T.wait(function()
+			return T.winbar_rendered().text:find("⏸ plan", 1, true) ~= nil
+		end, "plan へ切替")
+	end)
+
+	T.it("/model と /effort で Antigravity の設定を切り替えられる", function()
+		open_antigravity()
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "✦ Gemini 4 Neon High ")
+		end, "初期モデル")
+
+		T.ask("/model gemini-4-carbon")
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "✦ Gemini 4 Carbon High ")
+		end, "モデル更新")
+
+		T.ask("/effort medium")
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "✦ Gemini 4 Carbon Medium ")
+		end, "effort 更新")
+	end)
+
+	T.it("ツール許可確認に a で答えられ、ツール編集の差分を gd で開ける", function()
+		open_antigravity()
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "✦ Gemini 4 Neon High ")
+		end, "初期状態")
+
+		-- 許可確認
+		emakicc.prompt("scenario:permission")
+		T.wait(function()
+			return T.winbar_rendered().text:find("許可待ち", 1, true) ~= nil
+		end, "許可待ちの表示")
+		T.normal()
+		T.keys("a")
+		T.idle()
+		T.eq("許可結果: allow_always", T.texts()[#T.texts()])
+
+		-- ツール差分と gd
+		T.ask("scenario:tool")
+		vim.api.nvim_set_current_win(T.wins().pane)
+		T.keys("gd")
+		T.wait(function()
+			return #vim.api.nvim_list_tabpages() == 2
+		end, "差分タブが開く")
+		vim.cmd("tabclose")
+	end)
+
+	T.it("応答前の Esc 中断で質問を入力欄へ取り戻せる", function()
+		open_antigravity()
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "✦ Gemini 4 Neon High ")
+		end, "初期状態")
+
+		emakicc.prompt("scenario:late")
+		T.wait(function()
+			return T.stats().busy == true
+		end, "応答中")
+		T.normal()
+		T.keys("<Esc>")
+		T.idle()
+
+		local lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(T.wins().input), 0, -1, false)
+		T.eq({ "scenario:late" }, lines, "質問が入力欄に戻る")
+		T.eq({}, T.texts(), "会話から質問が消える")
+	end)
+end)
+
+T.describe("複数プロバイダの混在タブ", function()
+	T.it("Claude タブと Antigravity タブを同時に開き、タブ印と状態が独立して切り替わる", function()
+		T.open({
+			providers = {
+				antigravity = { cmd = FAKE_ACP, args = {} },
+			},
+		})
+		T.ask("クロードへの質問")
+		T.eq({ "クロードへの質問", "こたえ: クロードへの質問" }, T.texts())
+
+		vim.cmd("EmakiccNew antigravity")
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "✦ Gemini 4 Neon High ")
+		end, "Antigravity タブの状態")
+
+		-- 異なるプロバイダが混在するのでタブ番号にプロバイダ印(✻/✦)が付く
+		local bar = T.winbar_rendered().text
+		T.contains(bar, "✻1", "タブ1の Claude 印")
+		T.contains(bar, "✦2", "タブ2の Antigravity 印")
+		T.eq("claude", T.stats().tabs[1].provider)
+		T.eq("antigravity", T.stats().tabs[2].provider)
+
+		T.ask("アンチグラビティへの質問")
+		T.eq({ "アンチグラビティへの質問", "acpこたえ: アンチグラビティへの質問" }, T.texts())
+
+		-- タブ1(Claude)へ戻ると Claude の状態・会話に戻る
+		vim.cmd("EmakiccPrev")
+		T.wait(function()
+			return T.winbar_rendered().text:find("✻", 1, true) ~= nil and T.winbar_rendered().text:find("Gemini", 1, true) == nil
+		end, "Claude タブへ戻る")
+		T.wait(function()
+			return vim.deep_equal(T.texts(), { "クロードへの質問", "こたえ: クロードへの質問" })
+		end, "Claude タブの会話表示")
+	end)
+end)

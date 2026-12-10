@@ -37,7 +37,7 @@ Neovim の分割ウィンドウの中で、Claude Code を TUI ではなく GUI 
 - kitty graphics protocol と unicode プレースホルダに対応した端末。対応して動作を確認しているのは Ghostty と Rex だけです。ほかの端末でもプロトコルに対応していれば動くかもしれませんが、テストも対応もしておらず、今後も予定はありません。
 - [Bun](https://bun.sh)
 - Google Chrome。既定のパスは macOS のものです。別の実行ファイルを使うときは `EMAKICC_CHROME` で指定します。
-- ログイン済みの [Claude Code](https://claude.com/claude-code) の CLI（`claude`）
+- ログイン済みの [Claude Code](https://claude.com/claude-code) の CLI（`claude`）、または Google Antigravity CLI（`agy`）
 - tmux の中で使うときは、tmux 3.3 以降と、「tmux の中で使う」の設定
 
 ### tmux の中で使う
@@ -114,7 +114,7 @@ set -as terminal-features ',xterm-ghostty:RGB'
 |---|---|---|
 | `toggle()` | `:EmakiccToggle` | 会話画面を出す・隠す。隠しても会話は動き続けます。 |
 | `toggle_fullscreen()` | `:EmakiccFullscreen` | 端末いっぱいのフルスクリーン表示と分割表示を切り替えます。閉じていればフルスクリーンで開きます。 |
-| `new_session()` | `:EmakiccNew` | 新しい会話を、新しいタブで始めます。 |
+| `new_session(provider?)` | `:EmakiccNew [provider]` | 新しい会話を、新しいタブで始めます。`claude` や `antigravity` を渡すと、そのプロバイダでタブを開きます。 |
 | `resume_session()` | `:EmakiccResume` | このディレクトリの過去の会話を選んで、続きから再開します。 |
 | `fork_session()` | `:EmakiccFork` | 今の会話の文脈を引き継いだ、別の会話を始めます。元の会話はそのまま残ります。 |
 | `next_tab()` / `prev_tab()` | `:EmakiccNext` / `:EmakiccPrev` | タブを切り替えます。 |
@@ -303,7 +303,9 @@ require("emakicc").setup({
   wheel_zoom = 0.03,        -- Ctrl+スクロール 1 回の拡大率の変化（約 3%）
   viewer_fullwidth = true,  -- 拡大ビューアを開いている間、会話画面を全幅にする
   pinch_zoom = nil,         -- トラックパッドのピンチでビューアを拡大縮小する。macOS では既定で有効。「入力監視」の許可が必要（「ピンチでの拡大縮小」を参照）
-  append_system_prompt = nil, -- Claude への追加の指示。既定は「図は mermaid で書く」
+  provider = "claude",      -- 既定のプロバイダ（"claude" または "antigravity"）
+  providers = nil,          -- プロバイダごとの設定（例: { antigravity = { cmd = "agy", args = { "acp" }, model = "gemini-4-neon", effort = "high", mode = "default" } }）
+  append_system_prompt = nil, -- エージェントへの追加の指示。既定は「図は mermaid で書く」
   model = nil,              -- --model で渡すモデル。別名（"opus"）でも ID（"claude-opus-5-5"）でもよい。nil なら Claude Code の設定に従う
   effort = nil,             -- --effort で渡す effort（"low" から "max"）。nil なら設定とモデルの既定に従う
   permission_mode = nil,    -- Claude Code の許可のモード（"manual"、"acceptEdits" など）。nil なら設定に従う
@@ -334,6 +336,7 @@ require("emakicc").setup({
 | 表示の部分 | ハイライトグループ | 既定 |
 |---|---|---|
 | ✻ | `EmakiccClaude` | `#d97757` |
+| ✦ | `EmakiccAntigravity` | `#4285f4` |
 | effort | `EmakiccEffort` | `Comment` |
 | モード | `EmakiccModeDefault`、`EmakiccModeAuto`、`EmakiccModeAcceptEdits`、`EmakiccModePlan`、`EmakiccModeBypass`、`EmakiccModeDontAsk` | `Comment`、`DiagnosticWarn`、`DiagnosticHint`、`DiagnosticInfo`、`DiagnosticError`、`DiagnosticError` |
 

@@ -9,6 +9,7 @@ import { markShown, summarize, type Turn, type Update } from "./metrics";
 import { DEFAULT_PROVIDER, ProviderRegistry, type AgentEvent, type AgentSession, type ChatConfig, type ProviderId, type SessionSummary } from "./provider";
 import { ClaudeProvider } from "./providers/claude";
 import { AcpProvider } from "./providers/acp";
+import { AntigravityProvider } from "./providers/antigravity";
 
 const send = (msg: any) => process.stdout.write(JSON.stringify(msg) + "\n");
 const now = () => performance.now();
@@ -17,6 +18,7 @@ const dir = tmpdir();
 const registry = new ProviderRegistry();
 registry.register(new ClaudeProvider());
 registry.register(new AcpProvider({ id: "acp", defaultCmd: "acp", defaultArgs: [] }));
+registry.register(new AntigravityProvider());
 
 // ---- 計測 ----
 type TurnRecord = Turn & { label?: string; frames: number; frameBytes: number; loopLagMaxMs: number };

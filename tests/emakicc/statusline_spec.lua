@@ -53,10 +53,18 @@ describe("statusline.bar", function()
 			return statusline.bar({ mode = m }):match("^%%#(%w+)#(.-)%%%*")
 		end
 		assert.are.same({ "EmakiccModeAcceptEdits", "⏵⏵ accept edits" }, { mode("acceptEdits") })
+		assert.are.same({ "EmakiccModeAcceptEdits", "⏵⏵ accept edits" }, { mode("accept-edits") })
 		assert.are.same({ "EmakiccModePlan", "⏸ plan" }, { mode("plan") })
 		assert.are.same({ "EmakiccModeBypass", "⏵⏵ bypass permissions" }, { mode("bypassPermissions") })
 		assert.are.same({ "EmakiccModeDefault", "default" }, { mode("default") })
 		assert.are.same({ "EmakiccModeDefault", "someNew" }, { mode("someNew") })
+	end)
+
+	it("Antigravity プロバイダでは青い ✦ の印を出す", function()
+		assert.are.equal(
+			"%#EmakiccModeAcceptEdits#⏵⏵ accept edits%*  %#EmakiccAntigravity#✦%* Gemini 4 Neon %#EmakiccEffort#High%* ",
+			statusline.bar({ provider = "antigravity", mode = "accept-edits", effort = "high", model = "Gemini 4 Neon" })
+		)
 	end)
 
 	it("分からないものは出さない", function()
@@ -77,10 +85,12 @@ end)
 describe("statusline.define_highlights", function()
 	it("Claude の印はオレンジ、ほかはカラースキームの色につなぐ(利用者が上書きできるよう default で)", function()
 		vim.api.nvim_set_hl(0, "EmakiccClaude", {})
+		vim.api.nvim_set_hl(0, "EmakiccAntigravity", {})
 		vim.api.nvim_set_hl(0, "EmakiccModePlan", { fg = "#123456" })
 		statusline.define_highlights()
 
 		assert.are.equal(0xd97757, vim.api.nvim_get_hl(0, { name = "EmakiccClaude" }).fg)
+		assert.are.equal(0x4285f4, vim.api.nvim_get_hl(0, { name = "EmakiccAntigravity" }).fg)
 		assert.are.equal(0x123456, vim.api.nvim_get_hl(0, { name = "EmakiccModePlan" }).fg)
 		assert.are.equal("Comment", vim.api.nvim_get_hl(0, { name = "EmakiccEffort" }).link)
 	end)
