@@ -1142,32 +1142,69 @@ export class CodexProvider implements AgentProvider {
         cursor = next;
       }
 
-      const byId = new Map<string, SessionSummary>();
+      const byId = new Map<string, { summary: SessionSummary; hasTurns: boolean; baseChunks: string[] }>();
       for (const t of items) {
         if (typeof t?.id !== "string") continue;
         // Codex の Thread.updatedAt は Unix 秒なのでミリ秒へ揃える
         const rawTime = typeof t.updatedAt === "number" ? t.updatedAt : (typeof t.createdAt === "number" ? t.createdAt : 0);
         const updatedAt = rawTime > 0 && rawTime < 1e12 ? rawTime * 1000 : (rawTime || Date.now());
-        const chunks: string[] = [];
-        if (typeof t.name === "string") chunks.push(t.name);
-        if (typeof t.preview === "string") chunks.push(t.preview);
-        if (Array.isArray(t.turns) && t.turns.length > 0) {
+        const baseChunks: string[] = [];
+        if (typeof t.name === "string") baseChunks.push(t.name);
+        if (typeof t.preview === "string") baseChunks.push(t.preview);
+        const hasTurns = Array.isArray(t.turns) && t.turns.length > 0;
+        if (hasTurns) {
           for (const ev of translateCodexHistoryTurns(t.turns)) {
-            if ((ev.type === "user_replay" || ev.type === "text") && ev.text) chunks.push(ev.text);
+            if ((ev.type === "user_replay" || ev.type === "text") && ev.text) baseChunks.push(ev.text);
           }
         }
-        const searchLines = extractSearchLines(chunks);
+        const searchLines = extractSearchLines(baseChunks);
         byId.set(t.id, {
-          id: t.id,
-          title: String(t.name || t.preview || t.id.slice(0, 8)),
-          prompts: Array.isArray(t.turns) && t.turns.length > 0 ? t.turns.length : 1,
-          updatedAt,
-          ...(searchLines.length > 0 ? { searchLines } : {}),
+          hasTurns,
+          baseChunks,
+          summary: {
+            id: t.id,
+            title: String(t.name || t.preview || t.id.slice(0, 8)),
+            prompts: hasTurns ? t.turns.length : 1,
+            updatedAt,
+            ...(searchLines.length > 0 ? { searchLines } : {}),
+          },
         });
       }
-      return [...byId.values()]
-        .sort((a, b) => b.updatedAt - a.updatedAt)
+
+      const sorted = [...byId.values()]
+        .sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
         .slice(0, 30);
+
+      // 公式 Codex の thread/list は turns: [] を返すため、起動済みトランスポートをそのまま使って
+      // 期限と件数の上限内で thread/read から会話本文の検索行を補う
+      const MAX_ENRICH = 15;
+      let enriched = 0;
+      for (const entry of sorted) {
+        if (entry.hasTurns || enriched >= MAX_ENRICH) continue;
+        const left = deadline - Date.now();
+        if (left < 400) break;
+        enriched++;
+        try {
+          const readRes = await transport.request("thread/read", {
+            threadId: entry.summary.id,
+            includeTurns: true,
+          }, Math.min(1500, left));
+          const turns = readRes?.thread?.turns;
+          if (Array.isArray(turns) && turns.length > 0) {
+            const chunks = [...entry.baseChunks];
+            for (const ev of translateCodexHistoryTurns(turns)) {
+              if ((ev.type === "user_replay" || ev.type === "text") && ev.text) chunks.push(ev.text);
+            }
+            const lines = extractSearchLines(chunks);
+            if (lines.length > 0) entry.summary.searchLines = lines;
+            entry.summary.prompts = turns.length;
+          }
+        } catch {
+          // 1件の履歴読み込み失敗で一覧全体を落とさない
+        }
+      }
+
+      return sorted.map((e) => e.summary);
     } finally {
       this.listTransports.delete(transport);
       transport.stop();

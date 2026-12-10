@@ -16,6 +16,13 @@ describe("検索用テキスト行の抽出", () => {
     const lines = extractSearchLines([long, "b", "c", "d"], { maxLines: 2, maxLineLen: 50, maxChars: 100 });
     expect(lines).toEqual(["a".repeat(50), "b"]);
   });
+
+  test("サロゲートペアの途中で切断せず、孤立サロゲートを残さない", () => {
+    const text = "a".repeat(199) + "😀続き";
+    const lines = extractSearchLines([text], { maxLineLen: 200 });
+    expect(lines).toEqual(["a".repeat(199)]);
+    expect(JSON.stringify(lines)).not.toContain("\\ud83d");
+  });
 });
 
 describe("会話プレビューの Markdown 整形", () => {
@@ -51,6 +58,35 @@ describe("会話プレビューの Markdown 整形", () => {
       "",
       "> Error: 通信に失敗",
     ]);
+  });
+
+  test("質問の直後にツール呼び出しから始まる応答でも Assistant 見出しを出し、直後の本文で重複させない", () => {
+    const c = create();
+    c.items.push(
+      { kind: "user", text: "調べて" },
+      { kind: "tool", id: "t1", name: "Read", input: { file_path: "a.ts" }, status: "done" },
+      { kind: "text", text: "確認しました。", streaming: false },
+    );
+
+    expect(formatConversationPreview(c)).toEqual([
+      "## You",
+      "",
+      "調べて",
+      "",
+      "## Assistant",
+      "",
+      "- `Read` a.ts",
+      "",
+      "確認しました。",
+    ]);
+  });
+
+  test("ツール要約の短縮でもサロゲートペアを分断しない", () => {
+    const c = create();
+    c.items.push({ kind: "tool", id: "t1", name: "Bash", input: { command: "a".repeat(118) + "😀rest" }, status: "done" });
+    const lines = formatConversationPreview(c);
+    expect(JSON.stringify(lines)).not.toContain("\\ud83d");
+    expect(lines.at(-1)).toBe(`- \`Bash\` ${"a".repeat(118)}…`);
   });
 
   test("行数が上限を超えたら末尾を省略する", () => {

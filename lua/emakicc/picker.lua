@@ -386,12 +386,28 @@ function M.find_preview_matches(lines, query)
 	return nil, {}
 end
 
+-- nvim_buf_set_lines は要素内の改行を拒否するため、改行を含む文字列を複数行へ展開する
+local function sanitize_buf_lines(lines)
+	local out = {}
+	for _, line in ipairs(lines) do
+		local s = tostring(line or ""):gsub("\r\n", "\n"):gsub("\r", "\n")
+		if s:find("\n", 1, true) then
+			for _, part in ipairs(vim.split(s, "\n", { plain = true })) do
+				table.insert(out, part)
+			end
+		else
+			table.insert(out, s)
+		end
+	end
+	return out
+end
+
 -- プロバイダが履歴プレビューに対応していないときや読み込み失敗時に見せる案内
 function M.fallback_preview(item, err)
 	local lines = {
 		"# " .. collapse_ws(item.title or "(無題)"),
 		"",
-		"- **ID**: `" .. tostring(item.id or "") .. "`",
+		"- **ID**: `" .. collapse_ws(item.id or "") .. "`",
 		"- **質問数**: " .. tostring(item.prompts or 0) .. "回",
 	}
 	if type(item.updatedAt) == "number" and item.updatedAt > 0 then
@@ -402,12 +418,21 @@ function M.fallback_preview(item, err)
 		table.insert(lines, "## 抜粋")
 		table.insert(lines, "")
 		for i = 1, math.min(#item.searchLines, 20) do
-			table.insert(lines, item.searchLines[i])
+			for _, part in ipairs(sanitize_buf_lines({ item.searchLines[i] })) do
+				table.insert(lines, part)
+			end
 		end
 	end
 	if type(err) == "string" and err ~= "" then
 		table.insert(lines, "")
-		table.insert(lines, "> プレビューを取得できませんでした: " .. err)
+		local err_lines = sanitize_buf_lines({ err })
+		for i, part in ipairs(err_lines) do
+			if i == 1 then
+				table.insert(lines, "> プレビューを取得できませんでした: " .. part)
+			else
+				table.insert(lines, "> " .. part)
+			end
+		end
 	end
 	return lines
 end
@@ -425,18 +450,25 @@ local function make_scratch_buf(filetype)
 end
 
 local function configure_float_win(win, opts)
-	vim.wo[win].number = false
-	vim.wo[win].relativenumber = false
-	vim.wo[win].signcolumn = "no"
-	vim.wo[win].foldcolumn = "0"
-	vim.wo[win].spell = false
-	vim.wo[win].list = false
-	vim.wo[win].cursorline = opts.cursorline == true
-	vim.wo[win].wrap = opts.wrap == true
-	vim.wo[win].linebreak = opts.wrap == true
-	vim.wo[win].winhighlight = opts.winhighlight or "FloatBorder:EmakiccPickerBorder,FloatTitle:EmakiccPickerTitle"
+	local win_opts = {
+		number = false,
+		relativenumber = false,
+		signcolumn = "no",
+		foldcolumn = "0",
+		spell = false,
+		list = false,
+		cursorline = opts.cursorline == true,
+		wrap = opts.wrap == true,
+		linebreak = opts.wrap == true,
+		smoothscroll = opts.wrap == true,
+		winhighlight = opts.winhighlight or "FloatBorder:EmakiccPickerBorder,FloatTitle:EmakiccPickerTitle",
+	}
 	if opts.statuscolumn then
-		vim.wo[win].statuscolumn = opts.statuscolumn
+		win_opts.statuscolumn = opts.statuscolumn
+	end
+	-- 他のウィンドウへ設定が漏れないよう、すべて対象フロートのローカルオプションとして設定する
+	for name, value in pairs(win_opts) do
+		vim.api.nvim_set_option_value(name, value, { win = win, scope = "local" })
 	end
 end
 
@@ -459,11 +491,16 @@ function M.state()
 	local entry = active.filtered[active.selected]
 	local preview_lines = {}
 	local preview_top = 1
+	local preview_skipcol = 0
 	if active.preview_buf and vim.api.nvim_buf_is_valid(active.preview_buf) then
 		preview_lines = vim.api.nvim_buf_get_lines(active.preview_buf, 0, -1, false)
 	end
 	if active.preview_win and vim.api.nvim_win_is_valid(active.preview_win) then
-		preview_top = vim.fn.line("w0", active.preview_win)
+		local view = vim.api.nvim_win_call(active.preview_win, function()
+			return vim.fn.winsaveview()
+		end)
+		preview_top = view.topline or 1
+		preview_skipcol = view.skipcol or 0
 	end
 	return {
 		open = true,
@@ -476,6 +513,7 @@ function M.state()
 		match_source = entry and entry.match_source or nil,
 		preview_lines = preview_lines,
 		preview_top = preview_top,
+		preview_skipcol = preview_skipcol,
 		preview_loading = active.preview_loading == true,
 	}
 end
@@ -525,7 +563,7 @@ function M.open(opts)
 	ensure_highlights()
 
 	local sessions = opts.sessions or {}
-	local initial_query = tostring(opts.initial_query or "")
+	local initial_query = collapse_ws(opts.initial_query or "")
 	local origin_win = vim.api.nvim_get_current_win()
 	local origin_insert = vim.api.nvim_get_mode().mode:sub(1, 1) == "i"
 	local layout = M.layout(vim.o.columns, vim.o.lines)
@@ -613,6 +651,7 @@ function M.open(opts)
 		preview_cache = {},
 		preview_seq = 0,
 		preview_loading = false,
+		rendering = false,
 		debounce_timer = nil,
 		layout = layout,
 	}
@@ -626,7 +665,8 @@ function M.open(opts)
 		local title = item and (" " .. truncate_width(collapse_ws(item.title or ""), math.max(12, p.layout.preview.width - 14)) .. " ") or " Preview "
 		pcall(vim.api.nvim_win_set_config, p.preview_win, { title = title, title_pos = "left" })
 
-		local display = (lines and #lines > 0) and lines or { "(履歴がありません)" }
+		local raw_display = (lines and #lines > 0) and lines or { "(履歴がありません)" }
+		local display = sanitize_buf_lines(raw_display)
 		vim.bo[p.preview_buf].modifiable = true
 		vim.api.nvim_buf_set_lines(p.preview_buf, 0, -1, false, display)
 		vim.bo[p.preview_buf].modifiable = false
@@ -649,7 +689,7 @@ function M.open(opts)
 			end)
 		else
 			vim.api.nvim_win_call(p.preview_win, function()
-				vim.fn.winrestview({ topline = 1, lnum = 1 })
+				vim.fn.winrestview({ topline = 1, lnum = 1, skipcol = 0 })
 			end)
 		end
 	end
@@ -702,8 +742,12 @@ function M.open(opts)
 				if active ~= p then
 					return
 				end
+				local has_err = type(err) == "string" and err ~= ""
 				local resolved = (type(lines) == "table" and #lines > 0) and lines or M.fallback_preview(item, err)
-				p.preview_cache[item.id] = resolved
+				-- 一時的な取得失敗をキャッシュすると再試行できなくなり、古い失敗で新しい成功結果も上書きしてしまう
+				if not has_err then
+					p.preview_cache[item.id] = resolved
+				end
 				if p.preview_seq == seq then
 					set_preview_content(item, resolved, false)
 				end
@@ -730,7 +774,8 @@ function M.open(opts)
 				local meta = format_meta(entry.item)
 				local meta_w = vim.fn.strdisplaywidth(meta)
 				local raw_title = collapse_ws(entry.item.title or "(無題)")
-				local badge = (entry.match_source == "history" and entry.snippet) and "[履歴] " or ""
+				local has_history_hit = (entry.match_source == "history" or entry.match_source == "both") and entry.snippet
+				local badge = has_history_hit and "[履歴] " or ""
 				local badge_w = vim.fn.strdisplaywidth(badge)
 				local title_budget = math.max(8, width - 2 - meta_w - 2 - badge_w)
 				local shown_title = truncate_width(raw_title, title_budget)
@@ -755,6 +800,7 @@ function M.open(opts)
 			end
 		end
 
+		p.rendering = true
 		vim.bo[p.results_buf].modifiable = true
 		vim.api.nvim_buf_set_lines(p.results_buf, 0, -1, false, lines)
 		vim.bo[p.results_buf].modifiable = false
@@ -781,6 +827,23 @@ function M.open(opts)
 
 		local cur_line = math.max(1, math.min(p.selected, #lines))
 		pcall(vim.api.nvim_win_set_cursor, p.results_win, { cur_line, 0 })
+		p.rendering = false
+	end
+
+	local function read_prompt_line()
+		if not vim.api.nvim_buf_is_valid(p.prompt_buf) then
+			return ""
+		end
+		local lines = vim.api.nvim_buf_get_lines(p.prompt_buf, 0, -1, false)
+		if #lines > 1 then
+			local single = collapse_ws(table.concat(lines, " "))
+			vim.api.nvim_buf_set_lines(p.prompt_buf, 0, -1, false, { single })
+			if vim.api.nvim_win_is_valid(p.prompt_win) then
+				pcall(vim.api.nvim_win_set_cursor, p.prompt_win, { 1, #single })
+			end
+			return single
+		end
+		return lines[1] or ""
 	end
 
 	local function refresh(new_query)
@@ -795,7 +858,19 @@ function M.open(opts)
 		update_preview()
 	end
 
+	-- 高速な連続入力では TextChangedI が発火する前に <CR> 等が来ることがあるため、操作前に最新の検索語を同期する
+	local function sync_prompt()
+		if active ~= p then
+			return
+		end
+		local cur_query = read_prompt_line()
+		if cur_query ~= p.query then
+			refresh(cur_query)
+		end
+	end
+
 	local function move(delta)
+		sync_prompt()
 		if active ~= p or #p.filtered == 0 then
 			return
 		end
@@ -824,18 +899,16 @@ function M.open(opts)
 			return
 		end
 		local h = vim.api.nvim_win_get_height(p.preview_win)
-		local step = math.max(3, math.floor(h / 2)) * direction
+		local step = math.max(3, math.floor(h / 2))
+		-- wrap + smoothscroll 下で長い 1 段落も表示行単位でスクロールできるよう <C-e>/<C-y> を使う
+		local key = direction > 0 and vim.keycode("<C-e>") or vim.keycode("<C-y>")
 		vim.api.nvim_win_call(p.preview_win, function()
-			local total = vim.api.nvim_buf_line_count(p.preview_buf)
-			local view = vim.fn.winsaveview()
-			local max_top = math.max(1, total - h + 1)
-			local next_top = math.max(1, math.min(max_top, view.topline + step))
-			local next_lnum = math.max(next_top, math.min(total, view.lnum + step))
-			vim.fn.winrestview({ topline = next_top, lnum = next_lnum })
+			vim.cmd("normal! " .. step .. key)
 		end)
 	end
 
 	local function confirm()
+		sync_prompt()
 		if active ~= p then
 			return
 		end
@@ -856,22 +929,6 @@ function M.open(opts)
 
 	local function cancel()
 		M.close(true)
-	end
-
-	local function read_prompt_line()
-		if not vim.api.nvim_buf_is_valid(p.prompt_buf) then
-			return ""
-		end
-		local lines = vim.api.nvim_buf_get_lines(p.prompt_buf, 0, -1, false)
-		if #lines > 1 then
-			local single = collapse_ws(table.concat(lines, " "))
-			vim.api.nvim_buf_set_lines(p.prompt_buf, 0, -1, false, { single })
-			if vim.api.nvim_win_is_valid(p.prompt_win) then
-				pcall(vim.api.nvim_win_set_cursor, p.prompt_win, { 1, #single })
-			end
-			return single
-		end
-		return lines[1] or ""
 	end
 
 	-- 初期クエリを入れてカーソルを末尾へ置く
@@ -905,18 +962,33 @@ function M.open(opts)
 		bind(buf, "n", "gg", function() jump(1) end)
 		bind(buf, "n", "G", function() jump(#p.filtered) end)
 	end
+	bind(results_buf, { "i", "n" }, "<2-LeftMouse>", function()
+		local pos = vim.fn.getmousepos()
+		if pos.winid == p.results_win and pos.line >= 1 and pos.line <= #p.filtered then
+			jump(pos.line)
+			confirm()
+		end
+	end)
 
 	local group = vim.api.nvim_create_augroup(AUGROUP, { clear = true })
 	vim.api.nvim_create_autocmd({ "TextChangedI", "TextChanged" }, {
 		group = group,
 		buffer = prompt_buf,
 		callback = function()
-			if active ~= p then
+			sync_prompt()
+		end,
+	})
+	-- 結果行をクリックしてカーソルが移ったときも、選択状態とプレビューと確定対象をそろえる
+	vim.api.nvim_create_autocmd("CursorMoved", {
+		group = group,
+		buffer = results_buf,
+		callback = function()
+			if active ~= p or p.rendering or not vim.api.nvim_win_is_valid(p.results_win) then
 				return
 			end
-			local next_query = read_prompt_line()
-			if next_query ~= p.query then
-				refresh(next_query)
+			local row = vim.api.nvim_win_get_cursor(p.results_win)[1]
+			if row >= 1 and row <= #p.filtered and row ~= p.selected then
+				jump(row)
 			end
 		end,
 	})

@@ -13,6 +13,18 @@ export type SearchLineLimits = {
   maxChars?: number;
 };
 
+// サロゲートペアの途中で切らない安全な短縮。
+// 孤立サロゲートが JSON に入ると Neovim の vim.json.decode が応答全体を拒否するため。
+function sliceSafe(s: string, maxUnits: number): string {
+  if (s.length <= maxUnits) return s;
+  let end = maxUnits;
+  if (end > 0) {
+    const code = s.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--;
+  }
+  return s.slice(0, end);
+}
+
 // 会話本文のかたまりから、Neovim の matchfuzzypos にそのまま渡せる短い検索行一覧を作る。
 // 1行を短く保つのは、Vim の fuzzy_match の最大長(1024文字)を超えて位置情報が壊れるのを防ぐため。
 export function extractSearchLines(texts: string[], limits: SearchLineLimits = {}): string[] {
@@ -28,8 +40,8 @@ export function extractSearchLines(texts: string[], limits: SearchLineLimits = {
     for (const raw of chunk.split(/\r?\n/)) {
       const cleaned = raw.replace(/\s+/g, " ").trim();
       if (!cleaned) continue;
-      const line = cleaned.length > maxLineLen ? cleaned.slice(0, maxLineLen) : cleaned;
-      if (seen.has(line)) continue;
+      const line = sliceSafe(cleaned, maxLineLen);
+      if (!line || seen.has(line)) continue;
       if (out.length >= maxLines || totalChars + line.length > maxChars) return out;
       seen.add(line);
       out.push(line);
@@ -41,7 +53,7 @@ export function extractSearchLines(texts: string[], limits: SearchLineLimits = {
 
 function shorten(s: string, max = 120): string {
   const one = s.replace(/\s+/g, " ").trim();
-  return one.length > max ? one.slice(0, max - 1) + "…" : one;
+  return one.length > max ? sliceSafe(one, Math.max(0, max - 1)) + "…" : one;
 }
 
 function summarizeTool(name: string, input: any): string {
@@ -82,6 +94,7 @@ function appendItem(out: string[], item: Item, lastRole: "user" | "assistant" | 
     }
     case "tool": {
       if (out.length > 0) out.push("");
+      if (lastRole !== "assistant") out.push("## Assistant", "");
       const prefix = item.status === "error" ? "✗ " : "";
       const detail = summarizeTool(item.name, item.input);
       out.push(detail ? `- ${prefix}\`${item.name}\` ${detail}` : `- ${prefix}\`${item.name}\``);

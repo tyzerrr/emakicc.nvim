@@ -171,7 +171,158 @@ describe("picker.fallback_preview", function()
 		assert.are.equal("# 相談タイトル", lines[1])
 		assert.is_true(vim.tbl_contains(lines, "最初の抜粋"))
 
-		local with_err = picker.fallback_preview({ id = "abc-1", title = "相談" }, "timeout")
-		assert.is_true(with_err[#with_err]:find("timeout", 1, true) ~= nil)
+		local with_err = picker.fallback_preview({ id = "abc-1", title = "相談" }, "timeout\nprocess exited")
+		assert.is_true(with_err[#with_err - 1]:find("timeout", 1, true) ~= nil)
+		assert.are.equal("> process exited", with_err[#with_err])
+		for _, line in ipairs(with_err) do
+			assert.is_nil(line:find("\n", 1, true))
+		end
+	end)
+end)
+
+describe("picker.open インタラクション", function()
+	after_each(function()
+		picker.close(false)
+	end)
+
+	it("改行を含む initial_query を 1 行に正規化して開き、題名+履歴一致にも [履歴] バッジを出す", function()
+		local sessions = {
+			{ id = "s1", title = "API 設計", prompts = 1, updatedAt = 2000, searchLines = { "Redis キャッシュを使う" } },
+			{ id = "s2", title = "別の設計", prompts = 1, updatedAt = 1000, searchLines = { "Redis 構成" } },
+		}
+		picker.open({ sessions = sessions, initial_query = "設計\nredis" })
+		local st = picker.state()
+		assert.are.equal("設計 redis", st.query)
+		assert.are.equal(2, st.count)
+		assert.are.equal("both", st.match_source)
+
+		-- 結果バッファに [履歴] バッジが出ていることを確かめる
+		local results_lines
+		for _, w in ipairs(vim.api.nvim_list_wins()) do
+			local b = vim.api.nvim_win_get_buf(w)
+			if vim.bo[b].filetype == "emakicc_picker_results" then
+				results_lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+			end
+		end
+		assert.is_truthy(results_lines and results_lines[1]:find("[履歴]", 1, true))
+	end)
+
+	it("一時的なプレビュー取得エラーはキャッシュせず再試行でき、改行を含むエラーでも描画が壊れない", function()
+		local calls = 0
+		local sessions = {
+			{ id = "s1", title = "セッション1", prompts = 1, updatedAt = 2000 },
+			{ id = "s2", title = "セッション2", prompts = 1, updatedAt = 1000 },
+		}
+		picker.open({
+			sessions = sessions,
+			fetch_preview = function(item, cb)
+				if item.id == "s1" then
+					calls = calls + 1
+					if calls == 1 then
+						cb(nil, "timed out\nstderr line")
+					else
+						cb({ "## You", "", "再取得に成功した本文" })
+					end
+				else
+					cb({ "## You", "", "セッション2の本文" })
+				end
+			end,
+		})
+
+		vim.wait(500, function()
+			local st = picker.state()
+			return st and not st.preview_loading
+		end, 10)
+		assert.are.equal(1, calls)
+		assert.is_true(vim.tbl_contains(picker.state().preview_lines, "> stderr line"))
+
+		-- 別の候補へ移ってから戻ると、エラーをキャッシュしていないので再取得される
+		vim.api.nvim_feedkeys(vim.keycode("<C-n>"), "x", false)
+		vim.wait(500, function()
+			local st = picker.state()
+			return st and st.selected_id == "s2" and not st.preview_loading
+		end, 10)
+		vim.api.nvim_feedkeys(vim.keycode("<C-p>"), "x", false)
+		vim.wait(500, function()
+			local st = picker.state()
+			return st and st.selected_id == "s1" and not st.preview_loading
+		end, 10)
+		assert.are.equal(2, calls)
+		assert.is_true(vim.tbl_contains(picker.state().preview_lines, "再取得に成功した本文"))
+	end)
+
+	it("折り返される長い 1 段落も <C-d>/<C-u> で表示行単位にスクロールできる", function()
+		local long_para = string.rep("これは長い折り返し段落のテスト文です。", 80)
+		picker.open({
+			sessions = { { id = "s1", title = "長文", prompts = 1, updatedAt = 1000 } },
+			fetch_preview = function(_, cb)
+				cb({ "## Assistant", "", long_para })
+			end,
+		})
+		vim.wait(500, function()
+			local st = picker.state()
+			return st and not st.preview_loading
+		end, 10)
+		assert.are.equal(0, picker.state().preview_skipcol)
+
+		vim.api.nvim_feedkeys(vim.keycode("<C-d>"), "x", false)
+		local after_down = picker.state()
+		assert.is_true(after_down.preview_top > 1 or after_down.preview_skipcol > 0)
+
+		vim.api.nvim_feedkeys(vim.keycode("<C-u>"), "x", false)
+		local after_up = picker.state()
+		assert.are.equal(1, after_up.preview_top)
+		assert.are.equal(0, after_up.preview_skipcol)
+	end)
+
+	it("TextChangedI 発火前の連続入力でも、確定時に最新の検索語で絞り込んで選ぶ", function()
+		local picked = nil
+		picker.open({
+			sessions = {
+				{ id = "a", title = "先頭の会話", prompts = 1, updatedAt = 2000 },
+				{ id = "b", title = "別の会話", prompts = 1, updatedAt = 1000, searchLines = { "redis キャッシュ" } },
+			},
+			on_select = function(item)
+				picked = item.id
+			end,
+		})
+		-- 検索欄へ直接書き込んで TextChangedI を待たずに <CR> しても b が選ばれる
+		local prompt_buf = vim.api.nvim_get_current_buf()
+		vim.api.nvim_buf_set_lines(prompt_buf, 0, -1, false, { "redis" })
+		vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+		vim.wait(300, function()
+			return picked ~= nil
+		end, 10)
+		assert.are.equal("b", picked)
+	end)
+
+	it("結果ウィンドウで 2 行目へカーソル移動(クリック相当)すると、選択と確定対象が同期される", function()
+		local picked = nil
+		picker.open({
+			sessions = {
+				{ id = "a", title = "1番目", prompts = 1, updatedAt = 2000 },
+				{ id = "b", title = "2番目", prompts = 1, updatedAt = 1000 },
+			},
+			on_select = function(item)
+				picked = item.id
+			end,
+		})
+		local results_win
+		for _, w in ipairs(vim.api.nvim_list_wins()) do
+			if vim.bo[vim.api.nvim_win_get_buf(w)].filetype == "emakicc_picker_results" then
+				results_win = w
+			end
+		end
+		vim.cmd("stopinsert")
+		vim.api.nvim_set_current_win(results_win)
+		vim.api.nvim_win_set_cursor(results_win, { 2, 0 })
+		vim.api.nvim_exec_autocmds("CursorMoved", { buffer = vim.api.nvim_win_get_buf(results_win) })
+		assert.are.equal("b", picker.state().selected_id)
+
+		vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+		vim.wait(300, function()
+			return picked ~= nil
+		end, 10)
+		assert.are.equal("b", picked)
 	end)
 end)

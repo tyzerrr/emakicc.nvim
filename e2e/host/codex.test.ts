@@ -236,6 +236,7 @@ describe("Codex プロバイダ", () => {
     expect(list).toHaveLength(2);
     expect(list[0]).toMatchObject({ id: "codex-s1", title: "過去のCodex会話", updatedAt: 1764550800000 });
     expect(list[0].searchLines).toContain("過去のCodex会話");
+    expect(list[0].searchLines).toContain("プレビュー応答: 過去のCodex会話");
     expect(list[1]).toMatchObject({ id: "codex-s2", title: "2ページ目のCodex会話", updatedAt: 1764464400000 });
     const listCalls = readCodexLog().filter((e) => e.event === "thread.list");
     expect(listCalls.length).toBeGreaterThanOrEqual(2);

@@ -2121,7 +2121,7 @@ function M.resume_session(opts)
 			vim.notify("このディレクトリには再開できるセッションがありません", vim.log.levels.INFO)
 			return
 		end
-		local trimmed = vim.trim(query)
+		local trimmed = vim.trim((tostring(query):gsub("[%z\1-\31]+", " ")))
 		if trimmed ~= "" then
 			for _, s in ipairs(sessions) do
 				if s.id == trimmed then

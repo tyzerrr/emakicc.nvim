@@ -52,28 +52,54 @@ co = coroutine.create(function()
 			separate_session = forked.session_id ~= source.session_id,
 		}
 
-		-- 3) 引き継いだ会話を閉じてから、一覧から選んで再開する
+		-- 3) 引き継いだ会話を閉じてから、ピッカーで選んで再開する
 		emakicc.close_tab({ force = true })
 		sleep(1500)
-		local listed
-		vim.ui.select = function(items, _, on_choice)
-			for i, item in ipairs(items) do
-				if item.id == forked.session_id then
-					listed = { position = i, title = item.title, prompts = item.prompts }
-					return on_choice(item)
-				end
-			end
-			listed = { position = 0 }
-			on_choice(nil)
-		end
+		local listed = { position = 0 }
 		emakicc.resume_session()
 		local waited = 0
-		while not listed and waited < 5000 do sleep(100); waited = waited + 100 end
+		while not (emakicc.stats().picker and emakicc.stats().picker.open) and waited < 5000 do
+			sleep(100); waited = waited + 100
+		end
+		local p = emakicc.stats().picker
+		if p and p.open and p.count > 0 then
+			for step = 1, p.count do
+				local cur = emakicc.stats().picker
+				if cur and cur.selected_id == forked.session_id then
+					listed = { position = cur.selected, title = cur.selected_title }
+					vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx", false)
+					break
+				end
+				if step < p.count then
+					vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<C-n>", true, false, true), "mx", false)
+					sleep(50)
+				end
+			end
+			if listed.position == 0 and emakicc.stats().picker and emakicc.stats().picker.open then
+				vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "mx", false)
+			end
+		end
+		local resumed_tab = nil
+		if listed.position > 0 then
+			local rwait = 0
+			while not resumed_tab and rwait < 5000 do
+				for _, t in ipairs(emakicc.stats().tabs) do
+					if t.session_id == forked.session_id then
+						resumed_tab = t
+						break
+					end
+				end
+				if not resumed_tab then
+					sleep(100); rwait = rwait + 100
+				end
+			end
+		end
 		sleep(1500)
 		result.resume = {
 			listed = listed,
+			tab_id = resumed_tab and resumed_tab.id or nil,
 			history_items = eval([[document.querySelectorAll(".conv:not([hidden]) .item").length]]),
-			answer = listed.position > 0 and ask("もう一度、合言葉だけ答えて。") or nil,
+			answer = resumed_tab and ask("もう一度、合言葉だけ答えて。") or nil,
 		}
 		result.tabs = vim.tbl_map(function(t) return { id = t.id, title = t.title, forked = t.forked, prompts = t.prompts } end, emakicc.stats().tabs)
 	end, debug.traceback)
