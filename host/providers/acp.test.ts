@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { addUser, applyEvent, applyEvents, create, interrupt } from "../conversation";
-import { AcpEventTranslator, resolveAcpCommand } from "./acp";
+import { AcpEventTranslator, formatToolName, resolveAcpCommand } from "./acp";
 
 describe("resolveAcpCommand", () => {
   test("既定のコマンドと引数を返し、providers 設定があれば上書きする", () => {
@@ -165,5 +165,24 @@ describe("AcpEventTranslator", () => {
       { kind: "user", text: "過去の質問" },
       { kind: "text", text: "過去の答え", streaming: false },
     ]);
+  });
+
+  test("実機 agy acp のように title にパスが混ざる tool_call でも短いツール名へ正規化する", () => {
+    expect(formatToolName("read_file", "read", "File ../../../demo.txt")).toBe("Read");
+    expect(formatToolName("edit_file", "edit", "File ../../../demo.txt")).toBe("Edit");
+    expect(formatToolName("run_command", "execute", "Running ls")).toBe("Bash");
+    expect(formatToolName(undefined, "edit", "File src/app.ts")).toBe("Edit");
+    expect(formatToolName(undefined, "other", "Custom Tool")).toBe("Custom Tool");
+
+    const tr = new AcpEventTranslator();
+    const c = create();
+    addUser(c, "読んで");
+    applyEvents(c, tr.translate({
+      sessionUpdate: "tool_call", toolCallId: "tc-read", name: "read_file", kind: "read",
+      title: "File ../../../demo.txt", locations: [{ path: "/repo/demo.txt" }],
+      rawInput: { Path: "/repo/demo.txt" }, status: "completed",
+    }).map((t) => t.event));
+
+    expect(c.items[1]).toMatchObject({ kind: "tool", name: "Read", input: { file_path: "/repo/demo.txt" }, status: "done" });
   });
 });
