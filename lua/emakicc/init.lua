@@ -491,12 +491,9 @@ local function on_message(msg)
 		if tab then
 			tab.commands = msg.commands
 			tab.models = msg.models
-			if type(msg.modes) == "table" then
-				tab.modes = msg.modes
-			end
-			if type(msg.efforts) == "table" then
-				tab.efforts = msg.efforts
-			end
+			-- モデル変更などで候補が消えたときに古い候補が残らないよう、毎回置き換える
+			tab.modes = type(msg.modes) == "table" and msg.modes or nil
+			tab.efforts = type(msg.efforts) == "table" and msg.efforts or (tab.provider ~= "claude" and {} or nil)
 		end
 	elseif msg.type == "files" then
 		reload_files()

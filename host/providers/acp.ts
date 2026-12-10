@@ -585,9 +585,7 @@ class AcpAgentSession implements AgentSession {
     const models: ModelChoice[] = modelCfg
       ? flattenOptions(modelCfg.options).map((o) => ({ value: o.value, displayName: o.name, description: o.description ?? "" }))
       : [];
-    const efforts: EffortChoice[] | undefined = effortCfg
-      ? flattenOptions(effortCfg.options)
-      : undefined;
+    const efforts: EffortChoice[] = effortCfg ? flattenOptions(effortCfg.options) : [];
     const modes: ModeChoice[] | undefined = this.availableModes.length > 0
       ? this.availableModes
       : modeCfg

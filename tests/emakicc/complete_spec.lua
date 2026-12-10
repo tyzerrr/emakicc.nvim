@@ -226,5 +226,7 @@ describe("complete.effort_items", function()
 		assert.are.same({ "high" }, vim.tbl_map(function(i)
 			return i.word
 		end, complete.effort_items("hi", choices)))
+		-- 空テーブルは effort 未対応として扱い、Claude の既定候補へフォールバックしない
+		assert.are.same({}, complete.effort_items("", {}))
 	end)
 end)

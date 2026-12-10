@@ -114,10 +114,11 @@ local EFFORTS = {
 	{ word = "ultracode off", menu = "Turn ultracode off" },
 }
 
--- choices: プロバイダから届いた effort 候補({ value, name, description })。省けば Claude Code の既定一覧を使う。
+-- choices: プロバイダから届いた effort 候補({ value, name, description })。
+-- nil なら Claude Code の既定一覧を使い、空テーブル({})なら effort 未対応として候補を出さない。
 function M.effort_items(query, choices)
 	local list = EFFORTS
-	if type(choices) == "table" and #choices > 0 then
+	if type(choices) == "table" then
 		list = vim.tbl_map(function(e)
 			local menu = (e.description and e.description ~= "") and e.description or (e.name or "")
 			return { word = e.value, menu = menu }
