@@ -25,9 +25,12 @@ export type CdpHostOptions = {
 
 // WebSocket 切断・Chrome 終了・タイムアウトなど、接続の再確立で回復できる失敗をページ側の JS 例外と区別する
 export class CdpDisconnectError extends Error {
-  constructor(message: string) {
+  // true: 送信後に応答を待っている途中で切れた(実行済みか不明なため、べき等な命令だけ再送する)
+  readonly sent: boolean;
+  constructor(message: string, sent = false) {
     super(message);
     this.name = "CdpDisconnectError";
+    this.sent = sent;
   }
 }
 
@@ -69,12 +72,15 @@ type PendingCall = {
   resolve: (v: any) => void;
   reject: (e: any) => void;
   timer?: ReturnType<typeof setTimeout>;
+  socket: WebSocket;
 };
 
 export type SendOptions = {
   timeoutMs?: number;
   // ページの再読込や Chrome 再起動を伴う再接続が起きた後、古い描画命令を送り直さずスキップする(onRestore が最新状態を復元済みのため)
   skipAfterReload?: boolean;
+  // 送信後に応答を失った場合でも安全に再適用できるべき等な命令のみ true にする(相対スクロール等の二重適用を防ぐ)
+  retryOnDisconnect?: boolean;
 };
 
 export class CdpHost {
@@ -108,6 +114,8 @@ export class CdpHost {
   private reconnecting: Promise<void> | null = null;
   private reconnectTimestamps: number[] = [];
   private reloadEpoch = 0;
+  // ページ再読込や Chrome 再起動後の onRestore が最後まで成功するまで true のまま保ち、部分復元のまま成功扱いにしない
+  private needsRestore = false;
   private cancelBackoff: (() => void) | null = null;
   private lastActivityAt = 0;
   private lastWallAt = 0;
@@ -184,7 +192,7 @@ export class CdpHost {
         this.port = null;
         fail(`Chrome が起動の途中で終了しました (${this.chromeBin}, code ${code}): ${buf}`);
         const reason = `Chrome が終了しました (code ${code})`;
-        this.failPending(new CdpDisconnectError(reason));
+        this.failPending(new CdpDisconnectError(reason, true));
         if (!this.stopping && this.started) {
           this.triggerReconnect(reason).catch(() => {});
         }
@@ -263,7 +271,7 @@ export class CdpHost {
     const onDrop = (reason: string) => {
       if (this.ws !== ws) return;
       this.ws = null;
-      this.failPending(new CdpDisconnectError(reason));
+      this.failPending(new CdpDisconnectError(reason, true));
       if (!this.stopping && this.started && !this.reconnecting) {
         this.triggerReconnect(reason).catch(() => {});
       }
@@ -307,13 +315,21 @@ export class CdpHost {
     return needsNavigate;
   }
 
-  private closeSocketOnly() {
+  private closeSocketOnly(reason = "Chrome との WebSocket 接続を切り替えました") {
     const old = this.ws;
     this.ws = null;
     if (!old) return;
     old.onmessage = null;
     old.onclose = null;
     old.onerror = null;
+    // 旧ソケットに紐づく保留コマンドを拒否し、新しいソケットのコマンドには影響させない
+    const err = new CdpDisconnectError(reason, true);
+    for (const [id, p] of this.pending) {
+      if (p.socket !== old) continue;
+      this.pending.delete(id);
+      if (p.timer) clearTimeout(p.timer);
+      p.reject(err);
+    }
     try { old.close(); } catch {}
   }
 
@@ -346,7 +362,8 @@ export class CdpHost {
 
   // Chrome との疎通を確かめ、切れていたり応答がなければ自動で再接続する。
   // refreshScreencast: スリープ復帰後など、疎通が生きていても画面の連続取り出しを張り直したいとき。
-  checkHealth(opts: { refreshScreencast?: boolean } = {}): Promise<void> {
+  // forcePing: フォーカス復帰時など、直近の受信時刻にかかわらず必ず応答を確かめたいとき。
+  checkHealth(opts: { refreshScreencast?: boolean; forcePing?: boolean } = {}): Promise<void> {
     if (this.stopping || !this.started) return Promise.resolve();
     if (this.reconnecting) return this.reconnecting.catch(() => {});
     if (this.healthChecking) return this.healthChecking;
@@ -355,7 +372,7 @@ export class CdpHost {
         await this.triggerReconnect("Chrome との接続が切れています").catch(() => {});
         return;
       }
-      if (!opts.refreshScreencast && Date.now() - this.lastActivityAt < 2000) return;
+      if (!opts.refreshScreencast && !opts.forcePing && Date.now() - this.lastActivityAt < 2000) return;
       try {
         await this.sendRaw("Runtime.evaluate", { expression: "1", returnByValue: true }, this.pingTimeoutMs);
         if (opts.refreshScreencast && this.casting && !this.stopping) {
@@ -364,9 +381,10 @@ export class CdpHost {
         }
       } catch (e: any) {
         if (this.stopping) return;
-        this.closeSocketOnly();
-        this.failPending(new CdpDisconnectError(String(e?.message ?? "Chrome から応答がありません")));
-        await this.triggerReconnect(String(e?.message ?? "Chrome から応答がありません")).catch(() => {});
+        const msg = String(e?.message ?? "Chrome から応答がありません");
+        this.closeSocketOnly(msg);
+        this.failPending(new CdpDisconnectError(msg, true));
+        await this.triggerReconnect(msg).catch(() => {});
       }
     })().finally(() => {
       this.healthChecking = null;
@@ -434,7 +452,7 @@ export class CdpHost {
 
     if (this.maxReconnects <= 0 || this.reconnectTimestamps.length >= this.maxReconnects) {
       const finalReason = await this.resolveFailureReason(reason);
-      await this.cleanupCurrentChrome();
+      await this.cleanupCurrentChrome().catch((e) => { process.stderr.write(`emakicc cleanup error: ${String(e?.message ?? e)}\n`); });
       this.emitFatalExit(finalReason);
       throw new CdpDisconnectError(finalReason);
     }
@@ -453,17 +471,20 @@ export class CdpHost {
         try {
           const reloaded = await this.connectWebSocket(this.port, this.lastStartOpts!, false);
           if (this.stopping) return;
-          if (reloaded) {
-            this.reloadEpoch++;
+          if (reloaded) this.needsRestore = true;
+          const restored = this.needsRestore;
+          if (this.needsRestore) {
             await this.onRestore((expr, ap) => this.evalRaw(expr, ap));
             if (this.stopping) return;
+            this.needsRestore = false;
+            this.reloadEpoch++;
           }
           if (this.casting) {
             await this.sendRaw("Page.stopScreencast").catch(() => {});
             await this.sendRaw("Page.startScreencast", this.casting);
           }
           tier1Ok = true;
-          this.onReconnect({ reloaded, restarted: false });
+          this.onReconnect({ reloaded: reloaded || restored, restarted: false });
           return;
         } catch (e: any) {
           lastErr = e instanceof Error ? e : new Error(String(e));
@@ -473,13 +494,15 @@ export class CdpHost {
 
       // Chrome 自体が落ちているか応答不能なら、古いプロセスとプロファイルを片付けて起動し直す
       try {
-        await this.cleanupCurrentChrome();
+        await this.cleanupCurrentChrome().catch((e) => { process.stderr.write(`emakicc cleanup error: ${String(e?.message ?? e)}\n`); });
         if (this.stopping) return;
         await this.launchAndConnect(this.lastStartOpts!);
         if (this.stopping) return;
-        this.reloadEpoch++;
+        this.needsRestore = true;
         await this.onRestore((expr, ap) => this.evalRaw(expr, ap));
         if (this.stopping) return;
+        this.needsRestore = false;
+        this.reloadEpoch++;
         if (this.casting) {
           await this.sendRaw("Page.startScreencast", this.casting);
         }
@@ -492,7 +515,7 @@ export class CdpHost {
 
     if (this.stopping) return;
     const finalReason = await this.resolveFailureReason(reason || lastErr.message);
-    await this.cleanupCurrentChrome();
+    await this.cleanupCurrentChrome().catch((e) => { process.stderr.write(`emakicc cleanup error: ${String(e?.message ?? e)}\n`); });
     this.emitFatalExit(finalReason);
     throw new CdpDisconnectError(finalReason);
   }
@@ -528,8 +551,8 @@ export class CdpHost {
       const reason = msg.method === "Inspector.targetCrashed"
         ? "Chrome のページがクラッシュしました"
         : "Chrome の DevTools 接続が切り離されました";
-      this.closeSocketOnly();
-      this.failPending(new CdpDisconnectError(reason));
+      this.closeSocketOnly(reason);
+      this.failPending(new CdpDisconnectError(reason, true));
       if (!this.stopping && this.started && !this.reconnecting) {
         this.triggerReconnect(reason).catch(() => {});
       }
@@ -537,24 +560,25 @@ export class CdpHost {
   }
 
   private sendRaw(method: string, params: any = {}, timeoutMs = this.commandTimeoutMs): Promise<any> {
-    if (!this.isWsOpen()) return Promise.reject(new CdpDisconnectError("Chrome とつながっていません"));
+    const ws = this.ws;
+    if (!this.isWsOpen() || !ws) return Promise.reject(new CdpDisconnectError("Chrome とつながっていません", false));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const entry: PendingCall = { resolve, reject };
+      const entry: PendingCall = { resolve, reject, socket: ws };
       if (timeoutMs > 0) {
         entry.timer = setTimeout(() => {
           if (!this.pending.delete(id)) return;
-          reject(new CdpDisconnectError(`Chrome の応答がタイムアウトしました (${method})`));
+          reject(new CdpDisconnectError(`Chrome の応答がタイムアウトしました (${method})`, true));
         }, timeoutMs);
         entry.timer.unref?.();
       }
       this.pending.set(id, entry);
       try {
-        this.ws!.send(JSON.stringify({ id, method, params }));
+        ws.send(JSON.stringify({ id, method, params }));
       } catch (e: any) {
         if (entry.timer) clearTimeout(entry.timer);
         this.pending.delete(id);
-        reject(new CdpDisconnectError(`Chrome への送信に失敗しました: ${e?.message ?? e}`));
+        reject(new CdpDisconnectError(`Chrome への送信に失敗しました: ${e?.message ?? e}`, false));
       }
     });
   }
@@ -576,7 +600,10 @@ export class CdpHost {
       if (e instanceof CdpDisconnectError && !this.stopping && this.started) {
         await this.triggerReconnect(e.message);
         if (opts?.skipAfterReload && this.reloadEpoch !== epochBefore) return undefined;
-        return await this.sendRaw(method, params, opts?.timeoutMs);
+        // 送信前に切れていた場合、またはべき等な命令に限って再接続後に送り直す
+        if (!e.sent || opts?.retryOnDisconnect) {
+          return await this.sendRaw(method, params, opts?.timeoutMs);
+        }
       }
       throw e;
     }
@@ -592,15 +619,25 @@ export class CdpHost {
     if (this.lastStartOpts) {
       this.lastStartOpts = { ...this.lastStartOpts, width, height, dpr };
     }
+    if (this.stopping) throw new CdpDisconnectError("Chrome は終了しています");
     if (this.reconnecting) await this.reconnecting;
     if (this.started && !this.isWsOpen()) await this.triggerReconnect("Chrome とつながっていません");
-    const k = dpr / this.dpr;
-    await this.send("Emulation.setDeviceMetricsOverride", { width: Math.round(width * k), height: Math.round(height * k), deviceScaleFactor: 0, mobile: false });
+    try {
+      await this.setViewportRaw(width, height, dpr);
+    } catch (e) {
+      if (e instanceof CdpDisconnectError && !this.stopping && this.started) {
+        await this.triggerReconnect(e.message);
+        // 再起動で this.dpr が変わっていることがあるため、最新の DPR で計算し直して送る
+        await this.setViewportRaw(width, height, dpr);
+      } else {
+        throw e;
+      }
+    }
     // 大きさを変えた直後、Chromeが新しい大きさのコマを出さないことがある(次に画面が変わるまで古い大きさのまま)。
     // 取り出しを始め直すと、その時点の画面が必ず1枚届く。
     if (this.casting) {
-      await this.send("Page.stopScreencast").catch(() => {});
-      await this.send("Page.startScreencast", this.casting);
+      await this.send("Page.stopScreencast", {}, { retryOnDisconnect: true }).catch(() => {});
+      await this.send("Page.startScreencast", this.casting, { retryOnDisconnect: true });
     }
   }
 
@@ -619,9 +656,9 @@ export class CdpHost {
   async startScreencast(format: "png" | "jpeg", quality = 80) {
     this.format = format;
     this.casting = { format, quality, everyNthFrame: 1 };
-    await this.send("Page.startScreencast", this.casting);
+    await this.send("Page.startScreencast", this.casting, { retryOnDisconnect: true });
   }
-  stopScreencast() { this.casting = null; return this.send("Page.stopScreencast"); }
+  stopScreencast() { this.casting = null; return this.send("Page.stopScreencast", {}, { retryOnDisconnect: true }); }
 
   private async evalRaw(expression: string, awaitPromise = false, timeoutMs?: number): Promise<any> {
     const r = await this.sendRaw("Runtime.evaluate", { expression, awaitPromise, returnByValue: true }, timeoutMs);
@@ -661,10 +698,23 @@ export class CdpHost {
   private async removeProfile(profile: string) {
     // Chromeの本体が終わった後も、補助のプロセスが少しの間動いていて、消した場所を作り直すことがある。
     // 続けて2回「無い」ことを確かめるまで消し直す(ふつうは0.1秒ほどで済む)。
+    let lastErr: unknown;
     for (let i = 0, absent = 0; i < 40 && absent < 2; i++) {
-      if (existsSync(profile)) { rmSync(profile, { recursive: true, force: true }); absent = 0; }
-      else absent++;
+      if (existsSync(profile)) {
+        try {
+          rmSync(profile, { recursive: true, force: true });
+          lastErr = undefined;
+        } catch (e) {
+          lastErr = e;
+        }
+        absent = 0;
+      } else {
+        absent++;
+      }
       if (absent < 2) await new Promise((r) => setTimeout(r, 50));
+    }
+    if (lastErr && existsSync(profile)) {
+      process.stderr.write(`emakicc profile cleanup failed (${profile}): ${String((lastErr as any)?.message ?? lastErr)}\n`);
     }
     this.profiles.delete(profile);
   }

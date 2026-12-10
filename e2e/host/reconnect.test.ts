@@ -83,6 +83,8 @@ describe("Chrome との自動再接続", () => {
 
       // 配色・表示中のタブ・裏のタブの会話がすべて復元され、新しいコマも届く
       await h.until(async () => (await h.items()).length === 2, "タブ1の会話復元");
+      // ページ再作成時に Neovim のビューア状態もリセットされること
+      expect(h.messages.some((m) => m.type === "page" && m.event === "viewer" && m.open === false)).toBe(true);
       expect(await h.items()).toEqual([
         { cls: "item user", text: "タブ1の質問" },
         { cls: "item text", text: "こたえ: タブ1の質問" },
@@ -102,6 +104,18 @@ describe("Chrome との自動再接続", () => {
       await h.ask(tab2, "復旧後の質問");
       expect((await h.items()).at(-1)?.text).toBe("こたえ: 復旧後の質問");
       expect(h.claudeLog().filter((e) => e.event === "start").length).toBe(claudeStartsBefore);
+
+      // 応答の途中で Chrome が落ちて再接続中に turn_end が届いても、Neovim への busy=false 通知を落とさない
+      const from = h.messages.length;
+      h.send({ type: "prompt", tab: tab2, text: "scenario:slow" });
+      await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab2 && m.busy === true), "応答中");
+      process.kill(secondChrome.pid, "SIGKILL");
+      await h.until(
+        () => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab2 && m.busy === false),
+        "再接続をまたいだ応答完了通知",
+        15_000,
+      );
+      await h.idle(tab2);
     } finally {
       expect(await h.stop()).toEqual(CLEAN);
     }

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CdpHost, chromeArgs, frameOrder } from "./cdp";
@@ -45,9 +45,12 @@ const FAKE_CHROME_SRC = `#!/usr/bin/env bun
 let pageAlive = false;
 let connCount = 0;
 let screencastCount = 0;
-let dropNextMode = process.env.FAKE_CDP_MODE || "";
+let lastViewport: any = null;
+let nonIdempotentHits = 0;
 let hangAfterConn = Number(process.env.FAKE_CDP_HANG_AFTER || 0);
 let failOnStart = process.env.FAKE_CDP_FAIL === "1";
+const dprArg = process.argv.find((a) => a.startsWith("--force-device-scale-factor="));
+const launchDpr = dprArg ? Number(dprArg.split("=")[1]) : 1;
 
 if (failOnStart) {
   process.stderr.write("fake chrome failed to start\\n");
@@ -82,6 +85,15 @@ const server = Bun.serve({
         // 応答を返さず半開き接続を再現する
         return;
       }
+      if (msg.method === "Emulation.setDeviceMetricsOverride") {
+        lastViewport = msg.params;
+        // DPR 1 起動中に DPR 2 相当の大きさが来たら応答前に落ちて再起動を誘発するテスト用フック
+        if (process.env.FAKE_CDP_CRASH_ON_RESIZE === "1" && launchDpr === 1 && msg.params?.width === 1200) {
+          process.exit(1);
+        }
+        reply();
+        return;
+      }
       if (msg.method === "Page.navigate") {
         pageAlive = true;
         reply({ frameId: "f1" });
@@ -99,12 +111,24 @@ const server = Bun.serve({
       }
       if (msg.method === "Runtime.evaluate") {
         const expr = msg.params?.expression;
+        if (expr === "__hang_forever__") {
+          return;
+        }
         if (expr === "__drop_ws__") {
           if (connCount === 1) {
             ws.close();
             return;
           }
           reply({ result: { value: "recovered" } });
+          return;
+        }
+        if (expr === "__non_idempotent_drop__") {
+          nonIdempotentHits++;
+          if (connCount === 1) {
+            ws.close();
+            return;
+          }
+          reply({ result: { value: nonIdempotentHits } });
           return;
         }
         if (expr === "__crash_target__") {
@@ -116,7 +140,7 @@ const server = Bun.serve({
           process.exit(1);
         }
         if (expr === "__stats__") {
-          reply({ result: { value: { pid: process.pid, connCount, screencastCount, pageAlive } } });
+          reply({ result: { value: { pid: process.pid, connCount, screencastCount, pageAlive, launchDpr, lastViewport, nonIdempotentHits } } });
           return;
         }
         if (typeof expr === "string" && expr.includes("document.readyState")) {
@@ -171,8 +195,8 @@ describe("CdpHost の自動再接続", () => {
       const before = await cdp.eval("__stats__");
       const framesBefore = frames;
 
-      // サーバー側から WebSocket を切断しても、同じ Chrome へ再接続して進行中の呼び出しも自動再送される
-      const recovered = await cdp.eval("__drop_ws__");
+      // べき等な命令(retryOnDisconnect: true)はサーバー側から WebSocket を切断されても自動で再接続・再送される
+      const recovered = await cdp.eval("__drop_ws__", false, { retryOnDisconnect: true });
       expect(recovered).toBe("recovered");
       const after = await cdp.eval("__stats__");
       expect(after.pid).toBe(before.pid);
@@ -183,6 +207,75 @@ describe("CdpHost の自動再接続", () => {
       expect(frames).toBeGreaterThan(framesBefore);
     } finally {
       await cdp.stop();
+    }
+  });
+
+  test("実行済みか不明な非べき等コマンドは送信後の切断で自動再送せず、接続だけ復旧する", async () => {
+    const cdp = new CdpHost({ chromeBin: fakeChrome, watchIntervalMs: 0, reconnectDelaysMs: [0, 20] });
+    try {
+      await cdp.start({ url: "file:///index.html", width: 600, height: 800, dpr: 1 });
+      await expect(cdp.eval("__non_idempotent_drop__")).rejects.toThrow();
+      const after = await cdp.eval("__stats__");
+      // 1回送信された後に自動再送されていないこと
+      expect(after.nonIdempotentHits).toBe(1);
+      expect(after.connCount).toBe(2);
+    } finally {
+      await cdp.stop();
+    }
+  });
+
+  test("ソケット交換時に旧ソケットの timeoutMs: 0 の保留コマンドも拒否されて残らない", async () => {
+    const cdp = new CdpHost({ chromeBin: fakeChrome, watchIntervalMs: 0, commandTimeoutMs: 120, reconnectDelaysMs: [0, 20] });
+    try {
+      await cdp.start({ url: "file:///index.html", width: 600, height: 800, dpr: 1 });
+      const [hungErr, timedErr] = await Promise.all([
+        cdp.eval("__hang_forever__", false, { timeoutMs: 0 }).then(() => null, (e) => e),
+        cdp.eval("__hang_forever__", false, { timeoutMs: 80 }).then(() => null, (e) => e),
+      ]);
+      expect(timedErr?.message).toContain("タイムアウト");
+      expect(hungErr?.message).toContain("WebSocket 接続を切り替えました");
+      // 新しいソケットは正常に使える
+      expect(await cdp.eval("1")).toBe(1);
+    } finally {
+      await cdp.stop();
+    }
+  });
+
+  test("onRestore が途中で失敗しても復元完了まで再試行し、不完全な状態で成功扱いにしない", async () => {
+    const cdp = new CdpHost({ chromeBin: fakeChrome, watchIntervalMs: 0, reconnectDelaysMs: [0, 20, 20] });
+    const reconnects: { reloaded: boolean; restarted: boolean }[] = [];
+    let restoreAttempts = 0;
+    cdp.onReconnect = (info) => reconnects.push(info);
+    cdp.onRestore = async () => {
+      restoreAttempts++;
+      if (restoreAttempts === 1) throw new Error("2タブ目の復元に失敗");
+    };
+
+    try {
+      await cdp.start({ url: "file:///index.html", width: 600, height: 800, dpr: 1 });
+      await cdp.eval("__exit_chrome__", false, { skipAfterReload: true });
+      expect(restoreAttempts).toBe(2);
+      expect(reconnects).toEqual([{ reloaded: true, restarted: false }]);
+      expect(await cdp.eval("1")).toBe(1);
+    } finally {
+      await cdp.stop();
+    }
+  });
+
+  test("resize 中に Chrome が再起動したら、新しい DPR でビューポート寸法を計算し直す", async () => {
+    const prev = process.env.FAKE_CDP_CRASH_ON_RESIZE;
+    process.env.FAKE_CDP_CRASH_ON_RESIZE = "1";
+    const cdp = new CdpHost({ chromeBin: fakeChrome, watchIntervalMs: 0, reconnectDelaysMs: [0, 20] });
+    try {
+      await cdp.start({ url: "file:///index.html", width: 600, height: 800, dpr: 1 });
+      await cdp.resize(600, 800, 2);
+      const after = await cdp.eval("__stats__");
+      expect(after.launchDpr).toBe(2);
+      expect(after.lastViewport).toMatchObject({ width: 600, height: 800 });
+    } finally {
+      await cdp.stop();
+      if (prev === undefined) delete process.env.FAKE_CDP_CRASH_ON_RESIZE;
+      else process.env.FAKE_CDP_CRASH_ON_RESIZE = prev;
     }
   });
 
@@ -221,7 +314,8 @@ describe("CdpHost の自動再接続", () => {
 
     try {
       await cdp.start({ url: "file:///index.html", width: 600, height: 800, dpr: 1 });
-      await cdp.checkHealth({ refreshScreencast: true });
+      // forcePing: true は直近の受信から 2 秒以内でも必ず応答を確かめて半開きを検知する
+      await cdp.checkHealth({ forcePing: true });
       expect(reconnects).toEqual([{ reloaded: false, restarted: false }]);
       expect(await cdp.eval("1")).toBe(1);
     } finally {
@@ -257,21 +351,29 @@ describe("CdpHost の自動再接続", () => {
     }
   });
 
-  test("再接続上限(maxReconnects=0)を超えたら onExit を1回だけ呼び、プロファイルを片付ける", async () => {
+  test("再接続上限(maxReconnects=0)を超えたとき、プロファイル削除が失敗しても onExit を必ず呼ぶ", async () => {
     const cdp = new CdpHost({ chromeBin: fakeChrome, watchIntervalMs: 0, maxReconnects: 0 });
     const spawned: { pid: number; profile: string }[] = [];
     const exits: string[] = [];
     cdp.onSpawn = (pid, profile) => spawned.push({ pid, profile });
     cdp.onExit = (reason) => exits.push(reason);
 
+    let lockedDir: string | null = null;
     try {
       await cdp.start({ url: "file:///index.html", width: 600, height: 800, dpr: 1 });
+      // 削除できない子ディレクトリを作って rmSync の EACCES を再現する
+      lockedDir = join(spawned[0].profile, "locked");
+      mkdirSync(lockedDir);
+      writeFileSync(join(lockedDir, "f"), "x");
+      chmodSync(lockedDir, 0o555);
+
       await expect(cdp.eval("__exit_chrome__")).rejects.toThrow();
       expect(exits).toHaveLength(1);
       expect(exits[0]).toContain("Chrome が終了しました");
-      expect(existsSync(spawned[0].profile)).toBe(false);
     } finally {
+      if (lockedDir && existsSync(lockedDir)) chmodSync(lockedDir, 0o755);
       await cdp.stop();
+      if (spawned[0]?.profile && existsSync(spawned[0].profile)) rmSync(spawned[0].profile, { recursive: true, force: true });
     }
   });
 });
