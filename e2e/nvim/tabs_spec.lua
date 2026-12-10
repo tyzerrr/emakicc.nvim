@@ -15,13 +15,14 @@ local function starts()
 end
 
 -- 過去のセッションの記録を、Claude Code が保存する場所に置く
-local function write_transcript(id, prompts, age_seconds)
+local function write_transcript(id, prompts, age_seconds, answers)
 	local dir = vim.env.HOME .. "/.claude/projects/" .. vim.fn.getcwd():gsub("[^a-zA-Z0-9]", "-")
 	vim.fn.mkdir(dir, "p")
 	local lines = {}
 	for i, prompt in ipairs(prompts) do
 		table.insert(lines, vim.json.encode({ type = "user", isSidechain = false, message = { role = "user", content = prompt } }))
-		table.insert(lines, vim.json.encode({ type = "assistant", isSidechain = false, message = { id = id .. i, role = "assistant", content = { { type = "text", text = "過去の答え" .. i } } } }))
+		local answer = (answers and answers[i]) or ("過去の答え" .. i)
+		table.insert(lines, vim.json.encode({ type = "assistant", isSidechain = false, message = { id = id .. i, role = "assistant", content = { { type = "text", text = answer } } } }))
 	end
 	local path = dir .. "/" .. id .. ".jsonl"
 	vim.fn.writefile(lines, path)
@@ -304,7 +305,7 @@ T.describe("過去のセッションの再開", function()
 		T.keys(" ar")
 		T.wait_picker()
 		-- 一覧は新しい順。2番目(古いほう)を選ぶ
-		T.keys("2<CR>", 300)
+		T.keys("<C-n><CR>", 300)
 		T.wait(function() return #T.stats().tabs == 2 and #T.items() == 2 end, "再開した会話の表示")
 
 		T.eq({ "古い質問", "過去の答え1" }, T.texts(), "過去の会話")
@@ -323,7 +324,7 @@ T.describe("過去のセッションの再開", function()
 
 		T.keys(" ar")
 		T.wait_picker()
-		T.keys("1<CR>", 300)
+		T.keys("<CR>", 300)
 		T.wait(function() return #T.stats().tabs == 2 and #T.items() == 2 end, "再開した会話の表示")
 		T.ask("scenario:history")
 
@@ -341,7 +342,7 @@ T.describe("過去のセッションの再開", function()
 		emakicc.prompt("/resume")
 		T.wait_picker()
 		-- 一覧は新しい順で、1番目はいま質問したばかりの会話
-		T.keys("2<CR>", 300)
+		T.keys("<C-n><CR>", 300)
 		-- 元のタブにも発言が2つあるので、件数ではなく中身で、再開した会話に切り替わったことを確かめる
 		T.wait(function()
 			return #T.stats().tabs == 2 and vim.deep_equal({ "スラッシュで再開する会話", "過去の答え1" }, T.texts())
@@ -361,7 +362,7 @@ T.describe("過去のセッションの再開", function()
 		T.wait(function() return vim.fn.pumvisible() == 1 end, "補完の一覧")
 		T.keys("<CR>")
 		T.wait_picker()
-		T.keys("1<CR>", 300)
+		T.keys("<CR>", 300)
 
 		T.wait(function() return #T.stats().tabs == 1 and #T.items() == 2 end, "再開した会話の表示")
 		T.eq({ "打って再開する会話", "過去の答え1" }, T.texts(), "過去の会話")
@@ -373,7 +374,7 @@ T.describe("過去のセッションの再開", function()
 
 		emakicc.prompt("/resume")
 		T.wait_picker()
-		T.keys("1<CR>", 300)
+		T.keys("<CR>", 300)
 		T.wait(function() return #T.stats().tabs == 1 and #T.items() == 2 end, "再開した会話だけが残る")
 
 		T.eq("ffffffff-0000-0000-0000-000000000002", T.stats().tabs[1].session_id, "再開した会話")
@@ -412,12 +413,103 @@ T.describe("過去のセッションの再開", function()
 		T.eq({ "1" }, tab_ids(), "タブ")
 	end)
 
+	T.it("ピッカーで会話履歴の中身をファジー検索でき、プレビューが追従してそのまま再開できる", function()
+		write_transcript(
+			"eeeeeeee-0000-0000-0000-000000000001",
+			{ "認証の相談" },
+			7200,
+			{ "JWT と Redis セッションの比較をまとめました" }
+		)
+		write_transcript(
+			"eeeeeeee-0000-0000-0000-000000000002",
+			{ "UI の調整" },
+			60,
+			{ "ボタンの余白とフォントを揃えました" }
+		)
+		T.open()
+
+		emakicc.prompt("/resume")
+		T.wait_picker()
+		-- 最初は新しい「UI の調整」が選ばれており、そのプレビューが読み込まれる
+		T.wait(function()
+			local p = T.stats().picker
+			return p and not p.preview_loading and vim.tbl_contains(p.preview_lines, "ボタンの余白とフォントを揃えました")
+		end, "1件目のプレビュー表示")
+
+		-- 題名には無く履歴本文にだけある語句を打つと、履歴検索で1件に絞られプレビューも切り替わる
+		T.keys("redis", 200)
+		T.wait(function()
+			local p = T.stats().picker
+			return p and p.count == 1
+				and p.selected_id == "eeeeeeee-0000-0000-0000-000000000001"
+				and p.match_source == "history"
+				and not p.preview_loading
+				and vim.tbl_contains(p.preview_lines, "JWT と Redis セッションの比較をまとめました")
+		end, "履歴検索での絞り込みとプレビュー更新")
+
+		T.keys("<CR>", 300)
+		T.wait(function() return #T.stats().tabs == 1 and #T.items() == 2 end, "履歴検索から再開")
+		T.eq("eeeeeeee-0000-0000-0000-000000000001", T.stats().tabs[1].session_id, "履歴一致したセッションを再開")
+		T.eq(nil, T.stats().picker, "ピッカーは閉じている")
+	end)
+
+	T.it("ピッカーで <C-n>/<C-p> でプレビューが切り替わり、<C-d>/<C-u> で長いプレビューをスクロールできる", function()
+		local long_lines = {}
+		for i = 1, 60 do
+			table.insert(long_lines, string.format("長い応答の %02d 行目です", i))
+		end
+		write_transcript("eeeeeeee-0000-0000-0000-000000000003", { "短い会話" }, 7200, { "短い答え" })
+		write_transcript("eeeeeeee-0000-0000-0000-000000000004", { "長い会話" }, 60, { table.concat(long_lines, "\n") })
+		T.open()
+
+		emakicc.prompt("/resume")
+		T.wait_picker()
+		T.wait(function()
+			local p = T.stats().picker
+			return p and not p.preview_loading and #p.preview_lines > 50
+		end, "長いプレビューの読み込み")
+
+		T.eq(1, T.stats().picker.preview_top, "最初は先頭")
+		T.keys("<C-d>", 200)
+		T.wait(function() return T.stats().picker and T.stats().picker.preview_top > 1 end, "プレビューの下スクロール")
+		T.keys("<C-u>", 200)
+		T.wait(function() return T.stats().picker and T.stats().picker.preview_top == 1 end, "プレビューの上スクロール")
+
+		T.keys("<C-n>", 200)
+		T.wait(function()
+			local p = T.stats().picker
+			return p and p.selected_id == "eeeeeeee-0000-0000-0000-000000000003"
+				and not p.preview_loading
+				and vim.tbl_contains(p.preview_lines, "短い答え")
+		end, "選択移動によるプレビュー切替")
+
+		T.keys("<Esc>", 200)
+		T.wait(function() return T.stats().picker == nil end, "Esc で閉じる")
+	end)
+
+	T.it("/resume に付けた言葉が複数の会話に当てはまるときは、その検索語が入った状態でピッカーを開く", function()
+		write_transcript("eeeeeeee-0000-0000-0000-000000000005", { "設計Aの相談" }, 7200)
+		write_transcript("eeeeeeee-0000-0000-0000-000000000006", { "設計Bの相談" }, 60)
+		write_transcript("eeeeeeee-0000-0000-0000-000000000007", { "別の話題" }, 30)
+		T.open()
+
+		emakicc.prompt("/resume 設計")
+		T.wait_picker()
+		T.eq("設計", T.stats().picker.query, "検索語が初期入力されている")
+		T.eq(2, T.stats().picker.count, "当てはまる2件に絞られている")
+		T.eq("eeeeeeee-0000-0000-0000-000000000006", T.stats().picker.selected_id, "新しいほうが先頭")
+
+		T.keys("<CR>", 300)
+		T.wait(function() return #T.stats().tabs == 1 and #T.items() == 2 end, "選んだ会話の再開")
+		T.eq("eeeeeeee-0000-0000-0000-000000000006", T.stats().tabs[1].session_id)
+	end)
+
 	T.it("会話画面を開いていないときは、空のタブを作らずに、選んだ会話だけを開く", function()
 		write_transcript("cccccccc-0000-0000-0000-000000000001", { "閉じた状態からの再開" }, 60)
 
 		T.keys(" ar")
 		T.wait_picker()
-		T.keys("1<CR>", 300)
+		T.keys("<CR>", 300)
 		T.wait(function() return T.stats() and #T.stats().tabs == 1 and #T.items() == 2 end, "再開した会話の表示", 20000)
 
 		T.eq({ "閉じた状態からの再開", "過去の答え1" }, T.texts(), "過去の会話")
@@ -432,6 +524,7 @@ T.describe("過去のセッションの再開", function()
 		T.wait_picker()
 		T.keys("<Esc>", 300)
 
+		T.eq(nil, T.stats().picker, "ピッカーは閉じている")
 		T.eq({ "1" }, tab_ids(), "タブ")
 	end)
 

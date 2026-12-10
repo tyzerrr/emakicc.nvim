@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { Command, ModelChoice } from "../commands";
 import { applyEvents, create as createConversation, type Conversation, type Decision, type Task } from "../conversation";
 import { diffFromTexts, type FileEdit } from "../diff";
+import { extractSearchLines } from "../preview";
 import type {
   AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig,
   EffortChoice, ModeChoice, ProviderId, SessionSpec, SessionSummary,
@@ -1051,11 +1052,17 @@ export class AcpProvider implements AgentProvider {
       const byId = new Map<string, SessionSummary>();
       for (const s of items) {
         if (typeof s?.sessionId !== "string") continue;
+        const chunks: string[] = [];
+        for (const field of [s.title, s.description, s.summary, s.preview]) {
+          if (typeof field === "string" && field) chunks.push(field);
+        }
+        const searchLines = extractSearchLines(chunks);
         byId.set(s.sessionId, {
           id: s.sessionId,
           title: String(s.title || s.sessionId.slice(0, 8)),
           prompts: typeof s.prompts === "number" ? s.prompts : 1,
           updatedAt: typeof s.updatedAt === "string" ? Date.parse(s.updatedAt) || Date.now() : (typeof s.updatedAt === "number" ? s.updatedAt : Date.now()),
+          ...(searchLines.length > 0 ? { searchLines } : {}),
         });
       }
       return [...byId.values()]

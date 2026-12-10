@@ -316,6 +316,29 @@ process.stdin.on("data", (chunk) => {
       } else {
         send({ id, result: { data: preset, nextCursor: null } });
       }
+    } else if (method === "thread/read") {
+      log({ event: "thread.read", threadId: params?.threadId, includeTurns: params?.includeTurns === true });
+      const preset: any[] = process.env.FAKE_CODEX_SESSIONS ? JSON.parse(process.env.FAKE_CODEX_SESSIONS) : [];
+      const found = preset.find((t) => t?.id === params?.threadId);
+      if (found) {
+        send({
+          id,
+          result: {
+            thread: {
+              ...found,
+              turns: Array.isArray(found.turns) && found.turns.length > 0 ? found.turns : [{
+                id: "read-turn-1",
+                items: [
+                  { type: "userMessage", id: "ru1", content: [{ type: "text", text: String(found.preview || found.name || "質問"), text_elements: [] }] },
+                  { type: "agentMessage", id: "ra1", text: `プレビュー応答: ${found.name || found.id}` },
+                ],
+              }],
+            },
+          },
+        });
+      } else {
+        send({ id, error: { code: -32000, message: `thread not found: ${params?.threadId}` } });
+      }
     } else if (method === "thread/compact/start") {
       const threadId = String(params?.threadId ?? "");
       const turnId = `compact-${++turnSeq}`;

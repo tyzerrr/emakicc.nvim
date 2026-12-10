@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { describeSession, loadTranscript, projectDirName } from "./transcript";
+import { describeSession, isSafeSessionId, loadTranscript, projectDirName, summarizeTranscript } from "./transcript";
 
 const line = (o: any) => JSON.stringify(o);
 const user = (content: any, extra: any = {}) => line({ type: "user", isSidechain: false, message: { role: "user", content }, ...extra });
@@ -97,6 +97,36 @@ describe("セッションの見出し", () => {
 
   test("質問が1つもない記録は、一覧に出さないよう見出しなしにする", () => {
     expect(describeSession([line({ type: "session-owner" })])).toEqual({ title: null, prompts: 0 });
+  });
+
+  test("履歴検索用に、本編の質問と応答の本文だけを行配列で集める", () => {
+    const s = summarizeTranscript([
+      user("認証の相談"),
+      assistant("m1", { type: "text", text: "JWT の有効期限を見直しましょう\nリフレッシュトークンも必要です" }),
+      user("内部指示", { isMeta: true }),
+      user("サブエージェント質問", { isSidechain: true }),
+      assistant("s1", { type: "text", text: "サブの答え" }, { isSidechain: true }),
+      line({ type: "ai-title", aiTitle: "認証設計" }),
+    ]);
+
+    expect(s.title).toBe("認証設計");
+    expect(s.prompts).toBe(1);
+    expect(s.searchLines).toEqual([
+      "認証の相談",
+      "JWT の有効期限を見直しましょう",
+      "リフレッシュトークンも必要です",
+    ]);
+  });
+});
+
+describe("セッション ID の安全性", () => {
+  test("パス区切りや親ディレクトリ参照を含む ID は拒否する", () => {
+    expect(isSafeSessionId("11111111-0000-0000-0000-000000000001")).toBe(true);
+    expect(isSafeSessionId("")).toBe(false);
+    expect(isSafeSessionId("..")).toBe(false);
+    expect(isSafeSessionId("../secret")).toBe(false);
+    expect(isSafeSessionId("a/b")).toBe(false);
+    expect(isSafeSessionId("a\\b")).toBe(false);
   });
 });
 

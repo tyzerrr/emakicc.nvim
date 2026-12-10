@@ -8,7 +8,8 @@ import { fileEdit } from "../diff";
 import { autoModeAvailable, nextMode } from "../modes";
 import type { AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig, SessionSpec, SessionSummary } from "../provider";
 import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "../status";
-import { listSessions, loadTranscript, readTranscript, transcriptPath } from "../transcript";
+import { formatConversationPreview } from "../preview";
+import { isSafeSessionId, listSessions, loadTranscript, readTranscript, transcriptPath } from "../transcript";
 
 const now = () => performance.now();
 
@@ -516,6 +517,13 @@ export class ClaudeProvider implements AgentProvider {
 
   listSessions(config: ChatConfig): SessionSummary[] {
     return listSessions(config.cwd);
+  }
+
+  previewSession(config: ChatConfig, sessionId: string): string[] | null {
+    if (!isSafeSessionId(sessionId)) return null;
+    const lines = readTranscript(config.cwd, sessionId);
+    if (lines.length === 0) return null;
+    return formatConversationPreview(loadTranscript(lines));
   }
 
   untrack(session: ClaudeAgentSession) {

@@ -3,6 +3,7 @@
 import type { Command, ModelChoice } from "../commands";
 import { applyEvents, create as createConversation, type Conversation, type Decision, type Task } from "../conversation";
 import { diffFromTexts, diffFromUnified, type FileEdit } from "../diff";
+import { extractSearchLines, formatConversationPreview } from "../preview";
 import type {
   AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig,
   EffortChoice, ModeChoice, ProviderId, SessionSpec, SessionSummary,
@@ -1147,16 +1148,64 @@ export class CodexProvider implements AgentProvider {
         // Codex の Thread.updatedAt は Unix 秒なのでミリ秒へ揃える
         const rawTime = typeof t.updatedAt === "number" ? t.updatedAt : (typeof t.createdAt === "number" ? t.createdAt : 0);
         const updatedAt = rawTime > 0 && rawTime < 1e12 ? rawTime * 1000 : (rawTime || Date.now());
+        const chunks: string[] = [];
+        if (typeof t.name === "string") chunks.push(t.name);
+        if (typeof t.preview === "string") chunks.push(t.preview);
+        if (Array.isArray(t.turns) && t.turns.length > 0) {
+          for (const ev of translateCodexHistoryTurns(t.turns)) {
+            if ((ev.type === "user_replay" || ev.type === "text") && ev.text) chunks.push(ev.text);
+          }
+        }
+        const searchLines = extractSearchLines(chunks);
         byId.set(t.id, {
           id: t.id,
           title: String(t.name || t.preview || t.id.slice(0, 8)),
           prompts: Array.isArray(t.turns) && t.turns.length > 0 ? t.turns.length : 1,
           updatedAt,
+          ...(searchLines.length > 0 ? { searchLines } : {}),
         });
       }
       return [...byId.values()]
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 30);
+    } finally {
+      this.listTransports.delete(transport);
+      transport.stop();
+    }
+  }
+
+  async previewSession(config: ChatConfig, sessionId: string): Promise<string[] | null> {
+    const { cmd, args } = resolveCodexCommand(config);
+    const transport = new AcpTransport(cmd, args, config.cwd);
+    this.listTransports.add(transport);
+    const deadline = Date.now() + (this.opts.listTimeoutMs ?? 10000);
+    const remaining = (label: string) => {
+      const ms = deadline - Date.now();
+      if (ms <= 0) throw new Error(`${label} がタイムアウトしました`);
+      return ms;
+    };
+    try {
+      transport.start();
+      await transport.request("initialize", {
+        clientInfo: { name: "emakicc.nvim", title: "emakicc.nvim", version: "0.1.0" },
+        capabilities: null,
+      }, remaining("Codex initialize"));
+      transport.notify("initialized");
+
+      const res = await transport.request("thread/read", {
+        threadId: sessionId,
+        includeTurns: true,
+      }, remaining("Codex thread/read"));
+      const turns = res?.thread?.turns;
+      if (Array.isArray(turns) && turns.length > 0) {
+        const conv = createConversation();
+        applyEvents(conv, translateCodexHistoryTurns(turns));
+        return formatConversationPreview(conv);
+      }
+      if (typeof res?.thread?.preview === "string" && res.thread.preview.trim()) {
+        return ["## You", "", ...res.thread.preview.replace(/\r\n/g, "\n").split("\n")];
+      }
+      return [];
     } finally {
       this.listTransports.delete(transport);
       transport.stop();
