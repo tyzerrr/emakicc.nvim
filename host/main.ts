@@ -334,6 +334,7 @@ async function handle(msg: any) {
     }
     case "theme":
       await setTheme(msg.theme);
+      if (msg.id) send({ type: "result", id: msg.id, value: true });
       break;
     case "session.new":
       await openSession(msg);
