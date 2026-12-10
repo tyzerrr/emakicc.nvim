@@ -77,13 +77,14 @@ async function handlePrompt(id: number | string, params: any) {
   }
 
   if (text === "scenario:tool") {
+    // 実機 agy acp と同じく name + パス入り title + locations の形式で送る
     update(sessionId, {
-      sessionUpdate: "tool_call", toolCallId: "tc-edit", title: "Edit", kind: "edit",
-      rawInput: { Path: "src/app.ts" }, status: "in_progress",
+      sessionUpdate: "tool_call", toolCallId: "tc-edit", name: "edit_file", title: "File src/app.ts", kind: "edit",
+      locations: [{ path: "src/app.ts" }], rawInput: { Path: "src/app.ts" }, status: "in_progress",
     });
     await sleep(20);
     update(sessionId, {
-      sessionUpdate: "tool_call_update", toolCallId: "tc-edit", status: "completed",
+      sessionUpdate: "tool_call_update", toolCallId: "tc-edit", name: "edit_file", title: "File src/app.ts", kind: "edit", status: "completed",
       content: [
         { type: "diff", path: "src/app.ts", oldText: "line1\nline2\n", newText: "line1\nLINE2\n" },
         { type: "content", content: { type: "text", text: "edited src/app.ts" } },

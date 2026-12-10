@@ -120,6 +120,8 @@ type Session = {
 };
 const sessions = new Map<string, Session>();
 let chat: ChatConfig | null = null;
+let openedResolve: (() => void) | null = null;
+const opened = new Promise<void>((r) => { openedResolve = r; });
 let active: string | null = null;
 const DEFAULT_TAB = "1";
 
@@ -303,30 +305,36 @@ async function handle(msg: any) {
     case "open": {
       const t0 = now();
       try {
-        await host.start({ url: msg.url, width: msg.width, height: msg.height, dpr: msg.dpr });
-      } catch (e: any) {
-        fatal(String(e?.message ?? e));
-        break;
+        try {
+          await host.start({ url: msg.url, width: msg.width, height: msg.height, dpr: msg.dpr });
+        } catch (e: any) {
+          fatal(String(e?.message ?? e));
+          break;
+        }
+        await host.eval("window.emakicc && emakicc.ready", true);
+        // 画面を送り始める前に色を合わせる(既定の色の画面が一瞬見えるのを避ける)
+        if (msg.theme) {
+          await setTheme(msg.theme);
+          // 配色に対応していないページ(計測用のダミー画面など)には、待つ手段がない
+          await host.eval("window.emakicc?.painted?.()", true).catch(() => {});
+        }
+        await host.startScreencast("png");
+        startup.chromeAndPageMs = Math.round(now() - t0);
+        if (msg.chat) {
+          chat = msg.chat;
+          // タブを指定しない呼び出し(計測用のスクリプトなど)のために、最初の会話を1つ用意する
+          if (msg.chat.session !== false) await openSession({ tab: DEFAULT_TAB, ...(msg.chat.session ?? {}) });
+        }
+        send({ type: "ready" });
+      } finally {
+        openedResolve?.();
+        openedResolve = null;
       }
-      await host.eval("window.emakicc && emakicc.ready", true);
-      // 画面を送り始める前に色を合わせる(既定の色の画面が一瞬見えるのを避ける)
-      if (msg.theme) {
-        await setTheme(msg.theme);
-        // 配色に対応していないページ(計測用のダミー画面など)には、待つ手段がない
-        await host.eval("window.emakicc?.painted?.()", true).catch(() => {});
-      }
-      await host.startScreencast("png");
-      startup.chromeAndPageMs = Math.round(now() - t0);
-      if (msg.chat) {
-        chat = msg.chat;
-        // タブを指定しない呼び出し(計測用のスクリプトなど)のために、最初の会話を1つ用意する
-        if (msg.chat.session !== false) await openSession({ tab: DEFAULT_TAB, ...(msg.chat.session ?? {}) });
-      }
-      send({ type: "ready" });
       break;
     }
     case "theme":
       await setTheme(msg.theme);
+      if (msg.id) send({ type: "result", id: msg.id, value: true });
       break;
     case "session.new":
       await openSession(msg);
@@ -344,6 +352,8 @@ async function handle(msg: any) {
       break;
     }
     case "sessions.list": {
+      // open 完了だけ待ち、外部 CLI を呼ぶ一覧取得が他タブの操作(session.close 等)を止めないよう ORDERED には入れない
+      await opened;
       const providerId = msg.provider ?? chat?.provider ?? DEFAULT_PROVIDER;
       let value: SessionSummary[] = [];
       if (chat) {
@@ -429,7 +439,7 @@ async function handle(msg: any) {
 // 会話の作成や切り替えは、前のものが終わってから順に行う(ページの準備ができる前に次が走ると表示が食い違う)。
 // 大きさの変更も順に行う。起動の途中で届いたものをすぐ処理すると、起動時の大きさで上書きされて失われる。
 // スクロールや受領の返事は待たせると体感が悪くなるので、届いたらすぐ処理する。
-const ORDERED = new Set(["open", "theme", "resize", "session.new", "session.select", "session.close", "sessions.list", "prompt"]);
+const ORDERED = new Set(["open", "theme", "resize", "session.new", "session.select", "session.close", "prompt"]);
 let chain: Promise<void> = Promise.resolve();
 function dispatch(msg: any) {
   const run = () => handle(msg).catch((e) => { send({ type: "error", message: String(e?.stack ?? e) }); });

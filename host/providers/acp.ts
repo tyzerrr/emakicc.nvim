@@ -126,7 +126,44 @@ export class AcpTransport {
 
 export type AcpTranslatedEvent = { event: AgentEvent; visual?: boolean };
 
-function normalizeToolInput(rawInput: any, locations: any, title?: string): Record<string, unknown> {
+const TOOL_NAMES = new Map<string, string>([
+  ["read_file", "Read"],
+  ["edit_file", "Edit"],
+  ["write_file", "Write"],
+  ["run_command", "Bash"],
+  ["grep_search", "Grep"],
+  ["find_by_name", "Glob"],
+  ["search_web", "WebSearch"],
+  ["read_url_content", "WebFetch"],
+  ["view_file", "Read"],
+  ["replace_file_content", "Edit"],
+  ["multi_replace_file_content", "Edit"],
+  ["write_to_file", "Write"],
+]);
+
+const KIND_NAMES = new Map<string, string>([
+  ["read", "Read"],
+  ["edit", "Edit"],
+  ["delete", "Delete"],
+  ["move", "Move"],
+  ["search", "Search"],
+  ["execute", "Bash"],
+  ["fetch", "Fetch"],
+  ["think", "Think"],
+]);
+
+// agy acp などは title に "File ../../../path" のように対象パスを含めるため、
+// name や kind から短いツール名を取り出して summary 側のパス表示と重複しないようにする。
+export function formatToolName(name?: unknown, kind?: unknown, title?: unknown): string {
+  if (typeof name === "string" && name) return TOOL_NAMES.get(name) ?? name;
+  if (typeof title === "string" && title && !/[\s/\\]/.test(title)) return title;
+  if (typeof kind === "string" && KIND_NAMES.has(kind)) return KIND_NAMES.get(kind)!;
+  if (typeof title === "string" && title) return title;
+  if (typeof kind === "string" && kind) return kind;
+  return "Tool";
+}
+
+function normalizeToolInput(rawInput: any, locations: any, title?: string, toolName?: string): Record<string, unknown> {
   const input: Record<string, unknown> = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) ? { ...rawInput } : {};
   if (input.command === undefined && typeof input.CommandLine === "string") input.command = input.CommandLine;
   if (input.file_path === undefined) {
@@ -135,7 +172,16 @@ function normalizeToolInput(rawInput: any, locations: any, title?: string): Reco
     else if (typeof input.path === "string") input.file_path = input.path;
     else if (Array.isArray(locations) && typeof locations[0]?.path === "string") input.file_path = locations[0].path;
   }
-  if (Object.keys(input).length === 0 && typeof title === "string" && title) input.description = title;
+  if (typeof title === "string" && title && title !== toolName && input.description === undefined) {
+    // 専用の要約フィールド(command / file_path / pattern / url)がない場合や Bash に command がない場合は title を残す
+    const hasCommand = typeof input.command === "string" && input.command !== "";
+    const hasSummary =
+      hasCommand
+      || (typeof input.file_path === "string" && input.file_path !== "")
+      || (typeof input.pattern === "string" && input.pattern !== "")
+      || (typeof input.url === "string" && input.url !== "");
+    if (!hasSummary || (toolName === "Bash" && !hasCommand)) input.description = title;
+  }
   return input;
 }
 
@@ -167,6 +213,8 @@ function extractToolEdit(content: any): FileEdit | null {
 }
 
 type ToolCallState = {
+  name?: string;
+  kind?: string;
   title?: string;
   rawInput?: any;
   rawOutput?: any;
@@ -253,8 +301,10 @@ export class AcpEventTranslator {
         this.closeText(out);
         const id = String(update.toolCallId ?? "");
         if (!id) return out;
-        const name = String(update.title || update.kind || "Tool");
+        const name = formatToolName(update.name, update.kind, update.title);
         const state: ToolCallState = {
+          name: typeof update.name === "string" ? update.name : undefined,
+          kind: typeof update.kind === "string" ? update.kind : undefined,
           title: typeof update.title === "string" ? update.title : undefined,
           rawInput: update.rawInput,
           rawOutput: update.rawOutput,
@@ -263,7 +313,7 @@ export class AcpEventTranslator {
           edit: extractToolEdit(update.content),
         };
         this.toolStates.set(id, state);
-        const input = normalizeToolInput(state.rawInput, state.locations, state.title);
+        const input = normalizeToolInput(state.rawInput, state.locations, state.title, name);
         this.seenTools.add(id);
         out.push({ event: { type: "tool_start", id, name, input } });
         if (update.status === "completed" || update.status === "failed") {
@@ -281,6 +331,8 @@ export class AcpEventTranslator {
         // ACP v1 では更新で省略されたフィールドは前回値を保持し、配列(content/locations)は指定時に全体置換する
         const prev = this.toolStates.get(id) ?? {};
         const state: ToolCallState = {
+          name: update.name !== undefined ? (typeof update.name === "string" ? update.name : undefined) : prev.name,
+          kind: update.kind !== undefined ? (typeof update.kind === "string" ? update.kind : undefined) : prev.kind,
           title: update.title !== undefined ? (typeof update.title === "string" ? update.title : undefined) : prev.title,
           rawInput: update.rawInput !== undefined ? update.rawInput : prev.rawInput,
           rawOutput: update.rawOutput !== undefined ? update.rawOutput : prev.rawOutput,
@@ -289,13 +341,13 @@ export class AcpEventTranslator {
           edit: update.content !== undefined ? extractToolEdit(update.content) : prev.edit,
         };
         this.toolStates.set(id, state);
+        const toolName = formatToolName(state.name, state.kind, state.title);
         if (!this.seenTools.has(id)) {
           this.closeText(out);
           this.seenTools.add(id);
-          const name = String(state.title || update.kind || "Tool");
-          out.push({ event: { type: "tool_start", id, name, input: normalizeToolInput(state.rawInput, state.locations, state.title) } });
+          out.push({ event: { type: "tool_start", id, name: toolName, input: normalizeToolInput(state.rawInput, state.locations, state.title, toolName) } });
         } else if (update.rawInput !== undefined || update.locations !== undefined || update.title !== undefined) {
-          out.push({ event: { type: "tool_input", id, input: normalizeToolInput(state.rawInput, state.locations, state.title) }, visual: false });
+          out.push({ event: { type: "tool_input", id, input: normalizeToolInput(state.rawInput, state.locations, state.title, toolName) }, visual: false });
         }
         if (update.status === "completed" || update.status === "failed") {
           const result = extractToolText(state.content, state.rawOutput);
@@ -685,8 +737,16 @@ class AcpAgentSession implements AgentSession {
       options: { allow: allow?.optionId, always: always?.optionId, deny: deny?.optionId },
     };
     this.pendingRpcPermissions.add(id);
-    const tool = String(tc.title || tc.kind || "Tool");
+    const tool = formatToolName(tc.name, tc.kind, tc.title);
     const input = normalizeToolInput(tc.rawInput, tc.locations, tc.title);
+    // 短縮ツール名へ正規化した許可要求で専用フィールドがないときは、title に書かれた操作内容がカードから消えないよう残す
+    const hasDedicated =
+      (tool === "Bash" && typeof input.command === "string" && input.command !== "")
+      || (tool === "Edit" && (typeof input.old_string === "string" || typeof input.new_string === "string"))
+      || (tool === "Write" && typeof input.content === "string");
+    if (!hasDedicated && typeof tc.title === "string" && tc.title && tc.title !== tool && input.description === undefined) {
+      input.description = tc.title;
+    }
     this.callbacks.onEvent({
       type: "permission_request",
       id: String(id),
@@ -922,6 +982,7 @@ class AcpAgentSession implements AgentSession {
 
 export class AcpProvider implements AgentProvider {
   readonly id: ProviderId;
+  private listTransports = new Set<AcpTransport>();
 
   constructor(private opts: AcpProviderOptions) {
     this.id = opts.id;
@@ -939,6 +1000,7 @@ export class AcpProvider implements AgentProvider {
   async listSessions(config: ChatConfig): Promise<SessionSummary[]> {
     const { cmd, args } = resolveAcpCommand(config, this.opts);
     const transport = new AcpTransport(cmd, args, config.cwd);
+    this.listTransports.add(transport);
     const deadline = Date.now() + (this.opts.listTimeoutMs ?? 10000);
     const remaining = () => Math.max(1, deadline - Date.now());
     try {
@@ -987,9 +1049,13 @@ export class AcpProvider implements AgentProvider {
     } catch {
       return [];
     } finally {
+      this.listTransports.delete(transport);
       transport.stop();
     }
   }
 
-  dispose() {}
+  dispose() {
+    for (const t of this.listTransports) t.stop();
+    this.listTransports.clear();
+  }
 }

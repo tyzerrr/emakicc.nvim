@@ -95,7 +95,11 @@ describe("ACP プロバイダ", () => {
     await h.ask(tab, "scenario:tool");
 
     const items = await h.items();
-    expect(items.some((i) => i.cls.includes("tool") && i.text.includes("src/app.ts"))).toBe(true);
+    const toolItem = items.find((i) => i.cls.includes("tool"));
+    expect(toolItem?.text).toContain("Edit");
+    expect(toolItem?.text).toContain("src/app.ts");
+    // パス入り title をそのままツール名にせず、パスが二重に出ないこと
+    expect(toolItem?.text).not.toContain("File src/app.ts");
     expect(h.messages.filter((m) => m.type === "files" && m.tab === tab).length).toBeGreaterThan(filesBefore);
 
     const diff = await h.call({ type: "diff", tab, tool: "tc-edit" });

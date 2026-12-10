@@ -150,10 +150,9 @@ describe("配色", () => {
     await h.ask(tab, "scenario:diagram");
 
     for (let i = 0; i < 6; i++) h.send({ type: "theme", theme: i % 2 ? DARK : LIGHT });
-    h.send({ type: "theme", theme: LIGHT });
     // 途中の配色にも同じ明るい配色があるので、色を見るだけでは最後まで反映されたか分からない。
-    // ホストは配色の変更を届いた順に処理するので、同じ列に並ぶ問い合わせの返事を待てば、全部が済んでいる。
-    await h.call({ type: "sessions.list" });
+    // ホストは配色の変更を届いた順に処理するので、最後の theme 要求自体の応答を待てば全部が済んでいる。
+    await h.call({ type: "theme", theme: LIGHT });
     await h.until(() => h.eval(`document.querySelectorAll(".diagram.pending").length === 0`), "図の描き直し");
     await h.until(async () => (await diagramColors()).box === rgb(LIGHT.card), "最後の配色の図");
 
