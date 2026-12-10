@@ -66,12 +66,14 @@ local MODES = {
 	plan = { "⏸ plan", "EmakiccModePlan" },
 	auto = { "⏵⏵ auto", "EmakiccModeAuto" },
 	bypassPermissions = { "⏵⏵ bypass permissions", "EmakiccModeBypass" },
+	["full-access"] = { "⏵⏵ full access", "EmakiccModeBypass" },
 	dontAsk = { "don't ask", "EmakiccModeDontAsk" },
 }
 
 local PROVIDERS = {
 	claude = { "✻", "EmakiccClaude" },
 	antigravity = { "✦", "EmakiccAntigravity" },
+	codex = { "◈", "EmakiccCodex" },
 }
 
 local EFFORTS = { xhigh = "XHigh" }
@@ -104,9 +106,10 @@ end
 
 -- カラースキームを読み込むと消えるので、読み込むたびに呼ぶ
 function M.define_highlights()
-	-- Claude と Google Antigravity の印の色
+	-- Claude・Google Antigravity・Codex の印の色
 	vim.api.nvim_set_hl(0, "EmakiccClaude", { fg = "#d97757", default = true })
 	vim.api.nvim_set_hl(0, "EmakiccAntigravity", { fg = "#4285f4", default = true })
+	vim.api.nvim_set_hl(0, "EmakiccCodex", { fg = "#10a37f", default = true })
 	vim.api.nvim_set_hl(0, "EmakiccEffort", { link = "Comment", default = true })
 	vim.api.nvim_set_hl(0, "EmakiccModeDefault", { link = "Comment", default = true })
 	vim.api.nvim_set_hl(0, "EmakiccModeAcceptEdits", { link = "DiagnosticHint", default = true })

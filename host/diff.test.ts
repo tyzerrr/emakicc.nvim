@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyPatch, diffFromTexts, diffView, fileEdit } from "./diff";
+import { applyPatch, diffFromTexts, diffFromUnified, diffView, fileEdit } from "./diff";
 
 // 本物の Claude Code が Edit の結果に付けてくるもの(stream-json の tool_use_result)
 const EDIT_RESULT = {
@@ -145,5 +145,34 @@ describe("前後の全文から差分を作る(diffFromTexts)", () => {
     expect(edit.before).toBe("a\n");
     expect(edit.after).toBe("a");
     expect(edit.hunks).toEqual([{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+a", "\\ No newline at end of file"] }]);
+  });
+});
+
+describe("unified diff 文字列から差分を作る(diffFromUnified)", () => {
+  test("複数ハンクの unified diff を Hunk[] へ変換する", () => {
+    const patch = [
+      "--- a/src/app.ts",
+      "+++ b/src/app.ts",
+      "@@ -1,3 +1,3 @@",
+      " line1",
+      "-line2",
+      "+LINE2",
+      " line3",
+      "@@ -10 +10,2 @@",
+      " tail",
+      "+added",
+    ].join("\n");
+    expect(diffFromUnified("src/app.ts", patch)).toEqual({
+      path: "src/app.ts",
+      hunks: [
+        { oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines: [" line1", "-line2", "+LINE2", " line3"] },
+        { oldStart: 10, oldLines: 1, newStart: 10, newLines: 2, lines: [" tail", "+added"] },
+      ],
+    });
+  });
+
+  test("ハンクのない文字列や空文字は null を返す", () => {
+    expect(diffFromUnified("a.ts", "")).toBeNull();
+    expect(diffFromUnified("a.ts", "just text")).toBeNull();
   });
 });

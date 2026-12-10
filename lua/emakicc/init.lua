@@ -909,7 +909,7 @@ function M.cycle_mode(mode)
 end
 
 function M.available_providers()
-	return { "claude", "antigravity" }
+	return { "claude", "antigravity", "codex" }
 end
 
 function M.available_modes()

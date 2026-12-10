@@ -1,14 +1,25 @@
--- マルチプロバイダ対応と Google Antigravity (ACP) プロバイダ
+-- マルチプロバイダ対応と Google Antigravity (ACP) / Codex プロバイダ
 local T = require("e2e")
 local emakicc = require("emakicc")
 
 local FAKE_ACP = vim.env.EMAKICC_E2E_ROOT .. "/e2e/fake-acp.ts"
+local FAKE_CODEX = vim.env.EMAKICC_E2E_ROOT .. "/e2e/fake-codex.ts"
 
 local function open_antigravity(extra)
 	local opts = vim.tbl_deep_extend("force", {
 		provider = "antigravity",
 		providers = {
 			antigravity = { cmd = FAKE_ACP, args = {} },
+		},
+	}, extra or {})
+	T.open(opts)
+end
+
+local function open_codex(extra)
+	local opts = vim.tbl_deep_extend("force", {
+		provider = "codex",
+		providers = {
+			codex = { cmd = FAKE_CODEX, args = {} },
 		},
 	}, extra or {})
 	T.open(opts)
@@ -145,5 +156,56 @@ T.describe("複数プロバイダの混在タブ", function()
 		T.wait(function()
 			return vim.deep_equal(T.texts(), { "クロードへの質問", "こたえ: クロードへの質問" })
 		end, "Claude タブの会話表示")
+	end)
+
+	T.it("Codex プロバイダで会話・モード循環・/model・/effort・権限確認・3プロバイダ混在タブが動く", function()
+		open_codex({
+			providers = {
+				antigravity = { cmd = FAKE_ACP, args = {} },
+				codex = { cmd = FAKE_CODEX, args = {} },
+			},
+		})
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "default  ◈ GPT-6-Luna High ")
+		end, "Codex の初期状態")
+		T.eq("EmakiccCodex", T.winbar_group("◈"), "Codex の印の色")
+		T.eq(0x10a37f, vim.api.nvim_get_hl(0, { name = "EmakiccCodex", link = false }).fg)
+		T.eq({ "default", "auto", "plan", "full-access" }, emakicc.available_modes(), "Codex モード補完")
+
+		T.keys("<S-Tab>")
+		T.wait(function()
+			return T.winbar_rendered().text:find("⏵⏵ auto", 1, true) ~= nil
+		end, "auto へ切替")
+
+		vim.cmd("EmakiccMode full-access")
+		T.wait(function()
+			return T.winbar_rendered().text:find("⏵⏵ full access", 1, true) ~= nil
+		end, "full-access へ切替")
+
+		T.ask("/model gpt-5.6-luna")
+		T.wait(function()
+			return vim.endswith(T.winbar_rendered().text, "◈ GPT-5.6-Luna Medium ")
+		end, "Codex モデルと effort 更新")
+
+		T.ask("こんにちは")
+		T.eq("codexこたえ: こんにちは", T.texts()[#T.texts()])
+
+		-- 許可確認
+		emakicc.prompt("scenario:permission")
+		T.wait(function()
+			return T.winbar_rendered().text:find("許可待ち", 1, true) ~= nil
+		end, "Codex 許可待ち")
+		T.normal()
+		T.keys("y")
+		T.idle()
+		T.eq("許可結果: accept", T.texts()[#T.texts()])
+
+		-- 同じ Neovim に Claude と Antigravity のタブも追加して混在表示を確かめる
+		vim.cmd("EmakiccNew claude")
+		vim.cmd("EmakiccNew antigravity")
+		T.wait(function()
+			local bar = T.winbar_rendered().text
+			return bar:find("◈1", 1, true) ~= nil and bar:find("✻2", 1, true) ~= nil and bar:find("✦3", 1, true) ~= nil
+		end, "3プロバイダの混在タブ印")
 	end)
 end)
