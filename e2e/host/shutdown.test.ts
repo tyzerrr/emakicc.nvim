@@ -72,8 +72,8 @@ describe("起動の失敗", () => {
     expect(await h.stop()).toEqual({ ...CLEAN, code: 1 });
   });
 
-  test("動いている途中で Chrome が落ちたら、理由を知らせて、何も残さず終了する", async () => {
-    const h = await startHost();
+  test("動いている途中で Chrome が落ちて再接続できないときは、理由を知らせて、何も残さず終了する", async () => {
+    const h = await startHost({ env: { EMAKICC_MAX_RECONNECTS: "0" } });
     await h.open();
     const tab = await h.tab();
     await h.ask(tab, "こんにちは");
@@ -87,8 +87,8 @@ describe("起動の失敗", () => {
     expect(await h.stop()).toEqual({ ...CLEAN, code: 1 });
   });
 
-  test("Chrome の本体だけが落ちて補助のプロセスが残っても、止めてから終了する", async () => {
-    const h = await startHost();
+  test("Chrome の本体だけが落ちて補助のプロセスが残っていても、再接続不可なら止めてから終了する", async () => {
+    const h = await startHost({ env: { EMAKICC_MAX_RECONNECTS: "0" } });
     await h.open();
     freezeHelper(h);
     const chrome = h.messages.find((m) => m.type === "chrome");

@@ -85,12 +85,50 @@ host.onNotify = (message) => {
   else send({ type: "page", ...message });
 };
 host.onSpawn = (pid, profile) => send({ type: "chrome", pid, profile });
-// Chromeがなければ何も描けない。壊れた画面を残さないよう、理由を知らせて終了する(Neovim側が会話画面を閉じる)。
+// Chromeがなければ何も描けない。自動再接続でも復旧できなかったときだけ、理由を知らせて終了する(Neovim側が会話画面を閉じる)。
 function fatal(message: string) {
   send({ type: "fatal", message });
   shutdown(1);
 }
 host.onExit = (reason) => fatal(`${reason}。もう一度開いてください。`);
+// ページ再読込や Chrome 再起動で画面が作り直されたとき、配色と全タブの会話をそのまま復元する
+host.onRestore = async (evalRaw) => {
+  await evalRaw("window.emakicc && emakicc.ready", true);
+  if (currentTheme) {
+    await evalRaw(`window.emakicc?.theme?.(${JSON.stringify(currentTheme)})`).catch(() => {});
+    await evalRaw("window.emakicc?.painted?.()", true).catch(() => {});
+  }
+  for (const s of sessions.values()) {
+    if (s.closed) continue;
+    const c = s.conversation;
+    // 復元中に届いた新しい差分を取りこぼさないよう、送る前のスナップショットを取ってから dirty を空にする
+    const items = [...c.items];
+    const tasks = c.tasks;
+    const tasksVersion = c.tasksVersion;
+    const busy = c.busy;
+    const activity = c.activity;
+    s.dirty.clear();
+    s.shown = items.length;
+    s.lastTasks = tasksVersion;
+    s.lastBusy = busy;
+    s.lastActivity = activity;
+    const tab = JSON.stringify(s.tab);
+    const calls = items.map((item, i) => `emakicc.set(${tab}, ${i}, ${JSON.stringify(item)})`);
+    if (tasks.length) calls.push(`emakicc.tasks(${tab}, ${JSON.stringify(tasks)})`);
+    calls.push(`emakicc.status(${tab}, ${JSON.stringify({ busy, activity })})`);
+    if (calls.length) await evalRaw(calls.join(";") + ";0");
+    // ページ復元と Neovim への応答状態通知は別に管理し、再接続中に届いた turn_end の通知を落とさない
+    if (s.reportedBusy !== busy) {
+      s.reportedBusy = busy;
+      send({ type: "state", tab: s.tab, busy, sessionId: c.sessionId, model: c.model });
+    }
+  }
+  if (active && sessions.has(active)) {
+    await evalRaw(`emakicc.show(${JSON.stringify(active)})`);
+  }
+  // 作り直したページは拡大ビューアが閉じた状態で始まるため、Neovim 側の状態も揃える
+  send({ type: "page", event: "viewer", open: false });
+};
 
 // 想定していない失敗でホストが黙って落ちると、会話画面が固まったまま理由が分からない。知らせて動き続ける。
 process.on("uncaughtException", (e) => send({ type: "error", message: String(e?.stack ?? e) }));
@@ -107,6 +145,8 @@ type Session = {
   dirty: Set<number>;
   flushing: boolean;
   lastBusy: boolean;
+  // Neovim に最後に通知した busy 状態(ページ側の復元状態 lastBusy と分けて管理する)
+  reportedBusy: boolean;
   lastActivity: string | null;
   // Neovimに知らせた、答え待ちの確認(要求IDを連ねたもの)
   lastPermissions: string;
@@ -123,6 +163,7 @@ type Session = {
 };
 const sessions = new Map<string, Session>();
 let chat: ChatConfig | null = null;
+let currentTheme: unknown = null;
 let openedResolve: (() => void) | null = null;
 const opened = new Promise<void>((r) => { openedResolve = r; });
 let active: string | null = null;
@@ -133,7 +174,7 @@ async function flush(s: Session) {
   if (s.flushing) return;
   s.flushing = true;
   const c = s.conversation;
-  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.lastActivity !== c.activity || s.lastPermissions !== pendingPermissions(c).join() || s.lastTasks !== c.tasksVersion || s.shown > c.items.length)) {
+  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.reportedBusy !== c.busy || s.lastActivity !== c.activity || s.lastPermissions !== pendingPermissions(c).join() || s.lastTasks !== c.tasksVersion || s.shown > c.items.length)) {
     // 取り戻した質問は、送る前に会話から外れていることがある
     const indexes = [...s.dirty].filter((i) => i < c.items.length).sort((a, b) => a - b);
     s.dirty.clear();
@@ -153,11 +194,13 @@ async function flush(s: Session) {
       calls.push(`emakicc.tasks(${tab}, ${JSON.stringify(c.tasks)})`);
     }
     if (s.lastBusy !== c.busy || s.lastActivity !== c.activity) {
-      const busyChanged = s.lastBusy !== c.busy;
       s.lastBusy = c.busy;
       s.lastActivity = c.activity;
       calls.push(`emakicc.status(${tab}, ${JSON.stringify({ busy: s.lastBusy, activity: s.lastActivity })})`);
-      if (busyChanged) send({ type: "state", tab: s.tab, busy: s.lastBusy, sessionId: c.sessionId, model: c.model });
+    }
+    if (s.reportedBusy !== c.busy) {
+      s.reportedBusy = c.busy;
+      send({ type: "state", tab: s.tab, busy: s.reportedBusy, sessionId: c.sessionId, model: c.model });
     }
     const waiting = pendingPermissions(c);
     if (s.lastPermissions !== waiting.join()) {
@@ -168,7 +211,9 @@ async function flush(s: Session) {
         tool: first ? (c.items[first.item] as any).tool : undefined, summary: waiting.length ? permissionSummary(c, waiting[0]) : undefined,
       });
     }
-    await host.eval(calls.join(";") + ";0").catch((e) => send({ type: "error", message: String(e) }));
+    if (calls.length) {
+      await host.eval(calls.join(";") + ";0", false, { retryOnDisconnect: true, skipAfterReload: true }).catch((e) => send({ type: "error", message: String(e) }));
+    }
     if (update) update.evalAt = now();
   }
   s.flushing = false;
@@ -208,7 +253,7 @@ function newSession(msg: { tab: string; provider?: ProviderId; sessionId?: strin
   const conversation = (msg.loadFrom && provider.loadConversation(chat, msg.loadFrom)) || create();
   const s: Session = {
     tab: msg.tab, provider: provider.id, conversation, agent: null as any,
-    dirty: new Set(), flushing: false, lastBusy: false, lastActivity: null, lastPermissions: "",
+    dirty: new Set(), flushing: false, lastBusy: false, reportedBusy: false, lastActivity: null, lastPermissions: "",
     lastTasks: 0, shown: 0, lastStatus: "", pendingVisual: false, turn: null, closed: false,
   };
   s.agent = provider.createSession(chat, msg, conversation, {
@@ -252,7 +297,7 @@ setInterval(() => { const s = active ? sessions.get(active) : undefined; if (s) 
 async function selectSession(tab: string) {
   if (!sessions.has(tab)) return;
   active = tab;
-  await host.eval(`emakicc.show(${JSON.stringify(tab)})`).catch(() => {});
+  await host.eval(`emakicc.show(${JSON.stringify(tab)})`, false, { retryOnDisconnect: true }).catch(() => {});
 }
 
 async function openSession(msg: any) {
@@ -270,7 +315,7 @@ async function closeSession(tab: string) {
   s.agent.stop();
   sessions.delete(tab);
   if (active === tab) active = null;
-  await host.eval(`emakicc.drop(${JSON.stringify(tab)})`).catch(() => {});
+  await host.eval(`emakicc.drop(${JSON.stringify(tab)})`, false, { retryOnDisconnect: true }).catch(() => {});
 }
 
 // 許可の確認に答える。id を省くと、いちばん古い答え待ちの確認に答える(キー操作はこちら)。
@@ -284,7 +329,10 @@ function answerPermission(s: Session | undefined, id: string | undefined, decisi
 }
 
 // 配色を受け付けないページ(計測用のダミー画面など)でも止まらないようにする
-const setTheme = (theme: unknown) => host.eval(`window.emakicc?.theme?.(${JSON.stringify(theme)})`).catch((e) => send({ type: "error", message: String(e) }));
+const setTheme = (theme: unknown) => {
+  currentTheme = theme;
+  return host.eval(`window.emakicc?.theme?.(${JSON.stringify(theme)})`, false, { retryOnDisconnect: true }).catch((e) => send({ type: "error", message: String(e) }));
+};
 
 const target = (msg: any) => sessions.get(msg.tab ?? active ?? DEFAULT_TAB);
 
@@ -407,8 +455,13 @@ async function handle(msg: any) {
       answerPermission(target(msg), msg.id, msg.decision);
       break;
     case "refresh":
-      // 会話画面を表示し直したとき、画面が変わっていなくても最新のコマを送り直す
+      // 会話画面を表示し直したとき、画面が変わっていなくても最新のコマを送り直す。接続確認も兼ねる。
       if (lastFrame && !awaitingAck) emit(lastFrame);
+      host.checkHealth().catch(() => {});
+      break;
+    case "wakeup":
+      // スリープ復帰や端末のフォーカス復帰時は、直近の受信時刻にかかわらず必ず応答を確かめる
+      await host.checkHealth({ forcePing: true });
       break;
     case "metrics":
       send({ type: "result", id: msg.id, value: await metrics() });
