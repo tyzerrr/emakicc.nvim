@@ -37,7 +37,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - A terminal that supports the kitty graphics protocol with Unicode placeholders. Only Ghostty and Rex are supported and checked. Other terminals may work if they implement the protocol, but they are neither tested nor supported, and there is no plan to change that.
 - [Bun](https://bun.sh)
 - Google Chrome. The default path is the macOS one; set `EMAKICC_CHROME` to use another binary.
-- The [Claude Code](https://claude.com/claude-code) CLI (`claude`) or Google Antigravity CLI (`agy`), logged in
+- The [Claude Code](https://claude.com/claude-code) CLI (`claude`), Google Antigravity CLI (`agy`), or OpenAI Codex CLI (`codex`), logged in
 - Inside tmux: tmux 3.3 or later, set up as in "Inside tmux"
 
 ### Inside tmux
@@ -114,7 +114,7 @@ To try it without touching your config, clone the repository and run `make demo`
 |---|---|---|
 | `toggle()` | `:EmakiccToggle` | Show or hide the pane. A hidden conversation keeps running. |
 | `toggle_fullscreen()` | `:EmakiccFullscreen` | Switch between fullscreen mode (filling the whole terminal) and the split pane. Opens in fullscreen when closed. |
-| `new_session(provider?)` | `:EmakiccNew [provider]` | Start a new conversation in a new tab. Pass `claude` or `antigravity` to open that provider. |
+| `new_session(provider?)` | `:EmakiccNew [provider]` | Start a new conversation in a new tab. Pass `claude`, `antigravity`, or `codex` to open that provider. |
 | `resume_session()` | `:EmakiccResume` | Pick a past conversation in this directory and continue it. |
 | `fork_session()` | `:EmakiccFork` | Start a new conversation that keeps the context of the current one. The original stays as it is. |
 | `next_tab()` / `prev_tab()` | `:EmakiccNext` / `:EmakiccPrev` | Switch tabs. |
@@ -303,8 +303,8 @@ require("emakicc").setup({
   wheel_zoom = 0.03,        -- zoom change per Ctrl+scroll event (about 3%)
   viewer_fullwidth = true,  -- widen the pane while the zoom viewer is open
   pinch_zoom = nil,         -- zoom the viewer with a trackpad pinch; on by default on macOS, needs the Input Monitoring permission (see "Pinch to zoom")
-  provider = "claude",      -- default provider ("claude" or "antigravity")
-  providers = nil,          -- per-provider settings (e.g. { antigravity = { cmd = "agy", args = { "acp" }, model = "gemini-4-neon", effort = "high", mode = "default" } })
+  provider = "claude",      -- default provider ("claude", "antigravity", or "codex")
+  providers = nil,          -- per-provider settings (e.g. { antigravity = { cmd = "agy", args = { "acp" }, model = "gemini-4-neon", effort = "high", mode = "default" }, codex = { cmd = "codex", model = "gpt-6-luna", effort = "high", mode = "default" } })
   append_system_prompt = nil, -- extra instruction for the agent; defaults to asking for mermaid diagrams
   model = nil,              -- model passed as --model, an alias ("opus") or a full ID ("claude-opus-5-5"); nil follows your Claude Code settings
   effort = nil,             -- effort level passed as --effort ("low" ... "max"); nil follows your settings and the model default
@@ -337,6 +337,7 @@ The bar above the prompt uses these groups. Link or set them to change the color
 |---|---|---|
 | ✻ | `EmakiccClaude` | `#d97757` |
 | ✦ | `EmakiccAntigravity` | `#4285f4` |
+| ◈ | `EmakiccCodex` | `#10a37f` |
 | Effort | `EmakiccEffort` | `Comment` |
 | Mode | `EmakiccModeDefault`, `EmakiccModeAuto`, `EmakiccModeAcceptEdits`, `EmakiccModePlan`, `EmakiccModeBypass`, `EmakiccModeDontAsk` | `Comment`, `DiagnosticWarn`, `DiagnosticHint`, `DiagnosticInfo`, `DiagnosticError`, `DiagnosticError` |
 

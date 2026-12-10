@@ -145,6 +145,7 @@ end
 local PROVIDER_ICONS = {
 	claude = "✻",
 	antigravity = "✦",
+	codex = "◈",
 }
 
 function M.label(state)

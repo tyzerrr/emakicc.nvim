@@ -419,7 +419,7 @@ function renderPermission(tabId: string, el: HTMLElement, item: Extract<Item, { 
     const t = document.createElement("div");
     t.className = "path";
     t.textContent = detail.title;
-    markRef(t, { path: detail.title });
+    if (detail.path) markRef(t, { path: detail.path });
     box.appendChild(t);
   }
   for (const row of detail.rows) {

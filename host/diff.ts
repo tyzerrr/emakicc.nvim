@@ -147,6 +147,45 @@ export function diffFromTexts(path: string, before: string | null | undefined, a
   return { path, before: prev, after, hunks };
 }
 
+// unified diff 文字列(Codex の fileChange 等)から Hunk[] を組み立てる
+export function diffFromUnified(path: string, unified: string): FileEdit | null {
+  if (!unified) return null;
+  const hunks: Hunk[] = [];
+  let cur: Hunk | null = null;
+  for (const rawLine of unified.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const m = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (m) {
+      cur = {
+        oldStart: Number(m[1]),
+        oldLines: m[2] !== undefined ? Number(m[2]) : 1,
+        newStart: Number(m[3]),
+        newLines: m[4] !== undefined ? Number(m[4]) : 1,
+        lines: [],
+      };
+      hunks.push(cur);
+      continue;
+    }
+    if (!cur) continue;
+    if (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ") || isMarker(line)) {
+      cur.lines.push(line);
+    }
+  }
+  const nonEmpty = hunks.filter((h) => h.lines.length > 0);
+  return nonEmpty.length > 0 ? { path, hunks: nonEmpty } : null;
+}
+
+// 前後の全文がない編集(Codex の fileChange 等)を Neovim で開けるよう、Hunk[] を unified diff 文字列へ戻す
+export function formatUnifiedPatch(edit: FileEdit): string {
+  if (edit.hunks.length === 0) return "";
+  const out = [`--- a/${edit.path}`, `+++ b/${edit.path}`];
+  for (const h of edit.hunks) {
+    out.push(`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`);
+    for (const l of h.lines) out.push(l);
+  }
+  return out.join("\n") + "\n";
+}
+
 // 会話の流れを埋めないよう、行は max 行までにする(足した・消した行数は全体で数える)
 export function diffView(hunks: Hunk[], max: number): DiffView {
   const rows: DiffRow[] = [];
