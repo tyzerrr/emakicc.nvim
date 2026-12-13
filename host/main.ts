@@ -275,6 +275,9 @@ function newSession(msg: { tab: string; provider?: ProviderId; sessionId?: strin
       const key = JSON.stringify(out);
       if (key !== s.lastStatus) { s.lastStatus = key; send(out); }
     },
+    onMcpAuthCompleted: (info) => {
+      if (!s.closed) send({ type: "mcp.auth_completed", tab: s.tab, ...info });
+    },
     onError: (message) => {
       if (!s.closed) send({ type: "error", message });
     },
@@ -438,6 +441,65 @@ async function handle(msg: any) {
         }
       }
       send({ type: "result", id: msg.id, value, ...(error ? { error } : {}) });
+      break;
+    }
+    case "mcp.list": {
+      await opened;
+      const s = target(msg);
+      if (!s) {
+        send({ type: "result", id: msg.id, value: null, error: "アクティブな会話がありません" });
+        break;
+      }
+      if (!s.agent.listMcpServers) {
+        send({ type: "result", id: msg.id, value: null, error: `${s.provider} プロバイダは /mcp に対応していません` });
+        break;
+      }
+      try {
+        const value = await s.agent.listMcpServers();
+        send({ type: "result", id: msg.id, value });
+      } catch (e: any) {
+        send({ type: "result", id: msg.id, value: null, error: String(e?.message ?? e) });
+      }
+      break;
+    }
+    case "mcp.auth": {
+      await opened;
+      const s = target(msg);
+      const name = typeof msg.name === "string" ? msg.name : "";
+      if (!s || !name) {
+        send({ type: "result", id: msg.id, value: null, error: "対象の MCP サーバーが指定されていません" });
+        break;
+      }
+      if (!s.agent.authenticateMcpServer) {
+        send({ type: "result", id: msg.id, value: null, error: `${s.provider} プロバイダは MCP 認証に対応していません` });
+        break;
+      }
+      try {
+        const value = await s.agent.authenticateMcpServer(name);
+        send({ type: "result", id: msg.id, value });
+      } catch (e: any) {
+        send({ type: "result", id: msg.id, value: null, error: String(e?.message ?? e) });
+      }
+      break;
+    }
+    case "mcp.reconnect": {
+      await opened;
+      const s = target(msg);
+      const name = typeof msg.name === "string" ? msg.name : "";
+      if (!s || !name) {
+        send({ type: "result", id: msg.id, value: false, error: "対象の MCP サーバーが指定されていません" });
+        break;
+      }
+      if (!s.agent.reconnectMcpServer) {
+        send({ type: "result", id: msg.id, value: false });
+        break;
+      }
+      try {
+        await s.agent.reconnectMcpServer(name);
+        send({ type: "result", id: msg.id, value: true });
+      } catch (e: any) {
+        send({ type: "result", id: msg.id, value: false, error: String(e?.message ?? e) });
+      }
       break;
     }
     case "prompt": {

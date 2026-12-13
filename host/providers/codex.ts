@@ -6,7 +6,8 @@ import { diffFromTexts, diffFromUnified, type FileEdit } from "../diff";
 import { extractSearchLines, formatConversationPreview } from "../preview";
 import type {
   AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig,
-  EffortChoice, ModeChoice, ProviderId, SessionSpec, SessionSummary,
+  EffortChoice, McpAuthResult, McpServerInfo, McpServerStatusKind, McpStatusResult,
+  ModeChoice, ProviderId, SessionSpec, SessionSummary,
 } from "../provider";
 import { AcpTransport } from "./acp";
 
@@ -245,6 +246,32 @@ export type FileChangeTarget = {
 };
 
 // Codex app-server の通知をプロバイダ非依存の AgentEvent 列へ変換する
+export function normalizeCodexMcpServer(raw: any): McpServerInfo {
+  const runtime = typeof raw?.runtimeStatus === "string" ? raw.runtimeStatus : "";
+  const auth = typeof raw?.authStatus === "string" ? raw.authStatus : "";
+  let status: McpServerStatusKind = "unknown";
+  if (runtime === "authenticationRequired") status = "needs-auth";
+  else if (runtime === "connected") status = "connected";
+  else if (runtime === "starting") status = "pending";
+  else if (runtime === "disabled") status = "disabled";
+  else if (runtime === "failed") status = "failed";
+  else if (auth === "notLoggedIn") status = "needs-auth";
+  else if (auth === "oAuth" || auth === "bearerToken") status = "connected";
+
+  const url = typeof raw?.httpOrigin === "string" && raw.httpOrigin ? raw.httpOrigin : undefined;
+  const toolsCount = raw?.tools && typeof raw.tools === "object" ? Object.keys(raw.tools).length : undefined;
+  const error = typeof raw?.toolsError === "string" && raw.toolsError ? raw.toolsError : undefined;
+
+  return {
+    name: String(raw?.name ?? ""),
+    status,
+    ...(auth ? { authStatus: auth } : {}),
+    ...(url ? { url, transport: "http" } : {}),
+    ...(toolsCount !== undefined ? { toolsCount } : {}),
+    ...(error ? { error } : {}),
+  };
+}
+
 export class CodexEventTranslator {
   private streamedItems = new Set<string>();
   private seenTools = new Set<string>();
@@ -769,6 +796,15 @@ class CodexAgentSession implements AgentSession {
       return;
     }
 
+    if (method === "mcpServer/oauthLogin/completed" && typeof params?.name === "string") {
+      this.callbacks.onMcpAuthCompleted?.({
+        name: params.name,
+        success: params.success === true,
+        ...(typeof params.error === "string" && params.error ? { error: params.error } : {}),
+      });
+      return;
+    }
+
     if (method === "error" && params?.willRetry === false && typeof params?.error?.message === "string") {
       this.callbacks.onError(params.error.message);
       return;
@@ -1053,6 +1089,54 @@ class CodexAgentSession implements AgentSession {
 
   refreshStatus() {
     this.emitStatus();
+  }
+
+  private async ensureReady() {
+    this.start();
+    if (this.readyPromise) await this.readyPromise;
+    if (this.closed) throw new Error("セッションは終了しています");
+    if (this.initError) throw new Error(this.initError);
+  }
+
+  async listMcpServers(): Promise<McpStatusResult> {
+    await this.ensureReady();
+    const all: any[] = [];
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    for (let page = 0; page < 10; page++) {
+      const res = await this.transport.request("mcpServerStatus/list", {
+        detail: "toolsAndAuthOnly",
+        ...(this.threadId ? { threadId: this.threadId } : {}),
+        ...(cursor ? { cursor } : {}),
+      }, this.timeouts.initTimeoutMs);
+      if (Array.isArray(res?.data)) all.push(...res.data);
+      const next = typeof res?.nextCursor === "string" && res.nextCursor ? res.nextCursor : undefined;
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      cursor = next;
+    }
+    const servers = all
+      .filter((s: any) => typeof s?.name === "string" && s.name)
+      .map(normalizeCodexMcpServer);
+    return { servers, pending: false };
+  }
+
+  async authenticateMcpServer(name: string): Promise<McpAuthResult> {
+    await this.ensureReady();
+    const res = await this.transport.request("mcpServer/oauth/login", {
+      name,
+      ...(this.threadId ? { threadId: this.threadId } : {}),
+    }, this.timeouts.initTimeoutMs);
+    return {
+      authUrl: typeof res?.authorizationUrl === "string" && res.authorizationUrl ? res.authorizationUrl : undefined,
+      requiresUserAction: true,
+      callbackExpected: true,
+    };
+  }
+
+  async reconnectMcpServer(_name: string): Promise<void> {
+    await this.ensureReady();
+    await this.transport.request("config/mcpServer/reload", undefined, this.timeouts.initTimeoutMs);
   }
 
   stop() {

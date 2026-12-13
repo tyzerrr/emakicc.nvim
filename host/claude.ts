@@ -53,14 +53,29 @@ export class ClaudeSession {
   // initialize の答え(使えるスラッシュコマンドなど)
   onInitialize: (response: any) => void = () => {};
   private initializeId: string | undefined;
+  private initWaiters: { resolve: () => void; reject: (err: Error) => void }[] = [];
+  private initialized = false;
+  private pendingControls = new Map<string, { resolve: (res: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   // 会話の途中で選んだモード。落ちて起動し直すと起動時のモードに戻るので、送り直すために覚えておく。
   // 起動の引数を変えないのは、bypassPermissions を許して起動したことを失わないため。
   private mode: string | undefined;
 
   constructor(private opts: ClaudeOptions) {}
 
+  private rejectPending(message: string) {
+    const err = new Error(message);
+    this.initialized = false;
+    for (const w of this.initWaiters.splice(0)) w.reject(err);
+    for (const [id, p] of this.pendingControls) {
+      clearTimeout(p.timer);
+      this.pendingControls.delete(id);
+      p.reject(err);
+    }
+  }
+
   private ensure(): ChildProcess {
     if (this.proc) return this.proc;
+    this.initialized = false;
     const bin = this.opts.bin ?? "claude";
     const proc = spawn(bin, buildArgs(restartOptions(this.opts, this.established)), {
       cwd: this.opts.cwd, stdio: ["pipe", "pipe", "pipe"],
@@ -70,7 +85,10 @@ export class ClaudeSession {
     let stderr = "";
     // 実行ファイルが無いときは exit ではなく error が届く。受け取らないとホストごと落ちる。
     proc.once("error", (e) => {
-      if (this.proc === proc) this.proc = null;
+      if (this.proc === proc) {
+        this.proc = null;
+        this.rejectPending(`${bin} を起動できません: ${e.message}`);
+      }
       this.onExit(null, `${bin} を起動できません: ${e.message}`);
     });
     // 終了したプロセスへ書き込んだときの失敗は、終了の知らせ(exit)のほうで扱う
@@ -89,13 +107,34 @@ export class ClaudeSession {
         try { event = JSON.parse(line); } catch { continue; /* JSONでない行(警告など)は会話に関係しない */ }
         if ((event.type === "assistant" || event.type === "result") && typeof event.session_id === "string") this.established = event.session_id;
         if (event.type === "control_response" && event.response?.request_id === this.initializeId) {
+          this.initialized = true;
+          for (const w of this.initWaiters.splice(0)) w.resolve();
           this.onInitialize(event.response?.response);
           continue;
+        }
+        if (event.type === "control_response" && typeof event.response?.request_id === "string") {
+          const pending = this.pendingControls.get(event.response.request_id);
+          if (pending) {
+            this.pendingControls.delete(event.response.request_id);
+            clearTimeout(pending.timer);
+            if (event.response.subtype === "error") {
+              pending.reject(new Error(String(event.response.error ?? "control_request failed")));
+            } else {
+              pending.resolve(event.response.response);
+            }
+            continue;
+          }
         }
         this.onEvent(event);
       }
     });
-    proc.on("exit", (code) => { if (this.proc === proc) this.proc = null; this.onExit(code, stderr); });
+    proc.on("exit", (code) => {
+      if (this.proc === proc) {
+        this.proc = null;
+        this.rejectPending(stderr.trim() || `claude が終了しました (code ${code})`);
+      }
+      this.onExit(code, stderr);
+    });
     this.proc = proc;
     // コマンドの一覧は、TUI と違って聞かないと届かない。最初の質問より前に補完で使いたいので、起動したらすぐ聞く。
     this.initializeId = `emakicc-${++this.requestSeq}`;
@@ -109,6 +148,39 @@ export class ClaudeSession {
 
   start() {
     this.ensure();
+  }
+
+  private waitInitialized(timeoutMs: number): Promise<void> {
+    this.ensure();
+    if (this.initialized) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve: () => { clearTimeout(timer); resolve(); },
+        reject: (err: Error) => { clearTimeout(timer); reject(err); },
+      };
+      const timer = setTimeout(() => {
+        const idx = this.initWaiters.indexOf(waiter);
+        if (idx >= 0) this.initWaiters.splice(idx, 1);
+        reject(new Error("Claude Code の初期化がタイムアウトしました"));
+      }, timeoutMs);
+      this.initWaiters.push(waiter);
+    });
+  }
+
+  // Claude Code に control_request を送り、対応する control_response を待つ
+  async controlRequest(request: Record<string, unknown>, timeoutMs = 15000): Promise<any> {
+    const deadline = Date.now() + timeoutMs;
+    await this.waitInitialized(Math.max(1000, timeoutMs));
+    const remaining = Math.max(500, deadline - Date.now());
+    const id = `emakicc-${++this.requestSeq}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingControls.delete(id);
+        reject(new Error(`Claude control_request (${String(request.subtype ?? "unknown")}) がタイムアウトしました`));
+      }, remaining);
+      this.pendingControls.set(id, { resolve, reject, timer });
+      this.write({ type: "control_request", request_id: id, request });
+    });
   }
 
   private write(msg: any) {
@@ -142,6 +214,7 @@ export class ClaudeSession {
   }
 
   stop() {
+    this.rejectPending("Claude Code を終了しました");
     this.proc?.kill();
     this.proc = null;
   }

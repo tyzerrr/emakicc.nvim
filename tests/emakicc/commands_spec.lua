@@ -4,6 +4,7 @@ describe("commands.parse", function()
 	it("emakicc が自分で実行するコマンドを、名前と引数に分ける", function()
 		assert.are.same({ name = "resume", arg = "" }, commands.parse("/resume"))
 		assert.are.same({ name = "resume", arg = "図の 話" }, commands.parse("/resume  図の 話 "))
+		assert.are.same({ name = "mcp", arg = "" }, commands.parse("/mcp"))
 	end)
 
 	it("Claude Code に送るもの(ほかのコマンドや、ふつうの質問)は扱わない", function()
@@ -25,13 +26,13 @@ describe("commands.with_local", function()
 			return c.name
 		end, commands.with_local(from_claude))
 
-		assert.are.same({ "compact", "clear", "resume" }, names)
+		assert.are.same({ "compact", "clear", "resume", "mcp" }, names)
 	end)
 
 	it("同じ名前を Claude Code が知らせてきても、2つは出さない(実行するのは emakicc のほう)", function()
 		local list = commands.with_local({ { name = "resume", description = "from claude", argumentHint = "", aliases = {} } })
 
-		assert.are.equal(1, #list)
+		assert.are.equal(2, #list)
 		assert.are_not.equal("from claude", list[1].description)
 	end)
 

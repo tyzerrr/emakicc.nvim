@@ -5,6 +5,7 @@ local M = {}
 
 local LOCAL = {
 	{ name = "resume", description = "過去の会話を選んで再開する", argumentHint = "[ID・題名・履歴のキーワード]", aliases = {} },
+	{ name = "mcp", description = "MCP サーバーの一覧と認証ステータスを表示・認証する", argumentHint = "", aliases = {} },
 }
 
 -- 入力欄の文が emakicc の実行するコマンドなら { name = 名前, arg = 引数 } を返す
