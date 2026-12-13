@@ -14,6 +14,7 @@ local commands = require("emakicc.commands")
 local history = require("emakicc.history")
 local picker = require("emakicc.picker")
 local mcp_picker = require("emakicc.mcp_picker")
+local image = require("emakicc.image")
 
 local M = {}
 
@@ -882,15 +883,36 @@ function M.metrics(cb)
 	send({ type = "metrics", id = state.eval_id })
 end
 
-function M.prompt(text)
-	text = vim.trim(text)
+function M.prompt(text, opts)
+	opts = opts or {}
+	text = vim.trim(tostring(text or ""))
 	local tab = state and tabs.active(state.tabs)
-	if not tab or text == "" then
+	if not tab then
 		return
 	end
-	record_prompt(text)
+	local clean_text, tag_images, used_ids = image.resolve_prompt(text, state.pending_images)
+	local images = {}
+	local seen = {}
+	for _, p in ipairs(opts.images or {}) do
+		if type(p) == "string" and p ~= "" and not seen[p] then
+			seen[p] = true
+			table.insert(images, p)
+		end
+	end
+	for _, p in ipairs(tag_images) do
+		if not seen[p] then
+			seen[p] = true
+			table.insert(images, p)
+		end
+	end
+	if clean_text == "" and #images == 0 then
+		return
+	end
+	if text ~= "" then
+		record_prompt(text)
+	end
 	-- Claude Code の画面なしの実行には無いコマンド。送っても何も起きないので、こちらで実行する。
-	local command = commands.parse(text)
+	local command = #images == 0 and commands.parse(clean_text) or nil
 	if command and command.name == "resume" then
 		M.resume_session({ query = command.arg, replace_unused = true })
 		return
@@ -898,12 +920,20 @@ function M.prompt(text)
 		M.mcp_servers()
 		return
 	end
+	for id in pairs(used_ids) do
+		state.pending_images[id] = nil
+	end
 	tab.prompts = (tab.prompts or 0) + 1
 	if not tab.title then
-		tab.title = tabs.title_from_prompt(text, tab.commands)
-		tab.titled_by = tab.title and text or nil
+		local title_source = clean_text ~= "" and clean_text or "[画像]"
+		tab.title = tabs.title_from_prompt(title_source, tab.commands)
+		tab.titled_by = tab.title and title_source or nil
 	end
-	send({ type = "prompt", tab = tab.id, text = text })
+	local payload = { type = "prompt", tab = tab.id, text = clean_text }
+	if #images > 0 then
+		payload.images = images
+	end
+	send(payload)
 	render_status()
 end
 
@@ -1524,6 +1554,7 @@ local function create_input_buffer()
 	map("i", "<C-@>", update_completion)
 	map("i", "<S-CR>", "<CR>")
 	map("i", "<M-CR>", "<CR>")
+	map("i", "<C-v>", function() M.paste_image() end)
 	map({ "n", "i" }, "<Up>", history_key("<Up>", -1))
 	map({ "n", "i" }, "<Down>", history_key("<Down>", 1))
 	map("n", "<C-c>", M.interrupt)
@@ -1830,6 +1861,8 @@ function M.open(opts)
 		eval_id = 0,
 		callbacks = {},
 		pending_keys = {},
+		image_seq = 0,
+		pending_images = {},
 		latencies = {},
 		frames = 0,
 		unconsumed = 0,
@@ -2248,6 +2281,30 @@ function M.add_to_input(text)
 		vim.api.nvim_win_set_cursor(state.input_win, { #lines, 0 })
 	end
 	M.focus_input()
+end
+
+-- クリップボードの画像(スクリーンショット等)を保存し、[Image #N] タグとして入力欄へ添付する
+function M.paste_image(opts)
+	opts = opts or {}
+	ensure_visible()
+	if not state or not state.input_buf then
+		return false
+	end
+	local path, err = image.save_clipboard({
+		dir = opts.dir,
+		save_clipboard = opts.save_clipboard or state.opts.save_clipboard,
+	})
+	if not path then
+		vim.notify("emakicc: " .. (err or "クリップボードに画像がありません"), vim.log.levels.WARN)
+		return false
+	end
+	state.image_seq = (state.image_seq or 0) + 1
+	local id = state.image_seq
+	state.pending_images[id] = path
+	local tag = image.format_tag(id)
+	M.add_to_input(tag .. " ")
+	vim.notify("emakicc: 画像を添付しました " .. tag, vim.log.levels.INFO)
+	return true
 end
 
 -- 選択範囲(ビジュアルモード)か、今のファイル(それ以外)を @メンション として入力欄に入れる

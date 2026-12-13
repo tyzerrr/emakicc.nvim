@@ -82,7 +82,11 @@ function appendItem(out: string[], item: Item, lastRole: "user" | "assistant" | 
     case "user": {
       if (out.length > 0) out.push("");
       out.push("## You", "");
-      pushTextLines(out, item.text);
+      if (item.images && item.images.length > 0) {
+        out.push(`[画像: ${item.images.map((img) => img.name).join(", ")}]`);
+        if (item.text) out.push("");
+      }
+      if (item.text) pushTextLines(out, item.text);
       return "user";
     }
     case "text": {

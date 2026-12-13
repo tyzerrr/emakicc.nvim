@@ -539,6 +539,41 @@ function showBusy() {
   document.getElementById("busy")!.textContent = `${label}… ${Math.floor((performance.now() - t.busySince) / 1000)}秒`;
 }
 
+function fileUrl(path: string): string {
+  const encoded = path.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+  return `file://${encoded.startsWith("/") ? encoded : "/" + encoded}`;
+}
+
+function renderUser(el: HTMLElement, item: Extract<Item, { kind: "user" }>) {
+  el.className = "item user";
+  if (!item.images?.length) {
+    el.textContent = item.text;
+    return;
+  }
+  el.replaceChildren();
+  const gallery = document.createElement("div");
+  gallery.className = "attachments";
+  for (const img of item.images) {
+    const figure = document.createElement("figure");
+    figure.className = "attachment";
+    const image = document.createElement("img");
+    image.src = fileUrl(img.path);
+    image.alt = img.name;
+    figure.appendChild(image);
+    const caption = document.createElement("figcaption");
+    caption.textContent = img.name;
+    figure.appendChild(caption);
+    gallery.appendChild(figure);
+  }
+  el.appendChild(gallery);
+  if (item.text) {
+    const body = document.createElement("div");
+    body.className = "user-text";
+    body.textContent = item.text;
+    el.appendChild(body);
+  }
+}
+
 const emakicc = {
   ready: Promise.resolve(),
   metrics,
@@ -561,7 +596,7 @@ const emakicc = {
       tab.els.push(el);
     }
     const el = tab.els[i];
-    if (item.kind === "user") { el.className = "item user"; el.textContent = item.text; }
+    if (item.kind === "user") renderUser(el, item);
     else if (item.kind === "text") { el.className = "item text"; renderText(tab, i, el, item); }
     else if (item.kind === "tool") renderTool(el, item);
     else if (item.kind === "permission") renderPermission(id, el, item);

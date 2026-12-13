@@ -3,6 +3,7 @@
 import type { Command, ModelChoice } from "./commands";
 import type { Conversation, Decision, Item, Task } from "./conversation";
 import type { FileEdit } from "./diff";
+import type { ImageAttachment } from "./images";
 import type { Segment } from "./status";
 
 export type ProviderId = string;
@@ -121,7 +122,7 @@ export type AgentSessionCallbacks = {
 export interface AgentSession {
   readonly provider: ProviderId;
   start(): void;
-  prompt(text: string): void;
+  prompt(text: string, images?: ImageAttachment[]): void;
   interrupt(): void;
   respondPermission(requestId: string, decision: Decision, meta: unknown): void;
   changeMode(mode?: string): void;

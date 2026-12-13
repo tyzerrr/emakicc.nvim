@@ -3,6 +3,7 @@
 import type { Command, ModelChoice } from "../commands";
 import { applyEvents, create as createConversation, type Conversation, type Decision, type Task } from "../conversation";
 import { diffFromTexts, diffFromUnified, type FileEdit } from "../diff";
+import type { ImageAttachment } from "../images";
 import { extractSearchLines, formatConversationPreview } from "../preview";
 import type {
   AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig,
@@ -126,7 +127,8 @@ export type CodexSkillRecord = {
 
 export type CodexUserInput =
   | { type: "text"; text: string; text_elements: unknown[] }
-  | { type: "skill"; name: string; path: string };
+  | { type: "skill"; name: string; path: string }
+  | { type: "localImage"; path: string };
 
 // プロバイダ組み込みコマンドおよび Neovim 側のローカルコマンド(/resume)と同名のスキルを区別する
 const BUILTIN_COMMAND_NAMES = new Set(["model", "effort", "compact", "resume"]);
@@ -163,21 +165,29 @@ export function registerCodexSkills(rawData: any): CodexSkillRecord[] {
   return out;
 }
 
-// 補完で選んだ `/<skill>` を Codex の skill UserInput へ変換する(後ろに文章が続く場合は text 入力も併せて送る)
-export function buildCodexTurnInput(text: string, skills: CodexSkillRecord[]): CodexUserInput[] {
+// 補完で選んだ `/<skill>` を Codex の skill UserInput へ変換し、添付画像があれば localImage を添える
+export function buildCodexTurnInput(text: string, skills: CodexSkillRecord[], images?: ImageAttachment[]): CodexUserInput[] {
+  const inputs: CodexUserInput[] = [];
   const m = text.trim().match(/^\/([^\s/]+)(?:\s+([\s\S]*))?$/);
+  let handledSkill = false;
   if (m) {
     const cmd = m[1];
     const rest = (m[2] ?? "").trim();
     const skill = skills.find((s) => s.commandName === cmd)
       ?? (cmd.startsWith("skill:") ? skills.find((s) => s.name === cmd.slice("skill:".length)) : undefined);
     if (skill) {
-      const inputs: CodexUserInput[] = [{ type: "skill", name: skill.name, path: skill.path }];
+      handledSkill = true;
+      inputs.push({ type: "skill", name: skill.name, path: skill.path });
       if (rest) inputs.push({ type: "text", text: rest, text_elements: [] });
-      return inputs;
     }
   }
-  return [{ type: "text", text, text_elements: [] }];
+  if (!handledSkill && (text.trim() || !images || images.length === 0)) {
+    inputs.push({ type: "text", text, text_elements: [] });
+  }
+  for (const img of images ?? []) {
+    inputs.push({ type: "localImage", path: img.path });
+  }
+  return inputs;
 }
 
 function formatMcpResult(result: any, error: any): string {
@@ -876,14 +886,14 @@ class CodexAgentSession implements AgentSession {
     });
   }
 
-  prompt(text: string) {
+  prompt(text: string, images?: ImageAttachment[]) {
     const seq = ++this.promptSeq;
     const priorMode = this.modeQueue;
     this.start();
-    this.promptQueue = this.promptQueue.then(() => this.runPrompt(text, seq, priorMode));
+    this.promptQueue = this.promptQueue.then(() => this.runPrompt(text, seq, priorMode, images));
   }
 
-  private async runPrompt(text: string, seq: number, priorMode: Promise<void>) {
+  private async runPrompt(text: string, seq: number, priorMode: Promise<void>, images?: ImageAttachment[]) {
     this.activePromptSeq = seq;
     try {
       if (this.closed) return;
@@ -960,7 +970,7 @@ class CodexAgentSession implements AgentSession {
       try {
         const startRes = await this.transport.request("turn/start", {
           threadId: this.threadId,
-          input: buildCodexTurnInput(text, this.skills),
+          input: buildCodexTurnInput(text, this.skills, images),
           ...(this.modelDirty && this.currentModel ? { model: this.currentModel } : {}),
           ...(this.effortDirty && this.currentEffort ? { effort: this.currentEffort } : {}),
           ...(modeCfg ? { approvalPolicy: modeCfg.approvalPolicy, sandboxPolicy: sandboxToPolicy(modeCfg.sandbox, this.config.cwd) } : {}),

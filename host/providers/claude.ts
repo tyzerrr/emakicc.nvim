@@ -5,6 +5,7 @@ import { ClaudeSession } from "../claude";
 import { commandList, modelChoices } from "../commands";
 import { alwaysLabel, type Conversation, type Decision, type Task } from "../conversation";
 import { fileEdit } from "../diff";
+import type { ImageAttachment } from "../images";
 import { autoModeAvailable, nextMode } from "../modes";
 import type { AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig, McpAuthResult, McpServerInfo, McpServerStatusKind, McpStatusResult, SessionSpec, SessionSummary } from "../provider";
 import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "../status";
@@ -385,8 +386,8 @@ class ClaudeAgentSession implements AgentSession {
     this.claude.start();
   }
 
-  prompt(text: string) {
-    this.claude.prompt(text);
+  prompt(text: string, images?: ImageAttachment[]) {
+    this.claude.prompt(text, images);
   }
 
   interrupt() {
