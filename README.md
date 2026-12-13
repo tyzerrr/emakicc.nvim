@@ -173,7 +173,7 @@ As in Claude Code, `↑` on the first line of the prompt window brings back the 
 | `/model ` | The models you can switch to, with their names and descriptions. |
 | `/effort ` | Everything Claude Code's `/effort` accepts: `low`, `medium`, `high`, `xhigh`, `max`, `auto`, `ultracode on` and `ultracode off`, with what each means. |
 | `/resume ` | Past conversations in this directory, by title. Picking one puts its ID after `/resume`. |
-| `@` at the start of a word | Files and folders in the working directory. In a git repository, files that `.gitignore` excludes are left out. |
+| `@` at the start of a word | Context mentions (`@diagnostics` for LSP diagnostics, `@diff` for uncommitted git diff, `@buffers` for open buffers) and files/folders in the working directory. In a git repository, files that `.gitignore` excludes are left out. |
 
 Typing narrows the list (fuzzy), and so does `Backspace`. `Enter` puts in the highlighted item and sends it at once, as in Claude Code. `Tab` only puts it in, so you can add arguments. For a file (`@`), `Enter` also only puts it in. `<C-n>` / `<C-p>` move, `<C-e>` closes the list, and `<C-Space>` opens it again.
 

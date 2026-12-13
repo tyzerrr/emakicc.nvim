@@ -169,6 +169,33 @@ function M.file_items(files, query, limit)
 	end, list)
 end
 
+-- @ 補完: 特別なコンテキスト(@diagnostics / @diff / @buffers)を先頭に、続けてファイル候補を並べる
+function M.mention_items(files, query, limit, specials)
+	local list = specials
+	if list == nil then
+		list = require("emakicc.context").MENTIONS
+	end
+	local items = {}
+	for _, s in ipairs(pick(list, query, "name")) do
+		if limit and #items >= limit then
+			break
+		end
+		table.insert(items, {
+			word = "@" .. s.name,
+			abbr = "@" .. s.name,
+			menu = truncate(s.menu or ""),
+			dup = 1,
+		})
+	end
+	local remaining = limit and math.max(0, limit - #items) or nil
+	if remaining == nil or remaining > 0 then
+		for _, item in ipairs(M.file_items(files, query, remaining)) do
+			table.insert(items, item)
+		end
+	end
+	return items
+end
+
 -- 候補にするファイル(cwd からの相対パス)。git の管理下なら、無視する設定(.gitignore)に従う。
 function M.list_files(cwd)
 	local git = vim.system({ "git", "-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard" }, { cwd = cwd, text = true }):wait(3000)
