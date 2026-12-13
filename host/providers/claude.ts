@@ -6,12 +6,43 @@ import { commandList, modelChoices } from "../commands";
 import { alwaysLabel, type Conversation, type Decision, type Task } from "../conversation";
 import { fileEdit } from "../diff";
 import { autoModeAvailable, nextMode } from "../modes";
-import type { AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig, SessionSpec, SessionSummary } from "../provider";
+import type { AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig, McpAuthResult, McpServerInfo, McpServerStatusKind, McpStatusResult, SessionSpec, SessionSummary } from "../provider";
 import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "../status";
 import { formatConversationPreview } from "../preview";
 import { isSafeSessionId, listSessions, loadTranscript, readTranscript, transcriptPath } from "../transcript";
 
 const now = () => performance.now();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export function normalizeClaudeMcpServer(raw: any): McpServerInfo {
+  const statusRaw = typeof raw?.status === "string" ? raw.status.toLowerCase() : "";
+  let status: McpServerStatusKind = "unknown";
+  if (statusRaw === "connected") status = "connected";
+  else if (statusRaw === "needs-auth" || statusRaw === "needs_auth" || statusRaw === "unauthorized" || statusRaw === "authenticationrequired") status = "needs-auth";
+  else if (statusRaw === "pending" || statusRaw === "connecting" || statusRaw === "starting") status = "pending";
+  else if (statusRaw === "disabled") status = "disabled";
+  else if (statusRaw === "failed" || statusRaw === "error") status = "failed";
+
+  const transport = typeof raw?.transport === "string" && raw.transport
+    ? raw.transport
+    : (typeof raw?.config?.type === "string" && raw.config.type ? raw.config.type : undefined);
+  const url = typeof raw?.config?.url === "string" && raw.config.url ? raw.config.url : undefined;
+  const scope = typeof raw?.scope === "string" && raw.scope
+    ? raw.scope
+    : (typeof raw?.source === "string" && raw.source ? raw.source : undefined);
+  const toolsCount = Array.isArray(raw?.tools) ? raw.tools.length : undefined;
+  const error = typeof raw?.error === "string" && raw.error ? raw.error : undefined;
+
+  return {
+    name: String(raw?.name ?? ""),
+    status,
+    ...(transport ? { transport } : {}),
+    ...(url ? { url } : {}),
+    ...(scope ? { scope } : {}),
+    ...(toolsCount !== undefined ? { toolsCount } : {}),
+    ...(error ? { error } : {}),
+  };
+}
 
 // 設定を書き換えたときに古い答えを使い続けないよう、しばらくしたら聞き直す
 const EFFORT_TTL_MS = 5 * 60 * 1000;
@@ -389,6 +420,38 @@ class ClaudeAgentSession implements AgentSession {
 
   refreshStatus() {
     this.scheduleStatus();
+  }
+
+  async listMcpServers(): Promise<McpStatusResult> {
+    if (this.closed) return { servers: [] };
+    // 起動直後は claude.ai コネクタ等の読み込みがまだ終わっていないことがあるため、短時間だけ待つ
+    const deadline = Date.now() + 5000;
+    let res = await this.claude.controlRequest({ subtype: "mcp_status" }, 15000);
+    while (!this.closed && res?.connectorsPending === true && (!Array.isArray(res?.mcpServers) || res.mcpServers.length === 0) && Date.now() < deadline) {
+      await sleep(300);
+      if (this.closed) return { servers: [] };
+      res = await this.claude.controlRequest({ subtype: "mcp_status" }, 15000);
+    }
+    const rawList = Array.isArray(res?.mcpServers) ? res.mcpServers : [];
+    const servers = rawList
+      .filter((s: any) => typeof s?.name === "string" && s.name)
+      .map(normalizeClaudeMcpServer);
+    return { servers, pending: res?.connectorsPending === true };
+  }
+
+  async authenticateMcpServer(name: string): Promise<McpAuthResult> {
+    if (this.closed) throw new Error("セッションは終了しています");
+    const res = await this.claude.controlRequest({ subtype: "mcp_authenticate", serverName: name }, 30000);
+    return {
+      authUrl: typeof res?.authUrl === "string" && res.authUrl ? res.authUrl : undefined,
+      requiresUserAction: res?.requiresUserAction === true,
+      callbackExpected: res?.callbackExpected === true,
+    };
+  }
+
+  async reconnectMcpServer(name: string): Promise<void> {
+    if (this.closed) return;
+    await this.claude.controlRequest({ subtype: "mcp_reconnect", serverName: name }, 20000);
   }
 
   stop() {

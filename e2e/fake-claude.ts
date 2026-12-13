@@ -413,6 +413,50 @@ async function turn(prompt: string) {
   });
 }
 
+// テスト用の MCP サーバー状態。FAKE_CLAUDE_MCP_SERVERS があればそれを使う。
+type FakeMcpServer = {
+  name: string;
+  status: string;
+  transport?: string;
+  scope?: string;
+  config?: { type?: string; url?: string };
+  tools?: { name: string }[];
+  error?: string;
+  authUrl?: string;
+  callbackExpected?: boolean;
+};
+const fakeMcpServers: FakeMcpServer[] = process.env.FAKE_CLAUDE_MCP_SERVERS
+  ? JSON.parse(process.env.FAKE_CLAUDE_MCP_SERVERS)
+  : [
+      {
+        name: "claude.ai Slack",
+        status: "connected",
+        transport: "claudeai-proxy",
+        scope: "claudeai",
+        config: { type: "claudeai-proxy", url: "https://mcp.slack.com/mcp" },
+        tools: [{ name: "slack_send_message" }, { name: "slack_search_channels" }],
+      },
+      {
+        name: "claude.ai Gmail",
+        status: "needs-auth",
+        transport: "claudeai-proxy",
+        scope: "claudeai",
+        config: { type: "claudeai-proxy", url: "https://gmailmcp.googleapis.com/mcp/v1" },
+        authUrl: "https://claude.ai/mock-oauth/gmail",
+        callbackExpected: false,
+      },
+      {
+        name: "github-local",
+        status: "needs-auth",
+        transport: "http",
+        scope: "project",
+        config: { type: "http", url: "https://mcp.github.example/mcp" },
+        authUrl: "https://mcp.github.example/authorize?state=mock123",
+        callbackExpected: true,
+      },
+    ];
+const fakeMcpAuthed = new Set<string>();
+
 // 質問は届いた順に1つずつ処理する。中断の要求だけは、処理の途中でも受け付ける。
 let queue: Promise<void> = Promise.resolve();
 let buf = "";
@@ -449,6 +493,41 @@ process.stdin.on("data", (d) => {
     } else if (msg.type === "control_request" && msg.request?.subtype === "initialize") {
       log({ event: "initialize" });
       emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: COMMANDS, models: MODELS, current_permission_mode: PERMISSION_MODE } } });
+    } else if (msg.type === "control_request" && msg.request?.subtype === "mcp_status") {
+      log({ event: "mcp_status" });
+      const list = fakeMcpServers.map(({ authUrl: _a, callbackExpected: _c, ...rest }) => rest);
+      emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { mcpServers: list, connectorsPending: false } } });
+    } else if (msg.type === "control_request" && msg.request?.subtype === "mcp_authenticate") {
+      const serverName = String(msg.request.serverName ?? "");
+      log({ event: "mcp_authenticate", serverName });
+      const found = fakeMcpServers.find((s) => s.name === serverName);
+      if (!found) {
+        emit({ type: "control_response", response: { subtype: "error", request_id: msg.request_id, error: `Server not found: ${serverName}` } });
+      } else {
+        fakeMcpAuthed.add(serverName);
+        emit({
+          type: "control_response",
+          response: {
+            subtype: "success",
+            request_id: msg.request_id,
+            response: {
+              authUrl: found.authUrl ?? `https://auth.example.com/mcp/${encodeURIComponent(serverName)}`,
+              requiresUserAction: true,
+              callbackExpected: found.callbackExpected === true,
+            },
+          },
+        });
+      }
+    } else if (msg.type === "control_request" && msg.request?.subtype === "mcp_reconnect") {
+      const serverName = String(msg.request.serverName ?? "");
+      log({ event: "mcp_reconnect", serverName });
+      const found = fakeMcpServers.find((s) => s.name === serverName);
+      if (!found) {
+        emit({ type: "control_response", response: { subtype: "error", request_id: msg.request_id, error: `Server not found: ${serverName}` } });
+      } else {
+        if (fakeMcpAuthed.has(serverName)) found.status = "connected";
+        emit({ type: "control_response", response: { subtype: "success", request_id: msg.request_id } });
+      }
     } else if (msg.type === "control_response") {
       waiters.get(msg.response?.request_id)?.(msg.response?.response);
     } else if (msg.type === "user") {

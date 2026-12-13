@@ -19,6 +19,7 @@ return {
 		"EmakiccToggle",
 		"EmakiccNew",
 		"EmakiccResume",
+		"EmakiccMcp",
 		"EmakiccFork",
 		"EmakiccNext",
 		"EmakiccPrev",

@@ -15,6 +15,36 @@ export type SessionSummary = {
   searchLines?: string[];
 };
 
+export type McpServerStatusKind =
+  | "connected"
+  | "needs-auth"
+  | "pending"
+  | "failed"
+  | "disabled"
+  | "unknown";
+
+export type McpServerInfo = {
+  name: string;
+  status: McpServerStatusKind;
+  authStatus?: string;
+  transport?: string;
+  url?: string;
+  scope?: string;
+  toolsCount?: number;
+  error?: string;
+};
+
+export type McpStatusResult = {
+  servers: McpServerInfo[];
+  pending?: boolean;
+};
+
+export type McpAuthResult = {
+  authUrl?: string;
+  requiresUserAction?: boolean;
+  callbackExpected?: boolean;
+};
+
 export type StatusUpdate = {
   mode: string | null;
   effort: string | null;
@@ -83,6 +113,7 @@ export type AgentSessionCallbacks = {
   onEvent: (event: AgentEvent, visual?: boolean) => void;
   onCapabilities: (caps: CapabilitiesUpdate) => void;
   onStatus: (status: StatusUpdate) => void;
+  onMcpAuthCompleted?: (info: { name: string; success: boolean; error?: string }) => void;
   onError: (message: string) => void;
   onExit: (code: number | null, stderr: string) => void;
 };
@@ -95,6 +126,9 @@ export interface AgentSession {
   respondPermission(requestId: string, decision: Decision, meta: unknown): void;
   changeMode(mode?: string): void;
   refreshStatus(): void;
+  listMcpServers?(): Promise<McpStatusResult>;
+  authenticateMcpServer?(name: string): Promise<McpAuthResult>;
+  reconnectMcpServer?(name: string): Promise<void>;
   stop(): void;
 }
 

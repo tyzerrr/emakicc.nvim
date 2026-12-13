@@ -351,6 +351,22 @@ process.stdin.on("data", (chunk) => {
         log({ event: "compact.done", threadId, turnId });
         notify("turn/completed", { threadId, turn: { id: turnId, items: [], status: "completed", error: null } });
       }, 60);
+    } else if (method === "mcpServerStatus/list") {
+      log({ event: "mcp.list", threadId: params?.threadId ?? null });
+      const preset: any[] = process.env.FAKE_CODEX_MCP_SERVERS
+        ? JSON.parse(process.env.FAKE_CODEX_MCP_SERVERS)
+        : [
+            { name: "codex-docs", runtimeStatus: "connected", authStatus: "oAuth", httpOrigin: "https://docs.example.com", tools: { search: {} }, toolsError: null },
+            { name: "codex-github", runtimeStatus: "authenticationRequired", authStatus: "notLoggedIn", httpOrigin: "https://github.example.com", tools: {}, toolsError: null },
+          ];
+      send({ id, result: { data: preset, nextCursor: null } });
+    } else if (method === "mcpServer/oauth/login") {
+      const name = String(params?.name ?? "");
+      log({ event: "mcp.oauth", name, threadId: params?.threadId ?? null });
+      send({ id, result: { authorizationUrl: `https://codex-auth.example.com/${encodeURIComponent(name)}`, loginId: "login-1" } });
+    } else if (method === "config/mcpServer/reload") {
+      log({ event: "mcp.reload" });
+      send({ id, result: {} });
     } else if (method === "thread/unsubscribe") {
       log({ event: "unsubscribe", threadId: params?.threadId });
       send({ id, result: {} });

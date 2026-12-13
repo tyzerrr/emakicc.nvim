@@ -17,6 +17,7 @@ end, {
 	end,
 })
 command("EmakiccResume", "resume_session")
+command("EmakiccMcp", "mcp_servers")
 command("EmakiccFork", "fork_session")
 command("EmakiccNext", "next_tab")
 command("EmakiccPrev", "prev_tab")

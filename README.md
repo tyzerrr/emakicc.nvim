@@ -116,6 +116,7 @@ To try it without touching your config, clone the repository and run `make demo`
 | `toggle_fullscreen()` | `:EmakiccFullscreen` | Switch between fullscreen mode (filling the whole terminal) and the split pane. Opens in fullscreen when closed. |
 | `new_session(provider?)` | `:EmakiccNew [provider]` | Start a new conversation in a new tab. Pass `claude`, `antigravity`, or `codex` to open that provider. |
 | `resume_session()` | `:EmakiccResume` | Pick a past conversation in this directory and continue it. |
+| `mcp_servers()` | `:EmakiccMcp` | Show MCP servers and auth status, and authenticate unauthenticated servers in the system browser. |
 | `fork_session()` | `:EmakiccFork` | Start a new conversation that keeps the context of the current one. The original stays as it is. |
 | `next_tab()` / `prev_tab()` | `:EmakiccNext` / `:EmakiccPrev` | Switch tabs. |
 | `close_tab()` | `:EmakiccCloseTab` | Close the current tab, after a confirmation. |
@@ -177,6 +178,7 @@ Typing narrows the list (fuzzy), and so does `Backspace`. `Enter` puts in the hi
 
 - **Where the list comes from:** emakicc asks Claude Code for its list when Claude Code starts, so the list matches your version and setup.
 - **`/resume`:** Claude Code does not offer this command when it runs without its terminal UI, so emakicc runs it itself. Alone, it opens a Telescope-style floating fuzzy picker (`resume_session()`) where you can fuzzy-search across titles, IDs, and past conversation history with a live Markdown preview (`<C-n>`/`<C-p>` to move, `<C-u>`/`<C-d>` to scroll the preview, `<CR>` to resume, `<Esc>` to cancel). With a conversation ID, or a word from a title that matches only one conversation, it resumes that one at once; when multiple conversations match or the match is in conversation history, the picker opens pre-filled with your query so you can check the preview before resuming. The conversation opens in a new tab; if you have not asked anything in the current tab yet, it takes that tab's place.
+- **`/mcp`:** opens a Vim-bound floating picker (`mcp_servers()`) listing configured MCP servers and their authentication status (with unauthenticated servers sorted to the top). Move with `j`/`k`/`gg`/`G`, press `Enter` (or `a`) to open OAuth authentication in the system browser, `R` to reconnect, `r` to refresh, `y` to copy the URL, and `q`/`<Esc>` to close. Returning to Neovim after completing browser authentication automatically reconnects and updates the status.
 - **`/clear`:** a divider marks where the new conversation starts. Earlier messages stay on screen, but Claude no longer sees them.
 - **Commands that open a menu in the terminal UI:** some do nothing useful here, such as the color or focus settings. Others that exist only in the terminal UI (for example `/help`, `/status` or `/permissions`) are not in the list at all.
 - **Other completion plugins:** emakicc turns off blink.cmp in the prompt (`vim.b.completion = false`), so two lists don't appear at once.

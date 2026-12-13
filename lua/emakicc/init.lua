@@ -13,6 +13,7 @@ local pinch = require("emakicc.pinch")
 local commands = require("emakicc.commands")
 local history = require("emakicc.history")
 local picker = require("emakicc.picker")
+local mcp_picker = require("emakicc.mcp_picker")
 
 local M = {}
 
@@ -427,6 +428,8 @@ local function on_message(msg)
 		if cb then
 			cb(msg.value, msg.error)
 		end
+	elseif msg.type == "mcp.auth_completed" then
+		mcp_picker.on_auth_completed(msg.tab, msg.name, msg.success == true, msg.error)
 	elseif msg.type == "state" then
 		local tab = tabs.find_by_id(state.tabs, msg.tab)
 		if tab then
@@ -609,7 +612,7 @@ local function pass_through(key)
 end
 
 local function on_wheel(key, direction)
-	if not win_visible() or picker.is_open() then
+	if not win_visible() or picker.is_open() or mcp_picker.is_open() then
 		return pass_through(key)
 	end
 	local p = pointer()
@@ -634,7 +637,7 @@ end
 
 -- クリックとドラッグをページへ渡す。ボタンを押す、図をつかんで動かす、といった操作はページ側が判断する。
 local function on_mouse(key)
-	if not win_visible() or picker.is_open() then
+	if not win_visible() or picker.is_open() or mcp_picker.is_open() then
 		if state then
 			state.dragging = false
 		end
@@ -890,6 +893,9 @@ function M.prompt(text)
 	local command = commands.parse(text)
 	if command and command.name == "resume" then
 		M.resume_session({ query = command.arg, replace_unused = true })
+		return
+	elseif command and command.name == "mcp" then
+		M.mcp_servers()
 		return
 	end
 	tab.prompts = (tab.prompts or 0) + 1
@@ -1336,8 +1342,9 @@ end
 
 local function submit_input()
 	local buf = state.input_buf
-	M.prompt(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
+	local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, {})
+	M.prompt(text)
 end
 
 -- 補完の一覧が出ているときの Tab は、候補を入れるだけ(Claude Code の TUI と同じ)
@@ -1369,9 +1376,9 @@ local function submit_or_accept()
 	if item then
 		vim.api.nvim_buf_set_text(state.input_buf, row - 1, ctx.start - 1, row - 1, col, { item.word })
 	end
-	submit_input()
-	-- 送ると入力欄は空になる。出たままの一覧を閉じる。
+	-- /mcp 等は送信時に別ウィンドウ(編集不可)へフォーカスを移すため、先に補完の一覧を閉じる
 	vim.fn.complete(1, {})
+	submit_input()
 end
 
 -- このディレクトリの過去の会話を、新しい順に cb へ渡す
@@ -1689,6 +1696,7 @@ end
 
 function M.hide()
 	picker.close(false)
+	mcp_picker.close(false)
 	if not state then
 		return
 	end
@@ -2147,6 +2155,50 @@ function M.resume_session(opts)
 	end, provider)
 end
 
+-- 今の会話の MCP サーバー一覧と認証ステータスを表示し、未認証サーバーをシステムブラウザで認証する
+function M.mcp_servers(opts)
+	opts = opts or {}
+	ensure_visible()
+	if not state then
+		return
+	end
+	picker.close(false)
+	local tab = tabs.active(state.tabs)
+	if not tab then
+		vim.notify("アクティブな会話がありません", vim.log.levels.WARN)
+		return
+	end
+	local tab_id = tab.id
+	local provider = tab.provider or state.opts.provider or "claude"
+	local function call_host(payload, cb)
+		if not state then
+			cb(nil, "ホストが起動していません")
+			return
+		end
+		state.eval_id = state.eval_id + 1
+		state.callbacks[state.eval_id] = cb
+		payload.id = state.eval_id
+		payload.tab = tab_id
+		send(payload)
+	end
+
+	mcp_picker.open({
+		tab_id = tab_id,
+		provider = provider,
+		open_url = opts.open_url or state.opts.open_url,
+		poll_interval_ms = opts.poll_interval_ms,
+		fetch_list = function(cb)
+			call_host({ type = "mcp.list" }, cb)
+		end,
+		authenticate = function(name, cb)
+			call_host({ type = "mcp.auth", name = name }, cb)
+		end,
+		reconnect = function(name, cb)
+			call_host({ type = "mcp.reconnect", name = name }, cb)
+		end,
+	})
+end
+
 local function cycle_tab(delta)
 	if not state or #state.tabs.items < 2 then
 		return
@@ -2218,6 +2270,7 @@ end
 
 function M.close()
 	picker.close(false)
+	mcp_picker.close(false)
 	if not state then
 		return
 	end
@@ -2264,6 +2317,7 @@ function M.stats()
 		active_tab = (tabs.active(state.tabs) or {}).id,
 		commands = #((tabs.active(state.tabs) or {}).commands or {}),
 		picker = picker.state(),
+		mcp = mcp_picker.state(),
 		tabs = vim.tbl_map(function(t)
 			return { id = t.id, provider = t.provider, title = t.title, status = t.status, busy = t.busy, forked = t.forked, session_id = t.session_id, prompts = t.prompts }
 		end, state.tabs.items),
