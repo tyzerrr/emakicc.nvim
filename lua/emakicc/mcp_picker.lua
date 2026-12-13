@@ -685,6 +685,9 @@ function M.open(opts)
 			return
 		end
 		local name = server.name
+		if p.auth_states[name] and p.auth_states[name].fetching then
+			return
+		end
 		p.message = nil
 		p.auth_states[name] = { fetching = true }
 		render()
