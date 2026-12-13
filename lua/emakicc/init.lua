@@ -15,8 +15,10 @@ local history = require("emakicc.history")
 local picker = require("emakicc.picker")
 local mcp_picker = require("emakicc.mcp_picker")
 local image = require("emakicc.image")
+local context = require("emakicc.context")
 
 local M = {}
+local editor_win
 
 local IMAGE_ID = kitty.image_id(vim.fn.getpid())
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
@@ -933,6 +935,12 @@ function M.prompt(text, opts)
 	if #images > 0 then
 		payload.images = images
 	end
+	local ew = editor_win and editor_win() or nil
+	local current_buf = ew and vim.api.nvim_win_is_valid(ew) and vim.api.nvim_win_get_buf(ew) or nil
+	local expanded_context = context.expand(clean_text, { cwd = state.cwd, current_buf = current_buf })
+	if expanded_context and expanded_context ~= "" then
+		payload.context = expanded_context
+	end
 	send(payload)
 	render_status()
 end
@@ -1144,7 +1152,7 @@ local function editor_win_in(tabpage)
 end
 
 -- ファイルを開く先のウィンドウ。今いるのがエディタならそこ、そうでなければ直前にいたエディタ、なければ最初のエディタ。
-local function editor_win()
+editor_win = function()
 	local current = vim.api.nvim_get_current_win()
 	if is_editor(current) then
 		return current
@@ -1489,7 +1497,7 @@ update_completion = function()
 		if not state.files then
 			state.files = complete.list_files(state.cwd)
 		end
-		items = complete.file_items(state.files, ctx.query, 100)
+		items = complete.mention_items(state.files, ctx.query, 100)
 	end
 	vim.fn.complete(ctx.start, items)
 end

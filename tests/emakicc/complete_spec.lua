@@ -130,6 +130,37 @@ describe("complete.file_items", function()
 	end)
 end)
 
+describe("complete.mention_items", function()
+	local files = { "README.md", "lua/emakicc/init.lua", "lua/emakicc/tabs.lua", "host/diff.ts" }
+
+	it("空の入力では @diagnostics / @diff / @buffers を先頭に出し、その後にファイルを並べる", function()
+		local items = complete.mention_items(files, "", 50)
+		local words = vim.tbl_map(function(i)
+			return i.word
+		end, items)
+		assert.are.same({ "@diagnostics", "@diff", "@buffers" }, vim.list_slice(words, 1, 3))
+		assert.is_truthy(items[1].menu ~= "")
+		assert.is_true(vim.tbl_contains(words, "@README.md"))
+	end)
+
+	it("入力で特別メンションとファイルの両方を絞り込み、ファイルのみに一致するときは特別メンションを出さない", function()
+		local d_words = vim.tbl_map(function(i)
+			return i.word
+		end, complete.mention_items(files, "di", 50))
+		assert.are.same({ "@diagnostics", "@diff" }, vim.list_slice(d_words, 1, 2))
+		assert.is_true(vim.tbl_contains(d_words, "@host/diff.ts"))
+
+		local tab_words = vim.tbl_map(function(i)
+			return i.word
+		end, complete.mention_items(files, "tabs", 50))
+		assert.are.same({ "@lua/emakicc/tabs.lua" }, tab_words)
+	end)
+
+	it("件数上限(limit)を超えない", function()
+		assert.are.same(2, #complete.mention_items(files, "", 2))
+	end)
+end)
+
 describe("complete.list_files", function()
 	local dir
 

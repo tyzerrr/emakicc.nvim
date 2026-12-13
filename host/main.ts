@@ -507,17 +507,20 @@ async function handle(msg: any) {
       const s = target(msg);
       if (!s) break;
       const text = typeof msg.text === "string" ? msg.text : "";
+      const extraContext = typeof msg.context === "string" && msg.context.trim() ? msg.context.trim() : "";
       const explicitImages: string[] = Array.isArray(msg.images)
         ? msg.images.map((im: any) => (typeof im === "string" ? im : typeof im?.path === "string" ? im.path : "")).filter(Boolean)
         : [];
       const loaded = loadImageAttachments(chat?.cwd ?? process.cwd(), explicitImages, text);
       for (const w of loaded.warnings) send({ type: "error", message: w });
-      if (!text.trim() && loaded.attachments.length === 0) break;
+      if (!text.trim() && !extraContext && loaded.attachments.length === 0) break;
+      const agentText = extraContext ? (text.trim() ? `${text}\n\n${extraContext}` : extraContext) : text;
       turn = { label: msg.label, promptAt: now(), updates: [], frames: 0, frameBytes: 0, loopLagMaxMs: 0 };
       s.turn = turn;
       turns.push(turn);
+      // 会話欄の吹き出しには元の短い質問だけを見せ、展開した大きなコンテキスト(@diff 等)はエージェント送信分にだけ添える
       mark(s, addUser(s.conversation, text, loaded.refs));
-      s.agent.prompt(text, loaded.attachments.length > 0 ? loaded.attachments : undefined);
+      s.agent.prompt(agentText, loaded.attachments.length > 0 ? loaded.attachments : undefined);
       break;
     }
     case "mode": {
