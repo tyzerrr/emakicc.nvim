@@ -1,10 +1,11 @@
 // 会話のイベントを、画面に出す発言の一覧に組み立てる。
 // 画面にもプロセスにも依存しない純粋なロジックだけを置く。
 import { diffView, fileEdit, type DiffView, type FileEdit } from "./diff";
+import type { ImageRef } from "./images";
 import type { AgentEvent } from "./provider";
 
 export type Item =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; images?: ImageRef[] }
   | { kind: "text"; text: string; streaming: boolean }
   // children / progress: サブエージェント(Agent / Task)の中で動いたツールと、進み具合
   // diff: ファイルを書き換えたツールの、会話に出す差分
@@ -68,8 +69,8 @@ export function create(): Conversation {
   return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), textBlocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map(), interrupted: false, discarding: false };
 }
 
-export function addUser(c: Conversation, text: string): number[] {
-  c.items.push({ kind: "user", text });
+export function addUser(c: Conversation, text: string, images?: ImageRef[]): number[] {
+  c.items.push(images && images.length > 0 ? { kind: "user", text, images } : { kind: "user", text });
   c.pending++;
   c.busy = true;
   c.activity = "waiting";

@@ -121,6 +121,7 @@ set -as terminal-features ',xterm-ghostty:RGB'
 | `next_tab()` / `prev_tab()` | `:EmakiccNext` / `:EmakiccPrev` | タブを切り替えます。 |
 | `close_tab()` | `:EmakiccCloseTab` | 今のタブを閉じます（確認あり）。 |
 | `send_selection()` | `:EmakiccSend` | 選択範囲を `@ファイル#L3-5` の形で入力欄に入れます。 |
+| `paste_image()` | `:EmakiccPasteImage` | クリップボードの画像（スクリーンショットや画像ファイルパス）を `[Image #N]` として添付します。入力欄の挿入モード `<C-v>` や `<leader>ap` からも使えます。`@path/to/image.png` の直接指定にも対応します。 |
 | `close()` | `:EmakiccClose` | すべて終了します（全部の会話、Chrome、会話画面）。 |
 
 タブは入力欄の上に並びます。裏のタブで応答が終わると ✓ が付きます。再開や引き継ぎで開いたタブには、それまでの会話が表示されます。

@@ -1,5 +1,6 @@
 // Claude Code を画面なしで起動し、1行1イベントのJSONで会話する。
 import { spawn, type ChildProcess } from "node:child_process";
+import { formatClaudeUserContent, type ImageAttachment } from "./images";
 
 export type ClaudeOptions = {
   cwd: string;
@@ -188,8 +189,9 @@ export class ClaudeSession {
     if (stdin?.writable) stdin.write(JSON.stringify(msg) + "\n");
   }
 
-  prompt(text: string) {
-    this.write({ type: "user", message: { role: "user", content: text } });
+  prompt(text: string, images?: ImageAttachment[]) {
+    const content = formatClaudeUserContent(text, images ?? []);
+    this.write({ type: "user", message: { role: "user", content } });
   }
 
   // 許可の確認(control_request)への答え

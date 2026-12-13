@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
 import { addUser, applyEvent, create, fail, interrupt, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { formatUnifiedPatch } from "./diff";
+import { loadImageAttachments } from "./images";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
 import { DEFAULT_PROVIDER, ProviderRegistry, type AgentEvent, type AgentSession, type ChatConfig, type ProviderId, type SessionSummary } from "./provider";
 import { ClaudeProvider } from "./providers/claude";
@@ -505,11 +506,18 @@ async function handle(msg: any) {
     case "prompt": {
       const s = target(msg);
       if (!s) break;
+      const text = typeof msg.text === "string" ? msg.text : "";
+      const explicitImages: string[] = Array.isArray(msg.images)
+        ? msg.images.map((im: any) => (typeof im === "string" ? im : typeof im?.path === "string" ? im.path : "")).filter(Boolean)
+        : [];
+      const loaded = loadImageAttachments(chat?.cwd ?? process.cwd(), explicitImages, text);
+      for (const w of loaded.warnings) send({ type: "error", message: w });
+      if (!text.trim() && loaded.attachments.length === 0) break;
       turn = { label: msg.label, promptAt: now(), updates: [], frames: 0, frameBytes: 0, loopLagMaxMs: 0 };
       s.turn = turn;
       turns.push(turn);
-      mark(s, addUser(s.conversation, msg.text));
-      s.agent.prompt(msg.text);
+      mark(s, addUser(s.conversation, text, loaded.refs));
+      s.agent.prompt(text, loaded.attachments.length > 0 ? loaded.attachments : undefined);
       break;
     }
     case "mode": {

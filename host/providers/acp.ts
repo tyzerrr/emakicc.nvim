@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { Command, ModelChoice } from "../commands";
 import { applyEvents, create as createConversation, type Conversation, type Decision, type Task } from "../conversation";
 import { diffFromTexts, type FileEdit } from "../diff";
+import type { ImageAttachment } from "../images";
 import { extractSearchLines } from "../preview";
 import type {
   AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig,
@@ -774,14 +775,14 @@ class AcpAgentSession implements AgentSession {
     });
   }
 
-  prompt(text: string) {
+  prompt(text: string, images?: ImageAttachment[]) {
     const seq = ++this.promptSeq;
     const priorMode = this.modeQueue;
     this.start();
-    this.promptQueue = this.promptQueue.then(() => this.runPrompt(text, seq, priorMode));
+    this.promptQueue = this.promptQueue.then(() => this.runPrompt(text, seq, priorMode, images));
   }
 
-  private async runPrompt(text: string, seq: number, priorMode: Promise<void>) {
+  private async runPrompt(text: string, seq: number, priorMode: Promise<void>, images?: ImageAttachment[]) {
     this.activePromptSeq = seq;
     try {
       if (this.closed) return;
@@ -824,9 +825,25 @@ class AcpAgentSession implements AgentSession {
       }
 
       try {
+        const promptBlocks: any[] = [];
+        const supportsImage = this.agentCapabilities?.promptCapabilities?.image === true;
+        if (images && images.length > 0 && supportsImage) {
+          for (const img of images) {
+            promptBlocks.push({ type: "image", mimeType: img.mediaType, data: img.data });
+          }
+        }
+        const fallbackPaths = images && images.length > 0 && !supportsImage
+          ? images.map((img) => `@${img.path}`).join(" ")
+          : "";
+        const finalText = fallbackPaths
+          ? (text.trim() ? `${text}\n${fallbackPaths}` : fallbackPaths)
+          : text;
+        if (finalText || promptBlocks.length === 0) {
+          promptBlocks.push({ type: "text", text: finalText });
+        }
         const res = await this.transport.request("session/prompt", {
           sessionId: this.sessionId,
-          prompt: [{ type: "text", text }],
+          prompt: promptBlocks,
         });
         this.cancelling = false;
         if (this.closed) return;

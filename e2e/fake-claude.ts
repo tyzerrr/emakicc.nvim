@@ -532,7 +532,22 @@ process.stdin.on("data", (d) => {
       waiters.get(msg.response?.request_id)?.(msg.response?.response);
     } else if (msg.type === "user") {
       const content = msg.message?.content;
-      queue = queue.then(() => turn(typeof content === "string" ? content : JSON.stringify(content)));
+      if (Array.isArray(content)) {
+        const images = content.filter((b: any) => b?.type === "image");
+        const textPart = content.filter((b: any) => b?.type === "text").map((b: any) => String(b.text ?? "")).join("\n");
+        if (images.length > 0) {
+          log({
+            event: "prompt-images",
+            count: images.length,
+            mediaTypes: images.map((b: any) => b?.source?.media_type ?? ""),
+            bytes: images.map((b: any) => (typeof b?.source?.data === "string" ? Buffer.from(b.source.data, "base64").length : 0)),
+          });
+        }
+        const label = images.length > 0 ? (textPart ? `${textPart} [画像${images.length}枚]` : `[画像${images.length}枚]`) : textPart;
+        queue = queue.then(() => turn(label));
+      } else {
+        queue = queue.then(() => turn(typeof content === "string" ? content : JSON.stringify(content)));
+      }
     }
   }
 });
