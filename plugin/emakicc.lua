@@ -34,6 +34,7 @@ command("EmakiccYankCode", "yank_code")
 command("EmakiccYankResponse", "yank_response")
 command("EmakiccFollow", "follow")
 command("EmakiccDiff", "open_diff")
+command("EmakiccSubagent", "open_subagent")
 -- モードを渡せばそれに、省けば Shift+Tab と同じく次のモードにする
 vim.api.nvim_create_user_command("EmakiccMode", function(args)
 	require("emakicc").cycle_mode(args.args ~= "" and args.args or nil)

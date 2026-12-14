@@ -234,7 +234,7 @@ function renderText(tab: Tab, i: number, el: HTMLElement, item: Extract<Item, { 
 
 
 // サブエージェントは長く動くことがある。中で何をしているかを見せて、止まっていないと分かるようにする。
-function renderSubagent(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
+function renderSubagent(tabId: string, el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   const view = subagentView(item.children ?? [], item.progress);
   const box = document.createElement("div");
   box.className = "children";
@@ -242,6 +242,10 @@ function renderSubagent(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) 
     const more = document.createElement("div");
     more.className = "more";
     more.textContent = `ほか ${view.more} 件`;
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      notify({ event: "subagent_open", tab: tabId, tool: item.id });
+    });
     box.appendChild(more);
   }
   for (const r of view.rows) {
@@ -296,15 +300,31 @@ function renderDiff(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
   el.appendChild(box);
 }
 
-function renderTool(el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
-  el.className = `item tool ${item.status}`;
+function renderTool(tabId: string, el: HTMLElement, item: Extract<Item, { kind: "tool" }>) {
+  const isSubagent = Boolean(item.subagent || item.name === "Agent" || item.name === "Task" || item.children?.length || item.progress);
+  el.className = `item tool ${item.status}${isSubagent ? " subagent" : ""}`;
+  delete el.dataset.subagent;
+  delete el.dataset.tool;
   el.innerHTML = `<div class="head"><span class="mark"></span><span class="name"></span><span class="summary"></span></div>`;
   el.querySelector(".mark")!.textContent = item.status === "done" ? "✓" : item.status === "error" ? "✗" : "…";
   el.querySelector(".name")!.textContent = item.name;
   const summary = el.querySelector<HTMLElement>(".summary")!;
   summary.textContent = toolSummary(item.name, item.input);
   if (typeof item.input?.file_path === "string") markRef(summary, { path: item.input.file_path });
-  if (item.children?.length || item.progress) renderSubagent(el, item);
+  if (isSubagent && !tabId.startsWith("sub:")) {
+    el.dataset.subagent = item.id;
+    const btn = document.createElement("button");
+    btn.className = "subagent-open";
+    btn.type = "button";
+    btn.title = "サブエージェントのセッションを見る (gs)";
+    btn.textContent = "セッション ↗";
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      notify({ event: "subagent_open", tab: tabId, tool: item.id });
+    });
+    el.querySelector(".head")!.appendChild(btn);
+  }
+  if (item.children?.length || item.progress) renderSubagent(tabId, el, item);
   if (item.diff) renderDiff(el, item);
   if (item.result && item.status === "error") {
     const r = document.createElement("div");
@@ -325,8 +345,8 @@ function searchRanges(query: string): Range[] {
   if (!root) return [];
   const nodes: Text[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    // 図の中の文字は画像の一部で、位置へ移っても読めないので探さない
-    acceptNode: (n) => (n.parentElement?.closest("svg, .copy, .expand") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    // 図の中の文字やボタンのラベルは、位置へ移っても読めないので探さない
+    acceptNode: (n) => (n.parentElement?.closest("svg, .copy, .expand, .subagent-open") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
   });
   for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
   return findMatches(nodes.map((n) => n.data), query).map((m) => {
@@ -442,6 +462,35 @@ function renderPermission(tabId: string, el: HTMLElement, item: Extract<Item, { 
 const notify = (message: unknown) => (window as any).emakiccNotify?.(JSON.stringify(message));
 const viewer = createViewer((open) => notify({ event: "viewer", open }));
 
+const subagentBar = document.getElementById("subagent-bar")!;
+let subagentBarTab: string | null = null;
+subagentBar.querySelector(".back")!.addEventListener("click", () => {
+  notify({ event: "subagent_close", tab: subagentBarTab });
+});
+
+type SubagentBarMeta = { tab: string; tool: string; title: string; subagentType: string | null; status: "running" | "done" | "error"; toolCount: number };
+
+function updateSubagentBar(meta: SubagentBarMeta | null) {
+  if (!meta) {
+    subagentBar.hidden = true;
+    subagentBarTab = null;
+    return;
+  }
+  subagentBarTab = meta.tab;
+  subagentBar.querySelector(".title")!.textContent = meta.title || "Subagent";
+  const typeEl = subagentBar.querySelector<HTMLElement>(".type")!;
+  if (meta.subagentType) {
+    typeEl.textContent = meta.subagentType;
+    typeEl.hidden = false;
+  } else {
+    typeEl.hidden = true;
+  }
+  const metaEl = subagentBar.querySelector<HTMLElement>(".meta")!;
+  const statusLabel = meta.status === "running" ? "実行中…" : meta.status === "error" ? "エラー" : "完了";
+  metaEl.className = `meta is-${meta.status}`;
+  metaEl.textContent = meta.toolCount > 0 ? `${statusLabel} · ツール ${meta.toolCount} 回` : statusLabel;
+}
+
 // ファイルの場所は Neovim で開く。リンクは、ここで開くとこのページが別のページに変わってしまうので、
 // ページはそのままにして、Webのリンクだけを Neovim 経由でブラウザに開かせる。
 chat.addEventListener("click", (e) => {
@@ -532,7 +581,7 @@ let busyTimer: any;
 function showBusy() {
   const t = tabOf(activeTab);
   document.body.classList.toggle("busy", t.busy);
-  document.getElementById("empty")!.hidden = t.els.length > 0;
+  document.getElementById("empty")!.hidden = t.els.length > 0 || !subagentBar.hidden;
   if (!t.busy) return;
   const a = t.activity;
   const label = a === "thinking" ? "考え中" : a === "writing" ? "出力中" : a === "permission" ? "許可待ち" : a?.startsWith("tool:") ? `${a.slice(5)} を実行中` : "応答待ち";
@@ -598,7 +647,7 @@ const emakicc = {
     const el = tab.els[i];
     if (item.kind === "user") renderUser(el, item);
     else if (item.kind === "text") { el.className = "item text"; renderText(tab, i, el, item); }
-    else if (item.kind === "tool") renderTool(el, item);
+    else if (item.kind === "tool") renderTool(id, el, item);
     else if (item.kind === "permission") renderPermission(id, el, item);
     else if (item.kind === "notice") { el.className = "item notice"; el.textContent = item.text; }
     else { el.className = "item error"; el.textContent = item.text; }
@@ -644,6 +693,21 @@ const emakicc = {
     renderTasks();
     if (to.stick) toBottom(); else window.scrollTo(0, to.scrollY);
   },
+  openSubagent(viewId: string, meta: SubagentBarMeta | null) {
+    updateSubagentBar(meta);
+    subagentBar.hidden = !meta;
+    emakicc.show(viewId);
+    // 初回表示で先頭から読みやすいよう、まだスクロール位置を触っていない完了済みサブエージェントは先頭に置く
+    const t = tabOf(viewId);
+    if (!t.busy && t.scrollY === 0) window.scrollTo(0, 0);
+  },
+  closeSubagent(parentTabId: string) {
+    subagentBar.hidden = true;
+    subagentBarTab = null;
+    emakicc.show(parentTabId);
+  },
+  updateSubagentBar,
+  isSubagentOpen: () => !subagentBar.hidden,
   tasks(id: string, list: Task[]) {
     tabOf(id).tasks = list;
     if (id === activeTab) renderTasks();
@@ -651,6 +715,13 @@ const emakicc = {
   drop(id: string) {
     tabs.get(id)?.root.remove();
     tabs.delete(id);
+    const prefix = `sub:${id}:`;
+    for (const key of [...tabs.keys()]) {
+      if (key.startsWith(prefix)) {
+        tabs.get(key)?.root.remove();
+        tabs.delete(key);
+      }
+    }
   },
   // 今の見た目が画面に描き終わるのを待つ。描き直す前に画面の取り出しを始めると、最初のコマが古い見た目になる。
   // 2回目のフレームの頃には、1回目で変えた見た目が画面に反映されている。フレームが来ない場合に備えて上限も置く。
@@ -702,6 +773,8 @@ const emakicc = {
   codeBlock(): string | null { return nearestCode(); },
   // Neovim の差分表示で開く編集(ツールのID)
   nearestDiff(): string | null { return nearest<HTMLElement>(".item.tool[data-tool]")?.dataset.tool ?? null; },
+  // 画面の中央にいちばん近いサブエージェント(親ツールのID)
+  nearestSubagent(): string | null { return nearest<HTMLElement>(".item.tool[data-subagent]")?.dataset.subagent ?? null; },
   // 最後の質問に対する、Claudeの応答(markdownのまま)
   lastResponse(): string | null { return lastResponse(tabOf(activeTab).items); },
   viewerState: () => viewer.state(),

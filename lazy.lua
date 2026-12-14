@@ -36,6 +36,7 @@ return {
 		"EmakiccYankResponse",
 		"EmakiccFollow",
 		"EmakiccDiff",
+		"EmakiccSubagent",
 		"EmakiccMode",
 		"EmakiccSearch",
 	},

@@ -2,14 +2,21 @@
 // 画面にもプロセスにも依存しない純粋なロジックだけを置く。
 import { diffView, fileEdit, type DiffView, type FileEdit } from "./diff";
 import type { ImageRef } from "./images";
-import type { AgentEvent } from "./provider";
+import type { AgentEvent, SubagentSummary } from "./provider";
+
+export type SubagentInfo = {
+  title?: string;
+  subagentType?: string;
+  agentId?: string;
+};
 
 export type Item =
   | { kind: "user"; text: string; images?: ImageRef[] }
   | { kind: "text"; text: string; streaming: boolean }
   // children / progress: サブエージェント(Agent / Task)の中で動いたツールと、進み具合
+  // subagent: サブエージェントのセッションを別画面で開くためのメタ情報
   // diff: ファイルを書き換えたツールの、会話に出す差分
-  | { kind: "tool"; id: string; name: string; input: any; status: "running" | "done" | "error"; result?: string; children?: Child[]; progress?: Progress; diff?: DiffView }
+  | { kind: "tool"; id: string; name: string; input: any; status: "running" | "done" | "error"; result?: string; children?: Child[]; progress?: Progress; subagent?: SubagentInfo; diff?: DiffView }
   | { kind: "permission"; id: string; tool: string; input: any; description?: string; status: PermissionStatus; always?: string }
   | { kind: "error"; text: string }
   // 会話の流れの区切り(/clear や要約)
@@ -17,6 +24,15 @@ export type Item =
 
 export type Child = { id: string; name: string; input: any; status: "running" | "done" | "error" };
 export type Progress = { description?: string; toolUses?: number; seconds?: number };
+
+export type SubagentRecord = {
+  id: string;
+  title: string;
+  subagentType?: string;
+  agentId?: string;
+  model?: string;
+  conversation: Conversation;
+};
 
 // pending: 答えを待っている / allowed・always: 許可した / denied: 拒否した / cancelled: 答える前に取り下げられた
 export type PermissionStatus = "pending" | "allowed" | "always" | "denied" | "cancelled";
@@ -56,6 +72,10 @@ export type Conversation = {
   requests: Map<string, { item: number; input: any; suggestions: any[]; hasAlways?: boolean; meta?: unknown }>;
   // 書き換えの前後の中身(ツールのID → 編集)。ファイル全体を持つので、ページには送らない。
   edits: Map<string, FileEdit>;
+  // サブエージェントごとの会話本体(親ツールのID → 会話)。親会話のアイテムには載せない。
+  subagents: Map<string, SubagentRecord>;
+  // サブエージェント表示中に差分だけページへ送るための変更位置記録
+  subagentDirty: Map<string, Set<number>>;
   // 今のターンに中断を頼んだ。Claude Code は中断を「実行中の失敗」として知らせてくるので、失敗と見分けるために覚える。
   interrupted: boolean;
   // 質問を取り戻した。そのターンが終わるまでに届く応答は、もう画面に出さない。
@@ -66,7 +86,7 @@ export type Conversation = {
 const DIFF_ROWS = 20;
 
 export function create(): Conversation {
-  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), textBlocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map(), interrupted: false, discarding: false };
+  return { items: [], tasks: [], tasksVersion: 0, busy: false, pending: 0, activity: null, blocks: new Map(), textBlocks: new Map(), streamedMessages: new Set(), requests: new Map(), edits: new Map(), subagents: new Map(), subagentDirty: new Map(), interrupted: false, discarding: false };
 }
 
 export function addUser(c: Conversation, text: string, images?: ImageRef[]): number[] {
@@ -239,6 +259,116 @@ function parentTool(c: Conversation, id: unknown): number {
   return c.items.findIndex((item) => item.kind === "tool" && item.id === id);
 }
 
+export function isSubagentToolName(name: string): boolean {
+  return name === "Agent" || name === "Task";
+}
+
+function defaultSubagentTitle(item: Extract<Item, { kind: "tool" }>): string {
+  const raw = item.input?.description ?? item.input?.prompt ?? "";
+  const first = typeof raw === "string" ? raw.trim().split("\n")[0].trim() : "";
+  if (first) return first.length > 80 ? first.slice(0, 79) + "…" : first;
+  return item.name;
+}
+
+function markSubagentDirty(c: Conversation, parentId: string, indexes: number[]) {
+  if (indexes.length === 0) return;
+  let set = c.subagentDirty.get(parentId);
+  if (!set) {
+    set = new Set();
+    c.subagentDirty.set(parentId, set);
+  }
+  for (const i of indexes) set.add(i);
+}
+
+function syncSubagentInfo(item: Extract<Item, { kind: "tool" }>, sub: SubagentRecord) {
+  item.subagent = {
+    title: sub.title,
+    ...(sub.subagentType ? { subagentType: sub.subagentType } : {}),
+    ...(sub.agentId ? { agentId: sub.agentId } : {}),
+  };
+}
+
+export function ensureSubagent(c: Conversation, parentId: string): { index: number; item: Extract<Item, { kind: "tool" }>; sub: SubagentRecord } | null {
+  const index = parentTool(c, parentId);
+  if (index < 0) return null;
+  const item = c.items[index] as Extract<Item, { kind: "tool" }>;
+  let sub = c.subagents.get(parentId);
+  const inputType = typeof item.input?.subagent_type === "string" && item.input.subagent_type ? item.input.subagent_type : undefined;
+  if (!sub) {
+    const conv = create();
+    conv.busy = item.status === "running";
+    sub = {
+      id: parentId,
+      title: defaultSubagentTitle(item),
+      ...(inputType ? { subagentType: inputType } : {}),
+      conversation: conv,
+    };
+    c.subagents.set(parentId, sub);
+  } else {
+    if (sub.title === item.name) {
+      const nextTitle = defaultSubagentTitle(item);
+      if (nextTitle !== item.name) sub.title = nextTitle;
+    }
+    if (!sub.subagentType && inputType) sub.subagentType = inputType;
+  }
+  syncSubagentInfo(item, sub);
+  return { index, item, sub };
+}
+
+function finalizeSubagent(c: Conversation, item: Extract<Item, { kind: "tool" }>) {
+  const sub = c.subagents.get(item.id);
+  if (!sub) return;
+  const sc = sub.conversation;
+  sc.busy = false;
+  sc.activity = null;
+  const changed: number[] = [];
+  sc.items.forEach((it, idx) => {
+    if (it.kind === "text" && it.streaming) {
+      it.streaming = false;
+      changed.push(idx);
+    }
+  });
+  sc.textBlocks.clear();
+  // ライブ実行で親の tool_result に最終応答だけが届いた場合も、サブエージェント会話の末尾に補う
+  const res = typeof item.result === "string" ? item.result.trim() : "";
+  if (res) {
+    const last = sc.items.at(-1);
+    const alreadyEndedWithSame = last?.kind === "text" && last.text.trim() === res;
+    if (!alreadyEndedWithSame && last?.kind !== "text") {
+      if (sc.items.length === 0 && typeof item.input?.prompt === "string" && item.input.prompt.trim()) {
+        sc.items.push({ kind: "user", text: item.input.prompt.trim() });
+        changed.push(sc.items.length - 1);
+      }
+      sc.items.push({ kind: "text", text: res, streaming: false });
+      changed.push(sc.items.length - 1);
+    }
+  }
+  markSubagentDirty(c, item.id, changed);
+}
+
+export function listSubagents(c: Conversation): SubagentSummary[] {
+  const out: SubagentSummary[] = [];
+  for (const item of c.items) {
+    if (item.kind !== "tool") continue;
+    const sub = c.subagents.get(item.id);
+    if (!sub && !isSubagentToolName(item.name)) continue;
+    const toolCount = Math.max(
+      item.progress?.toolUses ?? 0,
+      item.children?.length ?? 0,
+      sub ? sub.conversation.items.filter((x) => x.kind === "tool").length : 0,
+    );
+    out.push({
+      id: item.id,
+      title: sub?.title ?? item.subagent?.title ?? defaultSubagentTitle(item),
+      ...(sub?.subagentType ?? item.subagent?.subagentType ? { subagentType: sub?.subagentType ?? item.subagent?.subagentType } : {}),
+      ...(sub?.agentId ?? item.subagent?.agentId ? { agentId: sub?.agentId ?? item.subagent?.agentId } : {}),
+      status: item.status,
+      toolCount,
+    });
+  }
+  return out;
+}
+
 function updateProgress(c: Conversation, toolUseId: unknown, next: Progress): number[] {
   const i = parentTool(c, toolUseId);
   if (i < 0) return [];
@@ -298,7 +428,7 @@ function notice(c: Conversation, text: string): number[] {
 const DISCARDABLE = new Set([
   "thinking", "text_delta", "text_done", "text",
   "tool_start", "tool_input", "tool_result",
-  "subagent_tool_start", "subagent_tool_done", "tool_progress",
+  "subagent_tool_start", "subagent_tool_done", "subagent_meta", "subagent_event", "tool_progress",
   "tasks",
 ]);
 
@@ -399,14 +529,18 @@ export function applyEvent(c: Conversation, event: AgentEvent): number[] {
       if (!event.text) return [];
       c.items.push({ kind: "text", text: event.text, streaming: false });
       return [c.items.length - 1];
-    case "tool_start":
+    case "tool_start": {
       c.activity = "tool:" + event.name;
       c.items.push({ kind: "tool", id: event.id, name: event.name, input: event.input ?? {}, status: "running" });
+      if (isSubagentToolName(event.name)) ensureSubagent(c, event.id);
       return [c.items.length - 1];
+    }
     case "tool_input": {
       const i = parentTool(c, event.id);
       if (i < 0) return [];
-      (c.items[i] as Extract<Item, { kind: "tool" }>).input = event.input;
+      const item = c.items[i] as Extract<Item, { kind: "tool" }>;
+      item.input = event.input;
+      if (isSubagentToolName(item.name) || c.subagents.has(item.id)) ensureSubagent(c, item.id);
       return [i];
     }
     case "tool_result": {
@@ -420,14 +554,14 @@ export function applyEvent(c: Conversation, event: AgentEvent): number[] {
         c.edits.set(item.id, event.edit);
         item.diff = diffView(event.edit.hunks, DIFF_ROWS);
       }
+      if (c.subagents.has(item.id)) finalizeSubagent(c, item);
       return [i];
     }
     case "subagent_tool_start": {
-      const i = parentTool(c, event.parentId);
-      if (i < 0) return [];
-      const item = c.items[i] as Extract<Item, { kind: "tool" }>;
-      (item.children ??= []).push({ id: event.id, name: event.name, input: event.input ?? {}, status: "running" });
-      return [i];
+      const found = ensureSubagent(c, event.parentId);
+      if (!found) return [];
+      (found.item.children ??= []).push({ id: event.id, name: event.name, input: event.input ?? {}, status: "running" });
+      return [found.index];
     }
     case "subagent_tool_done": {
       const i = parentTool(c, event.parentId);
@@ -437,6 +571,27 @@ export function applyEvent(c: Conversation, event: AgentEvent): number[] {
       if (!child) return [];
       child.status = event.isError ? "error" : "done";
       return [i];
+    }
+    case "subagent_meta": {
+      const found = ensureSubagent(c, event.parentId);
+      if (!found) return [];
+      const { index, item, sub } = found;
+      if (event.title) sub.title = event.title;
+      if (event.subagentType) sub.subagentType = event.subagentType;
+      if (event.agentId) sub.agentId = event.agentId;
+      if (event.model) sub.model = event.model;
+      syncSubagentInfo(item, sub);
+      return [index];
+    }
+    case "subagent_event": {
+      const found = ensureSubagent(c, event.parentId);
+      if (!found) return [];
+      const { item, sub } = found;
+      const changed = applyEvent(sub.conversation, event.event);
+      sub.conversation.busy = item.status === "running";
+      if (!sub.conversation.busy) sub.conversation.activity = null;
+      markSubagentDirty(c, event.parentId, changed);
+      return [];
     }
     case "tool_progress":
       return updateProgress(c, event.parentId, { description: event.description, toolUses: event.toolUses, seconds: event.seconds });
@@ -557,8 +712,10 @@ export function apply(c: Conversation, msg: any): number[] {
     const changed: number[] = [];
     for (const block of msg.message.content ?? []) {
       if (block.type === "text" && block.text) c.items.push({ kind: "text", text: block.text, streaming: false });
-      else if (block.type === "tool_use") c.items.push({ kind: "tool", id: block.id, name: block.name, input: block.input ?? {}, status: "running" });
-      else continue;
+      else if (block.type === "tool_use") {
+        c.items.push({ kind: "tool", id: block.id, name: block.name, input: block.input ?? {}, status: "running" });
+        if (isSubagentToolName(block.name)) ensureSubagent(c, block.id);
+      } else continue;
       changed.push(c.items.length - 1);
     }
     return changed;
@@ -579,6 +736,21 @@ export function apply(c: Conversation, msg: any): number[] {
         c.edits.set(item.id, edit);
         item.diff = diffView(edit.hunks, DIFF_ROWS);
       }
+      const tur = msg.tool_use_result;
+      if (tur && typeof tur === "object" && typeof tur.agentId === "string" && tur.agentId) {
+        const found = ensureSubagent(c, item.id);
+        if (found) {
+          found.sub.agentId = tur.agentId;
+          if (typeof tur.agentType === "string" && tur.agentType) found.sub.subagentType = tur.agentType;
+          if (typeof tur.description === "string" && tur.description) found.sub.title = tur.description;
+          if (typeof tur.resolvedModel === "string" && tur.resolvedModel) found.sub.model = tur.resolvedModel;
+          if (typeof tur.totalToolUseCount === "number") {
+            item.progress = { ...item.progress, toolUses: tur.totalToolUseCount };
+          }
+          syncSubagentInfo(item, found.sub);
+        }
+      }
+      if (c.subagents.has(item.id)) finalizeSubagent(c, item);
       changed.push(i);
     }
     return changed;

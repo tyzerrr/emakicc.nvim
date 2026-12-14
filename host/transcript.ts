@@ -27,11 +27,12 @@ function promptText(content: unknown): string | null {
 }
 
 const isOwnMessage = (e: any) => (e.type === "user" || e.type === "assistant") && !e.isSidechain && !e.isMeta;
+const isSubagentMessage = (e: any) => (e.type === "user" || e.type === "assistant") && !e.isMeta;
 
-export function loadTranscript(lines: string[]): Conversation {
+function loadMessages(lines: string[], predicate: (e: any) => boolean): Conversation {
   const c = create();
   for (const e of parse(lines)) {
-    if (!isOwnMessage(e)) continue;
+    if (!predicate(e)) continue;
     const text = e.type === "user" ? promptText(e.message?.content) : null;
     if (text !== null) addUser(c, text);
     // 記録では、stream-json の tool_use_result が toolUseResult という名前で残っている
@@ -41,6 +42,15 @@ export function loadTranscript(lines: string[]): Conversation {
   c.pending = 0;
   c.activity = null;
   return c;
+}
+
+export function loadTranscript(lines: string[]): Conversation {
+  return loadMessages(lines, isOwnMessage);
+}
+
+// サブエージェントの記録(agent-<agentId>.jsonl)は全行に isSidechain: true が付くため、それを許容して読み込む
+export function loadSubagentTranscript(lines: string[]): Conversation {
+  return loadMessages(lines, isSubagentMessage);
 }
 
 function assistantTexts(content: unknown): string[] {
@@ -84,11 +94,29 @@ export function isSafeSessionId(sessionId: string): boolean {
   return sessionId.length > 0 && sessionId !== "." && sessionId !== ".." && !/[\\/\0]/.test(sessionId);
 }
 
-export const transcriptPath = (cwd: string, sessionId: string) => join(homedir(), ".claude", "projects", projectDirName(cwd), `${sessionId}.jsonl`);
+const claudeHome = () => process.env.HOME || homedir();
+
+export const transcriptPath = (cwd: string, sessionId: string) => join(claudeHome(), ".claude", "projects", projectDirName(cwd), `${sessionId}.jsonl`);
+
+export const subagentTranscriptPaths = (cwd: string, sessionId: string, agentId: string): string[] => {
+  const dir = join(claudeHome(), ".claude", "projects", projectDirName(cwd));
+  return [
+    join(dir, sessionId, "subagents", `agent-${agentId}.jsonl`),
+    join(dir, `agent-${agentId}.jsonl`),
+  ];
+};
 
 export function readTranscript(cwd: string, sessionId: string): string[] {
   if (!isSafeSessionId(sessionId)) return [];
   try { return readFileSync(transcriptPath(cwd, sessionId), "utf8").split("\n"); } catch { return []; }
+}
+
+export function readSubagentTranscript(cwd: string, sessionId: string, agentId: string): string[] {
+  if (!isSafeSessionId(sessionId) || !isSafeSessionId(agentId)) return [];
+  for (const p of subagentTranscriptPaths(cwd, sessionId, agentId)) {
+    try { return readFileSync(p, "utf8").split("\n"); } catch { /* 次の候補を試す */ }
+  }
+  return [];
 }
 
 // この作業ディレクトリの過去のセッションを、新しい順に返す

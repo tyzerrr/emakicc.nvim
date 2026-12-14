@@ -23,7 +23,7 @@ The name combines *emaki* (絵巻, a Japanese picture scroll) with *cc* for Clau
 - **Search the conversation.** Press `/` in the pane to search, then `n` / `N` to move between matches.
 - **Edit diffs.** Each edit Claude makes shows as a diff with line numbers under its row. `gd` opens the whole change in Neovim's diff view.
 - **Status line.** Your Claude Code `statusLine` appears under the prompt with its colors. The bar above the prompt shows the permission mode and `✻ model effort`, as in Claude Code.
-- **Subagent progress.** While a subagent (the Agent tool) runs, its row lists the tools it uses and shows what it is doing, how many tools it has used and for how long.
+- **Subagent sessions.** While a subagent (the Agent tool) runs, its row lists the tools it uses and shows what it is doing, how many tools it has used and for how long. Click **セッション ↗** on the card or press `gs` (`:EmakiccSubagent`) to drill into the subagent's full conversation (live while running, or loaded from Claude Code's transcript after resuming), then press `q`, `<Esc>`, `<BS>`, or `gs` to return.
 - **Task list.** When Claude keeps a task list, it stays pinned at the bottom of the pane with a mark for each item's state.
 - **Completion in the prompt.** Type `/` for slash commands (built-in ones, your skills and plugin commands) and `@` for files, as in Claude Code's own prompt.
 - **Edited files reload.** When Claude changes a file you have open, the buffer reloads, even in the middle of a response.

@@ -82,7 +82,7 @@ type Block =
   // write: 許可されたら、結果を返す前に本当にファイルを書く(相対パスは作業ディレクトリから)
   // sub: サブエージェントとして、中で動かすツール(本物と同じく parent_tool_use_id を付けて流す)
   // toolUseResult: 本物が結果に添える、ツールごとの詳しい情報(編集なら差分)
-  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean; ask?: boolean; write?: { path: string; content: string }; sub?: { name: string; input: unknown; isError?: boolean }[]; toolUseResult?: unknown };
+  | { type: "tool_use"; name: string; input: unknown; result: string; isError?: boolean; ask?: boolean; write?: { path: string; content: string }; sub?: { name: string; input: unknown; isError?: boolean; toolUseResult?: unknown }[]; toolUseResult?: unknown };
 type Reply = { messages: Block[][]; error?: string; crash?: boolean; streamed?: boolean };
 
 const DIAGRAM = [
@@ -191,6 +191,18 @@ function reply(prompt: string, history: string[]): Reply {
         ] }],
         [text("調べ終わりました。")],
       ] };
+    case "subagent-multi":
+      return { messages: [
+        [
+          { type: "tool_use", name: "Agent", input: { description: "フロント調査", subagent_type: "Explore", prompt: "フロントを確認して" }, result: "フロントに問題はありません。", sub: [
+            { name: "Read", input: { file_path: "web/app.ts" } },
+          ] },
+          { type: "tool_use", name: "Agent", input: { description: "バックエンド修正", subagent_type: "general-purpose", prompt: "sample.lua を直して" }, result: "sample.lua を修正しました。", sub: [
+            { name: "Edit", input: { file_path: "sample.lua", old_string: "local line_1 = 1", new_string: "local line_1 = 99" }, toolUseResult: { originalFile: "local line_1 = 1\nlocal line_2 = 2\n", structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-local line_1 = 1", "+local line_1 = 99"] }] } },
+          ] },
+        ],
+        [text("2件のサブエージェントが完了しました。")],
+      ] };
     case "jp-link":
       return { messages: [[text("[メモ](設計/メモ.md) と [手順](docs/%E6%89%8B%E9%A0%86.md#L3) を参照。\n")]] };
     case "pr-link":
@@ -265,15 +277,17 @@ const COMMANDS = [
   { name: "tdd:red", description: "TDD赤フェーズ - 失敗するテストを書く (user)", argumentHint: "" },
 ];
 
-async function runSubagent(parent: string, tools: { name: string; input: unknown; isError?: boolean }[]) {
+async function runSubagent(parent: string, tools: { name: string; input: unknown; isError?: boolean; toolUseResult?: unknown }[], parentInput?: any) {
   const started = Date.now();
-  emit({ type: "system", subtype: "task_started", tool_use_id: parent, description: "調べる", subagent_type: "general-purpose", session_id: sessionId });
+  const description = typeof parentInput?.description === "string" && parentInput.description ? parentInput.description : "調べる";
+  const subagentType = typeof parentInput?.subagent_type === "string" && parentInput.subagent_type ? parentInput.subagent_type : "general-purpose";
+  emit({ type: "system", subtype: "task_started", tool_use_id: parent, description, subagent_type: subagentType, session_id: sessionId });
   emit({ type: "user", message: { role: "user", content: [{ type: "text", text: "サブエージェントへの指示" }] }, parent_tool_use_id: parent, session_id: sessionId });
   for (const [n, t] of tools.entries()) {
     const id = `${parent}-sub-${n}`;
     emit({ type: "assistant", message: { id: `${id}-m`, role: "assistant", model: MODEL, content: [{ type: "tool_use", id, name: t.name, input: t.input }] }, parent_tool_use_id: parent, session_id: sessionId });
     await sleep(DELAY * 10);
-    emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok", is_error: t.isError === true }] }, parent_tool_use_id: parent, session_id: sessionId });
+    emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok", is_error: t.isError === true }] }, parent_tool_use_id: parent, session_id: sessionId, ...(t.toolUseResult !== undefined ? { tool_use_result: t.toolUseResult } : {}) });
     emit({ type: "system", subtype: "task_progress", tool_use_id: parent, description: `${t.name} を実行`, usage: { total_tokens: 100, tool_uses: n + 1, duration_ms: Date.now() - started + 75000 }, last_tool_name: t.name, session_id: sessionId });
   }
 }
@@ -387,7 +401,7 @@ async function turn(prompt: string) {
     for (const [n, { block, index }] of tools.entries()) {
       if (interrupted && outcomes[n] !== "cancel") continue;
       const denied = outcomes[n] !== "allow";
-      if (!denied && block.sub) await runSubagent(content[index].id, block.sub);
+      if (!denied && block.sub) await runSubagent(content[index].id, block.sub, block.input);
       if (!denied && block.write) writeFileSync(block.write.path, block.write.content);
       const text = denied ? "The user doesn't want to proceed with this tool use. The tool use was rejected." : block.result;
       const result = { role: "user", content: [{ type: "tool_result", tool_use_id: content[index].id, content: text, is_error: denied || block.isError === true }] };

@@ -81,6 +81,23 @@
   .tool .child .name { font-weight:500; }
   .tool .child.is-done .mark { color:var(--ok); } .tool .child.is-error .mark { color:var(--err); }
   .tool .more, .tool .progress { font-size:11px; opacity:.8; }
+  .tool.subagent .more { cursor:pointer; }
+  .tool.subagent .more:hover { text-decoration:underline; color:var(--accent); }
+  .tool .subagent-open { flex:none; font:11px/1.2 -apple-system,"Hiragino Sans",sans-serif; color:var(--accent); background:color-mix(in srgb, var(--accent) 12%, transparent); border:1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius:999px; padding:2px 8px; cursor:pointer; white-space:nowrap; }
+  .tool .subagent-open:hover { background:color-mix(in srgb, var(--accent) 22%, transparent); }
+  #subagent-bar { position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:8px; margin:-18px -18px 14px; padding:8px 14px; background:color-mix(in srgb, var(--card) 96%, transparent); border-bottom:1px solid var(--border); font-size:12.5px; }
+  #subagent-bar[hidden] { display:none; }
+  #subagent-bar .back { flex:none; font:12px/1 -apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--line); border:1px solid var(--border); border-radius:6px; padding:5px 9px; cursor:pointer; }
+  #subagent-bar .back:hover { border-color:var(--accent); color:var(--heading); }
+  #subagent-bar .badge { flex:none; font-size:11px; font-weight:600; color:var(--accent); background:color-mix(in srgb, var(--accent) 14%, transparent); border-radius:4px; padding:2px 6px; }
+  #subagent-bar .title { color:var(--heading); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+  #subagent-bar .type { flex:none; font:11px/1 "JetBrains Mono","SF Mono",Menlo,monospace; color:var(--dim); border:1px solid var(--border); border-radius:4px; padding:2px 6px; }
+  #subagent-bar .type[hidden] { display:none; }
+  #subagent-bar .meta { flex:none; font-size:11.5px; color:var(--dim); white-space:nowrap; }
+  #subagent-bar .meta.is-running { color:var(--accent); }
+  #subagent-bar .meta.is-done { color:var(--ok); }
+  #subagent-bar .meta.is-error { color:var(--err); }
+  #subagent-bar .hint { flex:none; font-size:11px; color:var(--dim); white-space:nowrap; }
   .tool .stat { font-family:"JetBrains Mono","SF Mono",Menlo,monospace; font-size:11.5px; white-space:nowrap; }
   .tool .stat .added { color:var(--ok); } .tool .stat .removed { color:var(--err); }
   .tool .diff { margin:4px 0 6px 1.6em; padding:4px 0; background:var(--bg); border:1px solid var(--line); border-radius:6px; font:12px/1.5 "JetBrains Mono","SF Mono",Menlo,monospace; color:var(--fg); overflow:hidden; }
@@ -126,6 +143,14 @@
 </style>
 </head>
 <body>
+<div id="subagent-bar" hidden>
+  <button class="back" type="button" title="親会話へ戻る (Esc / Backspace)">← 戻る</button>
+  <span class="badge">Subagent</span>
+  <span class="title"></span>
+  <span class="type" hidden></span>
+  <span class="meta"></span>
+  <span class="hint">Esc で戻る</span>
+</div>
 <div id="tasks" hidden></div>
 <div id="empty">下の入力欄から Claude Code に話しかけてください</div>
 <div id="chat"></div>
