@@ -56,4 +56,25 @@ describe("image ヘルパー", function()
 		assert.is_truthy(saved and vim.uv.fs_stat(saved).size > 0)
 		vim.fn.delete(dir, "rf")
 	end)
+
+	it("copy_png_to_clipboard で PNG バイト列をクリップボードへ渡せる", function()
+		local received
+		local ok, err = image.copy_png_to_clipboard("\137PNG\r\n\26\nTEST", {
+			copy_png = function(bytes)
+				received = bytes
+				return true
+			end,
+		})
+		assert.is_true(ok)
+		assert.is_nil(err)
+		assert.are.equal("\137PNG\r\n\26\nTEST", received)
+
+		local ok2, err2 = image.copy_png_to_clipboard("", {
+			copy_png = function()
+				return true
+			end,
+		})
+		assert.is_false(ok2)
+		assert.is_truthy(err2)
+	end)
 end)

@@ -34,6 +34,19 @@ function run(argv) {
 }
 ]]
 
+-- macOS 標準の AppKit (NSPasteboard) で PNG ファイルをクリップボードへ書き込む
+local MACOS_COPY_PNG_JXA = [[
+ObjC.import("AppKit");
+function run(argv) {
+  const src = argv[0];
+  const data = $.NSData.dataWithContentsOfFile($(src));
+  if (!data || data.isNil()) return "READ_ERROR";
+  const pb = $.NSPasteboard.generalPasteboard;
+  pb.clearContents();
+  return pb.setDataForType(data, $.NSPasteboardTypePNG) ? "OK" : "PASTEBOARD_ERROR";
+}
+]]
+
 function M.is_image_path(path)
 	if type(path) ~= "string" or path == "" then
 		return false
@@ -180,6 +193,51 @@ function M.save_clipboard(opts)
 	end
 
 	return nil, "クリップボードに画像がありません"
+end
+
+-- PNG バイト列をシステムのクリップボードへコピーする(図の画像コピー用)
+function M.copy_png_to_clipboard(png_bytes, opts)
+	opts = opts or {}
+	if type(png_bytes) ~= "string" or #png_bytes == 0 then
+		return false, "画像データが空です"
+	end
+	if opts.copy_png then
+		local ok, err = opts.copy_png(png_bytes)
+		if ok then
+			return true, nil
+		end
+		return false, err or "クリップボードへコピーできませんでした"
+	end
+	if vim.fn.has("mac") == 1 then
+		if vim.fn.executable("osascript") ~= 1 then
+			return false, "osascript が見つかりません"
+		end
+		local tmp = vim.fn.tempname() .. ".png"
+		if not write_binary(tmp, png_bytes) then
+			return false, "一時ファイルを書き出せませんでした"
+		end
+		local res = vim.system({ "osascript", "-l", "JavaScript", "-e", MACOS_COPY_PNG_JXA, "--", tmp }, { text = true }):wait(5000)
+		pcall(vim.fn.delete, tmp)
+		if res.code == 0 and vim.trim(res.stdout or "") == "OK" then
+			return true, nil
+		end
+		return false, "クリップボードへ画像をコピーできませんでした"
+	end
+	if vim.env.WAYLAND_DISPLAY and vim.env.WAYLAND_DISPLAY ~= "" and vim.fn.executable("wl-copy") == 1 then
+		local res = vim.system({ "wl-copy", "--type", "image/png" }, { stdin = png_bytes, text = false }):wait(5000)
+		if res.code == 0 then
+			return true, nil
+		end
+		return false, "wl-copy に失敗しました"
+	end
+	if vim.fn.executable("xclip") == 1 then
+		local res = vim.system({ "xclip", "-selection", "clipboard", "-t", "image/png" }, { stdin = png_bytes, text = false }):wait(5000)
+		if res.code == 0 then
+			return true, nil
+		end
+		return false, "xclip に失敗しました"
+	end
+	return false, "画像コピー用のクリップボードツールが見つかりません"
 end
 
 -- 質問文に含まれる `[Image #N]` タグを解決し、実際に添付する画像パス一覧とタグ除去後の本文・使用済みIDを返す
