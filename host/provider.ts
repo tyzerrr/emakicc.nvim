@@ -16,6 +16,15 @@ export type SessionSummary = {
   searchLines?: string[];
 };
 
+export type SubagentSummary = {
+  id: string;
+  title: string;
+  subagentType?: string;
+  agentId?: string;
+  status: "running" | "done" | "error";
+  toolCount: number;
+};
+
 export type McpServerStatusKind =
   | "connected"
   | "needs-auth"
@@ -79,6 +88,8 @@ export type AgentEvent =
   | { type: "tool_result"; id: string; result: string; isError: boolean; edit?: FileEdit | null }
   | { type: "subagent_tool_start"; parentId: string; id: string; name: string; input: any }
   | { type: "subagent_tool_done"; parentId: string; id: string; isError: boolean }
+  | { type: "subagent_meta"; parentId: string; title?: string; subagentType?: string; agentId?: string; model?: string }
+  | { type: "subagent_event"; parentId: string; event: AgentEvent }
   | { type: "tool_progress"; parentId: string; description?: string; toolUses?: number; seconds?: number }
   | { type: "permission_request"; id: string; tool: string; input: any; description?: string; alwaysLabel?: string; meta?: unknown }
   | { type: "permission_cancel"; id?: string }
@@ -137,6 +148,7 @@ export interface AgentProvider {
   readonly id: ProviderId;
   createSession(config: ChatConfig, spec: SessionSpec, conversation: Conversation, callbacks: AgentSessionCallbacks): AgentSession;
   loadConversation(config: ChatConfig, sessionId: string): Conversation | null;
+  loadSubagentConversation?(config: ChatConfig, sessionId: string, agentId: string): Conversation | null;
   listSessions(config: ChatConfig): Promise<SessionSummary[]> | SessionSummary[];
   previewSession?(config: ChatConfig, sessionId: string): Promise<string[] | null> | string[] | null;
   dispose(): void;

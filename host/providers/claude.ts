@@ -10,7 +10,7 @@ import { autoModeAvailable, nextMode } from "../modes";
 import type { AgentEvent, AgentProvider, AgentSession, AgentSessionCallbacks, ChatConfig, McpAuthResult, McpServerInfo, McpServerStatusKind, McpStatusResult, SessionSpec, SessionSummary } from "../provider";
 import { effortQuery, initialModel, modelFromLabel, modelName, parseAnsi, parseEffortStatus, rateLimits, readSettings, statusInput, type RateLimits } from "../status";
 import { formatConversationPreview } from "../preview";
-import { isSafeSessionId, listSessions, loadTranscript, readTranscript, transcriptPath } from "../transcript";
+import { isSafeSessionId, listSessions, loadSubagentTranscript, loadTranscript, readSubagentTranscript, readTranscript, transcriptPath } from "../transcript";
 
 const now = () => performance.now();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -56,12 +56,20 @@ function resultText(content: unknown): string {
   return "";
 }
 
+function userPromptText(content: unknown): string | null {
+  if (typeof content === "string") return content.trim() ? content : null;
+  if (!Array.isArray(content) || content.some((b) => b?.type === "tool_result")) return null;
+  const text = content.map((b) => (b?.type === "text" ? b.text : "")).join("");
+  return text.trim() ? text : null;
+}
+
 // Claude Code の 1 行イベント(stream-json)を、プロバイダ非依存の AgentEvent 列へ変換する。
 export class ClaudeEventTranslator {
   private blocks = new Map<number, { kind: "text" | "tool"; id?: string; blockId?: string; hasText: boolean; json: string }>();
   private blockSeq = 0;
   private streamedMessages = new Set<string>();
   private tools = new Map<string, { name: string; input: any }>();
+  private subTranslators = new Map<string, ClaudeEventTranslator>();
   private tasks: Task[];
   private model: string | undefined;
 
@@ -238,6 +246,22 @@ export class ClaudeEventTranslator {
       });
       return out;
     }
+    if (msg.type === "system" && msg.subtype === "task_started") {
+      if (typeof msg.tool_use_id === "string" && msg.tool_use_id) {
+        const subagentType = typeof msg.subagent_type === "string" && msg.subagent_type
+          ? msg.subagent_type
+          : (typeof msg.task_type === "string" && msg.task_type ? msg.task_type : undefined);
+        out.push({
+          event: {
+            type: "subagent_meta",
+            parentId: msg.tool_use_id,
+            title: typeof msg.description === "string" && msg.description ? msg.description : undefined,
+            subagentType,
+          },
+        });
+      }
+      return out;
+    }
     if (msg.type === "system" && msg.subtype === "task_progress") {
       out.push({
         event: {
@@ -257,13 +281,32 @@ export class ClaudeEventTranslator {
       return out;
     }
     if (msg.parent_tool_use_id) {
+      const parentId = String(msg.parent_tool_use_id);
       if (msg.type === "assistant" || msg.type === "user") {
         for (const block of Array.isArray(msg.message?.content) ? msg.message.content : []) {
           if (msg.type === "assistant" && block.type === "tool_use") {
-            out.push({ event: { type: "subagent_tool_start", parentId: msg.parent_tool_use_id, id: block.id, name: block.name, input: block.input ?? {} } });
+            out.push({ event: { type: "subagent_tool_start", parentId, id: block.id, name: block.name, input: block.input ?? {} } });
           } else if (msg.type === "user" && block.type === "tool_result") {
-            out.push({ event: { type: "subagent_tool_done", parentId: msg.parent_tool_use_id, id: block.tool_use_id, isError: block.is_error === true } });
+            out.push({ event: { type: "subagent_tool_done", parentId, id: block.tool_use_id, isError: block.is_error === true } });
           }
+        }
+      }
+      // サブエージェント内の発言・ツール・差分も専用の会話へ記録する(親画面には出さない)
+      if (msg.type === "user") {
+        const prompt = userPromptText(msg.message?.content);
+        if (prompt !== null) {
+          out.push({ event: { type: "subagent_event", parentId, event: { type: "user_replay", text: prompt } }, visual: false });
+        }
+      }
+      if (msg.type === "stream_event" || msg.type === "assistant" || (msg.type === "user" && hasToolResult)) {
+        let subTr = this.subTranslators.get(parentId);
+        if (!subTr) {
+          subTr = new ClaudeEventTranslator();
+          this.subTranslators.set(parentId, subTr);
+        }
+        for (const inner of subTr.translate({ ...msg, parent_tool_use_id: null }, false)) {
+          if (inner.event.type === "usage" || inner.event.type === "tasks" || inner.event.type === "session_info" || inner.event.type === "files_changed") continue;
+          out.push({ event: { type: "subagent_event", parentId, event: inner.event }, visual: false });
         }
       }
       if (hasToolResult) out.push({ event: { type: "files_changed" }, visual: false });
@@ -295,6 +338,23 @@ export class ClaudeEventTranslator {
         const result = resultText(block.content);
         const isError = block.is_error === true;
         const edit = !isError && tool ? fileEdit(tool.name, tool.input, msg.tool_use_result) : null;
+        const tur = msg.tool_use_result;
+        if (tur && typeof tur === "object" && typeof tur.agentId === "string" && tur.agentId) {
+          out.push({
+            event: {
+              type: "subagent_meta",
+              parentId: block.tool_use_id,
+              agentId: tur.agentId,
+              title: typeof tur.description === "string" && tur.description ? tur.description : undefined,
+              subagentType: typeof tur.agentType === "string" && tur.agentType ? tur.agentType : undefined,
+              model: typeof tur.resolvedModel === "string" && tur.resolvedModel ? tur.resolvedModel : undefined,
+            },
+          });
+          if (typeof tur.totalToolUseCount === "number") {
+            out.push({ event: { type: "tool_progress", parentId: block.tool_use_id, toolUses: tur.totalToolUseCount } });
+          }
+        }
+        this.subTranslators.delete(block.tool_use_id);
         out.push({ event: { type: "tool_result", id: block.tool_use_id, result, isError, edit } });
         if (!isError && tool && this.applyTaskTool(tool, result)) {
           out.push({ event: { type: "tasks", tasks: this.tasks.map((t) => ({ ...t })) } });
@@ -577,6 +637,12 @@ export class ClaudeProvider implements AgentProvider {
 
   loadConversation(config: ChatConfig, sessionId: string): Conversation {
     return loadTranscript(readTranscript(config.cwd, sessionId));
+  }
+
+  loadSubagentConversation(config: ChatConfig, sessionId: string, agentId: string): Conversation | null {
+    const lines = readSubagentTranscript(config.cwd, sessionId, agentId);
+    if (lines.length === 0) return null;
+    return loadSubagentTranscript(lines);
   }
 
   listSessions(config: ChatConfig): SessionSummary[] {

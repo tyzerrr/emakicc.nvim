@@ -4,7 +4,7 @@ import { writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CdpHost, type Frame } from "./cdp";
-import { addUser, applyEvent, create, fail, interrupt, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
+import { addUser, applyEvent, create, ensureSubagent, fail, interrupt, listSubagents, pendingPermissions, permissionSummary, resolvePermission, type Conversation, type Decision } from "./conversation";
 import { formatUnifiedPatch } from "./diff";
 import { loadImageAttachments } from "./images";
 import { markShown, summarize, type Turn, type Update } from "./metrics";
@@ -80,9 +80,11 @@ function onShown(n: number) {
   if (latest) { const f = latest; latest = null; emit(f); }
 }
 
-// ページからの知らせ(拡大ビューアの開閉など)はNeovimへそのまま渡す。許可の確認への答えだけはここで処理する。
+// ページからの知らせ(拡大ビューアの開閉など)はNeovimへそのまま渡す。許可の確認・サブエージェント開閉はここで処理する。
 host.onNotify = (message) => {
   if (message.event === "permission") answerPermission(sessions.get(message.tab), message.id, message.decision);
+  else if (message.event === "subagent_open") dispatch({ type: "subagent.open", tab: message.tab, tool: message.tool });
+  else if (message.event === "subagent_close") dispatch({ type: "subagent.close", tab: message.tab });
   else send({ type: "page", ...message });
 };
 host.onSpawn = (pid, profile) => send({ type: "chrome", pid, profile });
@@ -123,9 +125,31 @@ host.onRestore = async (evalRaw) => {
       s.reportedBusy = busy;
       send({ type: "state", tab: s.tab, busy, sessionId: c.sessionId, model: c.model });
     }
+    if (s.openSubagent) {
+      const sub = c.subagents.get(s.openSubagent);
+      if (sub) {
+        const vid = subViewId(s.tab, s.openSubagent);
+        const subItems = [...sub.conversation.items];
+        c.subagentDirty.get(s.openSubagent)?.clear();
+        s.subagentShown.set(s.openSubagent, subItems.length);
+        const meta = subagentBarMeta(s, s.openSubagent);
+        s.lastSubagentMeta = meta ? JSON.stringify(meta) : "";
+        const subCalls = subItems.map((item, i) => `emakicc.set(${JSON.stringify(vid)}, ${i}, ${JSON.stringify(item)})`);
+        subCalls.push(`emakicc.status(${JSON.stringify(vid)}, ${JSON.stringify({ busy: sub.conversation.busy, activity: sub.conversation.activity })})`);
+        await evalRaw(subCalls.join(";") + ";0");
+      } else {
+        s.openSubagent = null;
+      }
+    }
   }
   if (active && sessions.has(active)) {
-    await evalRaw(`emakicc.show(${JSON.stringify(active)})`);
+    const cur = sessions.get(active)!;
+    if (cur.openSubagent) {
+      const meta = subagentBarMeta(cur, cur.openSubagent);
+      await evalRaw(`emakicc.openSubagent(${JSON.stringify(subViewId(cur.tab, cur.openSubagent))}, ${JSON.stringify(meta)})`);
+    } else {
+      await evalRaw(`emakicc.show(${JSON.stringify(active)})`);
+    }
   }
   // 作り直したページは拡大ビューアが閉じた状態で始まるため、Neovim 側の状態も揃える
   send({ type: "page", event: "viewer", open: false });
@@ -161,6 +185,11 @@ type Session = {
   lastStatus: string;
   // 閉じた後にも、止めたエージェントの最後の出力が届くことがある。それを画面に出すと、消した会話の表示が復活してしまう。
   closed: boolean;
+  // 現在ドリルダウン表示しているサブエージェントの親ツールID
+  openSubagent: string | null;
+  subagentShown: Map<string, number>;
+  lastSubagentMeta: string;
+  lastSubagentStatus: string;
 };
 const sessions = new Map<string, Session>();
 let chat: ChatConfig | null = null;
@@ -168,14 +197,57 @@ let currentTheme: unknown = null;
 let openedResolve: (() => void) | null = null;
 const opened = new Promise<void>((r) => { openedResolve = r; });
 let active: string | null = null;
+let reportedSubagentKey = "";
 const DEFAULT_TAB = "1";
+
+function reportSubagentState(open: boolean, tab: string, tool?: string, title?: string) {
+  const key = open ? `${tab}:${tool ?? ""}` : "";
+  if (key === reportedSubagentKey) return;
+  reportedSubagentKey = key;
+  send({ type: "page", event: "subagent", open, tab, ...(open ? { tool, title } : {}) });
+}
+
+const subViewId = (tab: string, toolId: string) => `sub:${tab}:${toolId}`;
+
+function subagentBarMeta(s: Session, toolId: string) {
+  const item = s.conversation.items.find((it) => it.kind === "tool" && it.id === toolId) as Extract<import("./conversation").Item, { kind: "tool" }> | undefined;
+  const sub = s.conversation.subagents.get(toolId);
+  if (!item || !sub) return null;
+  const toolCount = Math.max(
+    item.progress?.toolUses ?? 0,
+    item.children?.length ?? 0,
+    sub.conversation.items.filter((x) => x.kind === "tool").length,
+  );
+  return {
+    tab: s.tab,
+    tool: toolId,
+    title: sub.title,
+    subagentType: sub.subagentType ?? null,
+    status: item.status,
+    toolCount,
+  };
+}
+
+function hasPendingSubagentUpdate(s: Session): boolean {
+  if (!s.openSubagent) return false;
+  const sub = s.conversation.subagents.get(s.openSubagent);
+  if (!sub) return false;
+  const dirty = s.conversation.subagentDirty.get(s.openSubagent);
+  if (dirty && dirty.size > 0) return true;
+  const shown = s.subagentShown.get(s.openSubagent) ?? 0;
+  if (shown !== sub.conversation.items.length) return true;
+  const meta = subagentBarMeta(s, s.openSubagent);
+  if ((meta ? JSON.stringify(meta) : "") !== s.lastSubagentMeta) return true;
+  const statusKey = JSON.stringify({ busy: sub.conversation.busy, activity: sub.conversation.activity });
+  return statusKey !== s.lastSubagentStatus;
+}
 
 // 文章は数msおきに届く。届くたびにページを更新すると描画が追いつかないので、変わった発言をまとめて送る。
 async function flush(s: Session) {
   if (s.flushing) return;
   s.flushing = true;
   const c = s.conversation;
-  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.reportedBusy !== c.busy || s.lastActivity !== c.activity || s.lastPermissions !== pendingPermissions(c).join() || s.lastTasks !== c.tasksVersion || s.shown > c.items.length)) {
+  while (!s.closed && (s.dirty.size || s.lastBusy !== c.busy || s.reportedBusy !== c.busy || s.lastActivity !== c.activity || s.lastPermissions !== pendingPermissions(c).join() || s.lastTasks !== c.tasksVersion || s.shown > c.items.length || hasPendingSubagentUpdate(s))) {
     // 取り戻した質問は、送る前に会話から外れていることがある
     const indexes = [...s.dirty].filter((i) => i < c.items.length).sort((a, b) => a - b);
     s.dirty.clear();
@@ -198,6 +270,39 @@ async function flush(s: Session) {
       s.lastBusy = c.busy;
       s.lastActivity = c.activity;
       calls.push(`emakicc.status(${tab}, ${JSON.stringify({ busy: s.lastBusy, activity: s.lastActivity })})`);
+    }
+    if (s.openSubagent) {
+      const subId = s.openSubagent;
+      const sub = c.subagents.get(subId);
+      if (sub) {
+        const sc = sub.conversation;
+        const vid = JSON.stringify(subViewId(s.tab, subId));
+        const dirtySet = c.subagentDirty.get(subId);
+        const subShown = s.subagentShown.get(subId) ?? 0;
+        const subIndexes = new Set<number>();
+        if (dirtySet) {
+          for (const idx of dirtySet) if (idx < sc.items.length) subIndexes.add(idx);
+          dirtySet.clear();
+        }
+        for (let idx = subShown; idx < sc.items.length; idx++) subIndexes.add(idx);
+        for (const idx of [...subIndexes].sort((a, b) => a - b)) {
+          calls.push(`emakicc.set(${vid}, ${idx}, ${JSON.stringify(sc.items[idx])})`);
+        }
+        if (subShown > sc.items.length) calls.push(`emakicc.trim(${vid}, ${sc.items.length})`);
+        s.subagentShown.set(subId, sc.items.length);
+        const statusObj = { busy: sc.busy, activity: sc.activity };
+        const statusKey = JSON.stringify(statusObj);
+        if (statusKey !== s.lastSubagentStatus) {
+          s.lastSubagentStatus = statusKey;
+          calls.push(`emakicc.status(${vid}, ${statusKey})`);
+        }
+        const meta = subagentBarMeta(s, subId);
+        const metaKey = meta ? JSON.stringify(meta) : "";
+        if (metaKey !== s.lastSubagentMeta) {
+          s.lastSubagentMeta = metaKey;
+          if (meta && s.tab === active) calls.push(`emakicc.updateSubagentBar(${metaKey})`);
+        }
+      }
     }
     if (s.reportedBusy !== c.busy) {
       s.reportedBusy = c.busy;
@@ -252,10 +357,14 @@ function newSession(msg: { tab: string; provider?: ProviderId; sessionId?: strin
   const providerId = msg.provider ?? chat.provider ?? DEFAULT_PROVIDER;
   const provider = registry.get(providerId);
   const conversation = (msg.loadFrom && provider.loadConversation(chat, msg.loadFrom)) || create();
+  if (!conversation.sessionId && (msg.loadFrom || msg.resume || msg.sessionId)) {
+    conversation.sessionId = msg.loadFrom ?? msg.resume ?? msg.sessionId;
+  }
   const s: Session = {
     tab: msg.tab, provider: provider.id, conversation, agent: null as any,
     dirty: new Set(), flushing: false, lastBusy: false, reportedBusy: false, lastActivity: null, lastPermissions: "",
     lastTasks: 0, shown: 0, lastStatus: "", pendingVisual: false, turn: null, closed: false,
+    openSubagent: null, subagentShown: new Map(), lastSubagentMeta: "", lastSubagentStatus: "",
   };
   s.agent = provider.createSession(chat, msg, conversation, {
     onSpawn: () => { startup.claudeSpawnAt ??= now(); },
@@ -298,10 +407,95 @@ function newSession(msg: { tab: string; provider?: ProviderId; sessionId?: strin
 // statusLine には時刻など、イベントがなくても変わるものがある
 setInterval(() => { const s = active ? sessions.get(active) : undefined; if (s) s.agent.refreshStatus(); }, 10000).unref();
 
+function hydrateSubagent(s: Session, toolId: string) {
+  const found = ensureSubagent(s.conversation, toolId);
+  if (!found) return null;
+  const { item, sub } = found;
+  const sc = sub.conversation;
+  // ディスク上の記録(agent-<agentId>.jsonl)があれば読み込み、再開後やバックグラウンド実行のサブエージェントも全履歴を見せる
+  if (sub.agentId && s.conversation.sessionId && chat) {
+    const provider = registry.get(s.provider);
+    const disk = provider.loadSubagentConversation?.(chat, s.conversation.sessionId, sub.agentId);
+    if (disk && disk.items.length > 0 && (sc.items.length === 0 || (item.status !== "running" && disk.items.length >= sc.items.length))) {
+      sc.items = disk.items;
+      sc.edits = disk.edits;
+      sc.busy = item.status === "running";
+      sc.activity = null;
+      s.conversation.subagentDirty.set(toolId, new Set(sc.items.map((_, i) => i)));
+      s.subagentShown.set(toolId, 0);
+    }
+  }
+  // ライブ記録もディスク記録も空のときは、親ツールの prompt と result をフォールバック表示する
+  if (sc.items.length === 0) {
+    const prompt = typeof item.input?.prompt === "string" ? item.input.prompt.trim() : "";
+    if (prompt) sc.items.push({ kind: "user", text: prompt });
+    const res = typeof item.result === "string" ? item.result.trim() : "";
+    if (res) sc.items.push({ kind: "text", text: res, streaming: false });
+    if (sc.items.length > 0) {
+      s.conversation.subagentDirty.set(toolId, new Set(sc.items.map((_, i) => i)));
+      s.subagentShown.set(toolId, 0);
+    }
+  }
+  return found;
+}
+
+async function openSubagentView(s: Session | undefined, toolId: string): Promise<boolean> {
+  if (!s || s.closed || !toolId) return false;
+  const found = hydrateSubagent(s, toolId);
+  if (!found) return false;
+  s.openSubagent = toolId;
+  s.lastSubagentMeta = "";
+  s.lastSubagentStatus = "";
+  const vid = subViewId(s.tab, toolId);
+  const sc = found.sub.conversation;
+  const dirty = s.conversation.subagentDirty.get(toolId);
+  const shown = s.subagentShown.get(toolId) ?? 0;
+  const indexes = new Set<number>();
+  if (dirty) {
+    for (const idx of dirty) if (idx < sc.items.length) indexes.add(idx);
+    dirty.clear();
+  }
+  for (let idx = shown; idx < sc.items.length; idx++) indexes.add(idx);
+  const calls = [...indexes].sort((a, b) => a - b).map((idx) => `emakicc.set(${JSON.stringify(vid)}, ${idx}, ${JSON.stringify(sc.items[idx])})`);
+  if (shown > sc.items.length) calls.push(`emakicc.trim(${JSON.stringify(vid)}, ${sc.items.length})`);
+  s.subagentShown.set(toolId, sc.items.length);
+  const statusObj = { busy: sc.busy, activity: sc.activity };
+  s.lastSubagentStatus = JSON.stringify(statusObj);
+  calls.push(`emakicc.status(${JSON.stringify(vid)}, ${s.lastSubagentStatus})`);
+  const meta = subagentBarMeta(s, toolId);
+  s.lastSubagentMeta = meta ? JSON.stringify(meta) : "";
+  if (s.tab === active) {
+    calls.push(`emakicc.openSubagent(${JSON.stringify(vid)}, ${JSON.stringify(meta)})`);
+  }
+  await host.eval(calls.join(";") + ";0", false, { retryOnDisconnect: true }).catch((e) => send({ type: "error", message: String(e) }));
+  if (s.tab === active) reportSubagentState(true, s.tab, toolId, found.sub.title);
+  return true;
+}
+
+async function closeSubagentView(s: Session | undefined): Promise<boolean> {
+  if (!s || s.closed || !s.openSubagent) return false;
+  s.openSubagent = null;
+  s.lastSubagentMeta = "";
+  s.lastSubagentStatus = "";
+  if (s.tab === active) {
+    await host.eval(`emakicc.closeSubagent(${JSON.stringify(s.tab)})`, false, { retryOnDisconnect: true }).catch(() => {});
+    reportSubagentState(false, s.tab);
+  }
+  return true;
+}
+
 async function selectSession(tab: string) {
-  if (!sessions.has(tab)) return;
+  const s = sessions.get(tab);
+  if (!s) return;
   active = tab;
-  await host.eval(`emakicc.show(${JSON.stringify(tab)})`, false, { retryOnDisconnect: true }).catch(() => {});
+  if (s.openSubagent) {
+    const meta = subagentBarMeta(s, s.openSubagent);
+    await host.eval(`emakicc.openSubagent(${JSON.stringify(subViewId(tab, s.openSubagent))}, ${JSON.stringify(meta)})`, false, { retryOnDisconnect: true }).catch(() => {});
+    reportSubagentState(true, tab, s.openSubagent, meta?.title);
+  } else {
+    await host.eval(`emakicc.closeSubagent(${JSON.stringify(tab)})`, false, { retryOnDisconnect: true }).catch(() => {});
+    reportSubagentState(false, tab);
+  }
 }
 
 async function openSession(msg: any) {
@@ -402,13 +596,31 @@ async function handle(msg: any) {
       break;
     case "diff": {
       // Neovim の差分表示で開く、編集の前後の中身(全文がない編集はハンクを unified diff として渡す)
-      const edit = sessions.get(msg.tab)?.conversation.edits.get(msg.tool);
+      const s = sessions.get(msg.tab);
+      const edit = s?.conversation.edits.get(msg.tool)
+        ?? (s?.openSubagent ? s.conversation.subagents.get(s.openSubagent)?.conversation.edits.get(msg.tool) : undefined);
       const patch = edit && (edit.before == null || edit.after == null) && edit.hunks.length > 0 ? formatUnifiedPatch(edit) : null;
       send({
         type: "result",
         id: msg.id,
         value: edit ? { path: edit.path, before: edit.before ?? null, after: edit.after ?? null, patch } : null,
       });
+      break;
+    }
+    case "subagents.list": {
+      const s = target(msg);
+      const value = s ? listSubagents(s.conversation) : [];
+      send({ type: "result", id: msg.id, value });
+      break;
+    }
+    case "subagent.open": {
+      const ok = await openSubagentView(target(msg), typeof msg.tool === "string" ? msg.tool : "");
+      if (msg.id) send({ type: "result", id: msg.id, value: ok });
+      break;
+    }
+    case "subagent.close": {
+      const ok = await closeSubagentView(target(msg));
+      if (msg.id) send({ type: "result", id: msg.id, value: ok });
       break;
     }
     case "sessions.list": {
@@ -514,6 +726,7 @@ async function handle(msg: any) {
       const loaded = loadImageAttachments(chat?.cwd ?? process.cwd(), explicitImages, text);
       for (const w of loaded.warnings) send({ type: "error", message: w });
       if (!text.trim() && !extraContext && loaded.attachments.length === 0) break;
+      if (s.openSubagent) await closeSubagentView(s);
       const agentText = extraContext ? (text.trim() ? `${text}\n\n${extraContext}` : extraContext) : text;
       turn = { label: msg.label, promptAt: now(), updates: [], frames: 0, frameBytes: 0, loopLagMaxMs: 0 };
       s.turn = turn;
@@ -591,7 +804,7 @@ async function handle(msg: any) {
 // 会話の作成や切り替えは、前のものが終わってから順に行う(ページの準備ができる前に次が走ると表示が食い違う)。
 // 大きさの変更も順に行う。起動の途中で届いたものをすぐ処理すると、起動時の大きさで上書きされて失われる。
 // スクロールや受領の返事は待たせると体感が悪くなるので、届いたらすぐ処理する。
-const ORDERED = new Set(["open", "theme", "resize", "session.new", "session.select", "session.close", "prompt"]);
+const ORDERED = new Set(["open", "theme", "resize", "session.new", "session.select", "session.close", "subagent.open", "subagent.close", "prompt"]);
 let chain: Promise<void> = Promise.resolve();
 function dispatch(msg: any) {
   const run = () => handle(msg).catch((e) => { send({ type: "error", message: String(e?.stack ?? e) }); });

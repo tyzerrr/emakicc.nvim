@@ -14,6 +14,7 @@ local commands = require("emakicc.commands")
 local history = require("emakicc.history")
 local picker = require("emakicc.picker")
 local mcp_picker = require("emakicc.mcp_picker")
+local subagent_picker = require("emakicc.subagent_picker")
 local image = require("emakicc.image")
 local context = require("emakicc.context")
 
@@ -475,6 +476,8 @@ local function on_message(msg)
 	elseif msg.type == "page" then
 		if msg.event == "viewer" then
 			on_viewer(msg.open)
+		elseif msg.event == "subagent" then
+			state.subagent_open = msg.open == true
 		elseif msg.event == "copy" and type(msg.text) == "string" then
 			copy_to_registers(msg.text, msg.charwise == true)
 		elseif msg.event == "open" and type(msg.path) == "string" then
@@ -615,7 +618,7 @@ local function pass_through(key)
 end
 
 local function on_wheel(key, direction)
-	if not win_visible() or picker.is_open() or mcp_picker.is_open() then
+	if not win_visible() or picker.is_open() or mcp_picker.is_open() or subagent_picker.is_open() then
 		return pass_through(key)
 	end
 	local p = pointer()
@@ -640,7 +643,7 @@ end
 
 -- クリックとドラッグをページへ渡す。ボタンを押す、図をつかんで動かす、といった操作はページ側が判断する。
 local function on_mouse(key)
-	if not win_visible() or picker.is_open() or mcp_picker.is_open() then
+	if not win_visible() or picker.is_open() or mcp_picker.is_open() or subagent_picker.is_open() then
 		if state then
 			state.dragging = false
 		end
@@ -816,19 +819,27 @@ local function map_keys(buf)
 	map("<C-b>", function() M.scroll(-page()) end)
 	map("gg", function() M.eval("emakicc.scrollTo(0)") end)
 	map("G", function() M.eval("emakicc.bottom()") end)
-	-- 拡大ビューアが開いていればそれを閉じ、開いていなければ会話画面を隠す(会話は続いたまま)
+	-- 拡大ビューアが開いていればそれを閉じ、サブエージェント表示中なら親会話へ戻る。それ以外は会話画面を隠す(会話は続いたまま)。
 	map("q", function()
 		M.eval("emakicc.closeViewer()", function(was_open)
-			if not was_open then
+			if was_open then
+				return
+			end
+			if not M.close_subagent() then
 				M.hide()
 			end
 		end)
 	end)
-	-- 拡大ビューアが開いていればそれを閉じる。開いていなければ、Claude Code と同じく応答を中断する。
+	-- 拡大ビューアが開いていればそれを閉じ、サブエージェント表示中なら親会話へ戻る。それ以外は応答を中断する。
 	map("<Esc>", function()
-		if state.viewer_open or not M.interrupt() then
+		if state.viewer_open then
+			M.eval("emakicc.closeViewer()")
+		elseif not M.close_subagent() and not M.interrupt() then
 			M.eval("emakicc.closeViewer()")
 		end
+	end)
+	map("<BS>", function()
+		M.close_subagent()
 	end)
 	map("z", M.toggle_viewer)
 	map("h", function() M.eval("emakicc.panX(-60)") end)
@@ -852,6 +863,7 @@ local function map_keys(buf)
 	map("gY", M.yank_response)
 	map("gf", M.follow)
 	map("gd", M.open_diff)
+	map("gs", M.open_subagent)
 	map("/", function()
 		M.search()
 	end)
@@ -1085,6 +1097,79 @@ function M.open_diff()
 			end
 		end
 		send({ type = "diff", tab = tab.id, tool = tool, id = state.eval_id })
+	end)
+end
+
+-- サブエージェントの会話表示を閉じて親会話へ戻る。閉じたときは true を返す。
+function M.close_subagent()
+	local tab = state and tabs.active(state.tabs)
+	if not (state and state.subagent_open and tab) then
+		return false
+	end
+	state.subagent_open = false
+	send({ type = "subagent.close", tab = tab.id })
+	return true
+end
+
+-- サブエージェントのセッションを会話画面内に開く。
+-- すでに開いていれば親会話へ戻り、複数あるときは Vim ピッカーで選べるようにする。
+function M.open_subagent(tool_id)
+	if not win_valid() then
+		vim.notify("emakicc: 会話画面を開いてから使ってください")
+		return
+	end
+	local tab = tabs.active(state.tabs)
+	if not tab then
+		return
+	end
+	if type(tool_id) == "string" and tool_id ~= "" then
+		vim.cmd("stopinsert")
+		if win_valid() then
+			vim.api.nvim_set_current_win(state.win)
+		end
+		send({ type = "subagent.open", tab = tab.id, tool = tool_id })
+		return
+	end
+	if state.subagent_open then
+		M.close_subagent()
+		return
+	end
+	local open_target = function(id)
+		if not state then
+			return
+		end
+		vim.cmd("stopinsert")
+		if win_valid() then
+			vim.api.nvim_set_current_win(state.win)
+		end
+		send({ type = "subagent.open", tab = tab.id, tool = id })
+	end
+	M.eval("emakicc.nearestSubagent()", function(nearest)
+		if not state then
+			return
+		end
+		state.eval_id = state.eval_id + 1
+		state.callbacks[state.eval_id] = function(list)
+			if type(list) ~= "table" or #list == 0 then
+				vim.notify("emakicc: サブエージェントのセッションがありません")
+				return
+			end
+			if #list == 1 then
+				open_target(list[1].id)
+				return
+			end
+			vim.cmd("stopinsert")
+			subagent_picker.open({
+				items = list,
+				initial_id = type(nearest) == "string" and nearest or nil,
+				on_select = function(item)
+					if item and item.id then
+						open_target(item.id)
+					end
+				end,
+			})
+		end
+		send({ type = "subagents.list", tab = tab.id, id = state.eval_id })
 	end)
 end
 
@@ -1585,6 +1670,7 @@ local function create_input_buffer()
 	map("n", "gY", M.yank_response)
 	map("n", "gf", M.follow)
 	map("n", "gd", M.open_diff)
+	map("n", "gs", M.open_subagent)
 	map_permission_keys(buf)
 	-- 候補はこちらで出すので、ほかの補完プラグイン(blink.cmp などが見る印)は止める。両方の一覧が重なってしまう。
 	vim.b[buf].completion = false
@@ -1736,6 +1822,7 @@ end
 function M.hide()
 	picker.close(false)
 	mcp_picker.close(false)
+	subagent_picker.close()
 	if not state then
 		return
 	end
@@ -2336,6 +2423,7 @@ end
 function M.close()
 	picker.close(false)
 	mcp_picker.close(false)
+	subagent_picker.close()
 	if not state then
 		return
 	end
@@ -2383,6 +2471,7 @@ function M.stats()
 		commands = #((tabs.active(state.tabs) or {}).commands or {}),
 		picker = picker.state(),
 		mcp = mcp_picker.state(),
+		subagent_open = state.subagent_open == true,
 		tabs = vim.tbl_map(function(t)
 			return { id = t.id, provider = t.provider, title = t.title, status = t.status, busy = t.busy, forked = t.forked, session_id = t.session_id, prompts = t.prompts }
 		end, state.tabs.items),
