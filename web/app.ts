@@ -13,6 +13,8 @@ import type { Item, Task } from "../host/conversation";
 import { taskPanel } from "./tasks";
 import { subagentView, toolSummary } from "./tools";
 import { findMatches, firstIndex, step } from "./search";
+import { splitCodeHtmlLines } from "./vim";
+import { createVimController } from "./vim-ui";
 
 function configureMermaid(palette: Palette | null) {
   // モデルの出力をそのままHTMLにするので、スクリプトを実行できる要素は通さない
@@ -132,10 +134,12 @@ function diagram(): Diagram {
         drawn = true;
         outer.classList.add("drawn");
         if (stick) toBottom();
+        vim.scheduleRender();
       } catch (e: any) {
         // 途中経過が描けないのは普通のこと(行の途中など)。直前の図を残し、完成版が描けないときだけ知らせる。
         if (block.complete) showSource("failed", "図を描けませんでした: " + String(e?.message ?? e).split("\n")[0], block.code);
         else if (!drawn) showSource("pending", "図を受信中…", block.code);
+        vim.scheduleRender();
       }
     }
     busy = false;
@@ -154,7 +158,14 @@ function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown)
   const el = document.createElement("div");
   const html = markdown.parser(Object.assign([block.token], { links }) as any);
   el.innerHTML = DOMPurify.sanitize(html);
-  el.querySelectorAll("pre code").forEach((c) => hljs.highlightElement(c as HTMLElement));
+  el.querySelectorAll("pre code").forEach((c) => {
+    const code = c as HTMLElement;
+    hljs.highlightElement(code);
+    const lines = splitCodeHtmlLines(code.innerHTML);
+    if (lines.length > 0) {
+      code.innerHTML = lines.map((line) => `<span class="code-line" data-vline="1">${line}</span>`).join("\n");
+    }
+  });
   // コードは、そのままコピーできるようにボタンを付ける(会話は画像なので、文字を選んでコピーはできない)
   el.querySelectorAll("pre").forEach((pre) => {
     const box = document.createElement("div");
@@ -370,6 +381,7 @@ function showSearch() {
   all.set("emakicc-search-current", new (window as any).Highlight(ranges[current]));
   const rect = ranges[current].getBoundingClientRect();
   window.scrollTo(0, window.scrollY + rect.top - window.innerHeight / 2);
+  vim.syncToRange(ranges[current]);
   return { count: ranges.length, index: current + 1 };
 }
 
@@ -417,6 +429,7 @@ function renderTasks() {
   // 固定した欄が会話の末尾を隠さないよう、その高さだけ下に余白を空ける
   document.body.style.paddingBottom = visible ? `${el.offsetHeight + 8}px` : "";
   if (stick) toBottom();
+  vim.scheduleRender();
 }
 
 // ツールの許可の確認。答えを待つ間はボタン付きのカード、答えた後は1行の記録にする。
@@ -521,20 +534,36 @@ document.addEventListener("mouseup", () => {
 const HINT_KEYS = "sdweutpcmvbx";
 let hintLayer: HTMLElement | null = null;
 
+function ensureHintLayer(): HTMLElement {
+  if (!hintLayer) {
+    hintLayer = document.createElement("div");
+    hintLayer.id = "hints";
+    document.body.appendChild(hintLayer);
+  }
+  return hintLayer;
+}
+
 function clearHints() {
   hintLayer?.replaceChildren();
 }
+
+const vim = createVimController({
+  chat,
+  getTabRoot: () => tabOf(activeTab).root,
+  getActiveTabId: () => activeTab,
+  isViewerOpen: () => viewer.isOpen(),
+  getPalette: () => palette,
+  ensureHintLayer,
+  clearHints,
+  notify,
+});
 
 // 表示中の会話の、いま画面に見えているファイルの場所に目印を重ね、(目印, 場所)の一覧を返す
 function showHints(): (FileRef & { label: string })[] {
   clearHints();
   // 拡大ビューアが会話を覆っている間は、どの場所も見えていない
   if (viewer.isOpen()) return [];
-  if (!hintLayer) {
-    hintLayer = document.createElement("div");
-    hintLayer.id = "hints";
-    document.body.appendChild(hintLayer);
-  }
+  const layer = ensureHintLayer();
   const found: (FileRef & { label: string })[] = [];
   for (const el of tabOf(activeTab).root.querySelectorAll<HTMLElement>(".fileref")) {
     if (found.length >= HINT_KEYS.length) break;
@@ -547,7 +576,7 @@ function showHints(): (FileRef & { label: string })[] {
     // 場所の文字に被らないよう、少し左(行頭なら左端)の、行の中央に置く
     badge.style.left = `${Math.max(0, r.left - 19)}px`;
     badge.style.top = `${Math.max(0, r.top + r.height / 2 - 9)}px`;
-    hintLayer.appendChild(badge);
+    layer.appendChild(badge);
     found.push({ label, ...refOf(el) });
   }
   return found;
@@ -565,11 +594,13 @@ function nearest<T extends Element>(selector: string): T | null {
   return best;
 }
 
-// 拡大するときの対象の図
-const nearestDiagram = () => nearest<SVGSVGElement>(".diagram-box.drawn .diagram > svg");
+// 拡大するときの対象の図(Vim カーソルが図の上にあればそれを優先する)
+const nearestDiagram = () => vim.cursorDiagram() ?? nearest<SVGSVGElement>(".diagram-box.drawn .diagram > svg");
 
-// コピーするときの対象のコードブロックの中身
+// コピーするときの対象のコードブロックの中身(Vim カーソルがコードや図の上にあればそれを優先する)
 function nearestCode(): string | null {
+  const fromCursor = vim.cursorCode();
+  if (fromCursor !== null) return fromCursor;
   const el = nearest<HTMLElement>(".codebox, .diagram-box[data-source]");
   if (!el) return null;
   return el.dataset.source ?? codeText(el.querySelector("pre")?.textContent ?? "");
@@ -593,10 +624,22 @@ function fileUrl(path: string): string {
   return `file://${encoded.startsWith("/") ? encoded : "/" + encoded}`;
 }
 
+function renderLinesInto(el: HTMLElement, text: string) {
+  el.replaceChildren();
+  const lines = text.split("\n");
+  lines.forEach((line, idx) => {
+    if (idx > 0) el.appendChild(document.createTextNode("\n"));
+    const span = document.createElement("span");
+    span.dataset.vline = "1";
+    span.textContent = line;
+    el.appendChild(span);
+  });
+}
+
 function renderUser(el: HTMLElement, item: Extract<Item, { kind: "user" }>) {
   el.className = "item user";
   if (!item.images?.length) {
-    el.textContent = item.text;
+    renderLinesInto(el, item.text);
     return;
   }
   el.replaceChildren();
@@ -618,7 +661,7 @@ function renderUser(el: HTMLElement, item: Extract<Item, { kind: "user" }>) {
   if (item.text) {
     const body = document.createElement("div");
     body.className = "user-text";
-    body.textContent = item.text;
+    renderLinesInto(body, item.text);
     el.appendChild(body);
   }
 }
@@ -653,7 +696,9 @@ const emakicc = {
     else { el.className = "item error"; el.textContent = item.text; }
     if (!visible) return;
     document.getElementById("empty")!.hidden = true;
-    if (stick || item.kind === "user") toBottom();
+    const follow = stick || item.kind === "user";
+    if (follow) toBottom();
+    vim.onDomChange(follow);
   },
   // 会話の末尾の発言を消して、length 件にする(送った質問を取り戻したとき)
   trim(id: string, length: number) {
@@ -661,7 +706,10 @@ const emakicc = {
     for (const el of tab.els.splice(length)) el.remove();
     tab.items.length = Math.min(tab.items.length, length);
     for (const i of [...tab.rendered.keys()]) if (i >= length) tab.rendered.delete(i);
-    if (id === activeTab) showBusy();
+    if (id === activeTab) {
+      showBusy();
+      vim.onDomChange(false);
+    }
   },
   status(a: string | { busy: boolean; activity?: string | null }, b?: { busy: boolean; activity?: string | null }) {
     const [id, s] = typeof a === "string" ? [a, b!] : [activeTab, a];
@@ -692,6 +740,7 @@ const emakicc = {
     clearSearch();
     renderTasks();
     if (to.stick) toBottom(); else window.scrollTo(0, to.scrollY);
+    vim.onTabSwitch();
   },
   openSubagent(viewId: string, meta: SubagentBarMeta | null) {
     updateSubagentBar(meta);
@@ -699,7 +748,7 @@ const emakicc = {
     emakicc.show(viewId);
     // 初回表示で先頭から読みやすいよう、まだスクロール位置を触っていない完了済みサブエージェントは先頭に置く
     const t = tabOf(viewId);
-    if (!t.busy && t.scrollY === 0) window.scrollTo(0, 0);
+    if (!t.busy && t.scrollY === 0) vim.gotoTop();
   },
   closeSubagent(parentTabId: string) {
     subagentBar.hidden = true;
@@ -722,6 +771,7 @@ const emakicc = {
         tabs.delete(key);
       }
     }
+    vim.dropTab(id);
   },
   // 今の見た目が画面に描き終わるのを待つ。描き直す前に画面の取り出しを始めると、最初のコマが古い見た目になる。
   // 2回目のフレームの頃には、1回目で変えた見た目が画面に反映されている。フレームが来ない場合に備えて上限も置く。
@@ -745,6 +795,7 @@ const emakicc = {
     for (const d of diagrams) {
       if (d.el.isConnected) d.redraw(); else diagrams.delete(d);
     }
+    vim.scheduleRender();
   },
   // 拡大ビューアを開いている間は、スクロールの操作を図の移動として扱う
   scrollBy(dy: number) { viewer.isOpen() ? viewer.panBy(0, -dy) : window.scrollBy(0, dy); },
@@ -769,6 +820,8 @@ const emakicc = {
   search,
   searchNext,
   clearSearch,
+  vim,
+  setLineNumbers: (enabled: boolean) => vim.setLineNumbers(enabled),
   // 画面の中央にいちばん近いコードブロック(mermaidの図なら、その元の記述)。キー操作でのコピーの対象。
   codeBlock(): string | null { return nearestCode(); },
   // Neovim の差分表示で開く編集(ツールのID)
@@ -781,4 +834,5 @@ const emakicc = {
   maxScroll() { return document.documentElement.scrollHeight - window.innerHeight; },
 };
 (window as any).emakicc = emakicc;
+window.addEventListener("resize", () => vim.scheduleRender());
 metrics.loadMs = Math.round(performance.now());

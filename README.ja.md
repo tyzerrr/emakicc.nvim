@@ -214,6 +214,10 @@ Claude Code と同じく、入力欄の1行目で `↑` を押すと、前に送
 | 場所 | キー | コピーするもの |
 |---|---|---|
 | 会話画面 | マウスで文字をドラッグする。ダブルクリックで単語、3 回クリックで段落 | 選んだ文字。ボタンを離したときにコピーします |
+| 会話画面 | `[count]j`/`k`, `h`/`l`, `w`/`b`/`e`, `0`/`^`/`$`, `[count]gg`/`G`, `H`/`M`/`L`, `{`/`}`, `zz`/`zt`/`zb`, `:EmakiccGoto <行>` | ハイブリッド行番号（現在行は絶対値・その他は相対値）を使った Vim リードオンリー移動 |
+| 会話画面 | `V` / `v` → 移動 → `y`（`o` で始点と終点を反転）、`yy` / `Y` / `[count]yy` / `y<motion>` | 選択した行・文字、またはモーション範囲を Neovim レジスタへコピー |
+| 会話画面 | `gm`（`:EmakiccDiagram`） | 図をヒント文字で選択し、`y`（Mermaid ソースをコピー）・`p`（PNG 画像をクリップボードへコピー）・`z`/`<CR>`（拡大）を実行 |
+| 会話画面 | `ym` / `]m` / `[m` | 図の Mermaid ソースを即コピー / 次・前の図へ移動 |
 | 入力欄・会話画面（ノーマル） | `gy` | 会話画面の中央にいちばん近いコードブロック。mermaid の図なら、その元の記述。 |
 | 入力欄・会話画面（ノーマル） | `gY` | 直近の応答（markdown のまま） |
 | コードブロック・図 | **コピー** をクリック | そのブロック |
@@ -305,6 +309,7 @@ require("emakicc").setup({
   wheel_step = nil,         -- ホイール 1 回で進む量（ピクセル）。既定は 3 行ぶん
   wheel_zoom = 0.03,        -- Ctrl+スクロール 1 回の拡大率の変化（約 3%）
   viewer_fullwidth = true,  -- 拡大ビューアを開いている間、会話画面を全幅にする
+  line_numbers = true,      -- 会話画面にハイブリッド行番号（絶対値＋相対値）を出す
   pinch_zoom = nil,         -- トラックパッドのピンチでビューアを拡大縮小する。macOS では既定で有効。「入力監視」の許可が必要（「ピンチでの拡大縮小」を参照）
   provider = "claude",      -- 既定のプロバイダ（"claude" / "antigravity" / "codex"）
   providers = nil,          -- プロバイダごとの設定（例: { antigravity = { cmd = "agy", args = { "acp" }, model = "gemini-4-neon", effort = "high", mode = "default" }, codex = { cmd = "codex", model = "gpt-6-luna", effort = "high", mode = "default" } }）

@@ -214,6 +214,10 @@ The text goes to the unnamed register, `"0` and `"+` (when your Neovim has a cli
 | Where | Key | What it copies |
 |---|---|---|
 | Pane | Drag over text with the mouse. Double-click for a word, triple-click for a paragraph | The selected text, as soon as you release the button |
+| Pane | `[count]j`/`k`, `h`/`l`, `w`/`b`/`e`, `0`/`^`/`$`, `[count]gg`/`G`, `H`/`M`/`L`, `{`/`}`, `zz`/`zt`/`zb`, `:EmakiccGoto <line>` | Read-only Vim navigation with hybrid (absolute + relative) line numbers |
+| Pane | `V` / `v` → move → `y` (`o` swaps ends), `yy` / `Y` / `[count]yy` / `y<motion>` | Yank selected lines/characters or motion range into Neovim registers |
+| Pane | `gm` (`:EmakiccDiagram`) | Pick a diagram with letter hints, then `y` (Mermaid source), `p` (PNG image to system clipboard), or `z`/`<CR>` (zoom) |
+| Pane | `ym` / `]m` / `[m` | Quick-copy diagram Mermaid source / jump to next or previous diagram |
 | Prompt or pane (normal mode) | `gy` | The code block nearest the middle of the pane. For a mermaid diagram, its source. |
 | Prompt or pane (normal mode) | `gY` | The latest response, as markdown |
 | The code block or diagram | Click **コピー** | That block |
@@ -305,6 +309,7 @@ require("emakicc").setup({
   wheel_step = nil,         -- pixels per wheel event; defaults to three lines
   wheel_zoom = 0.03,        -- zoom change per Ctrl+scroll event (about 3%)
   viewer_fullwidth = true,  -- widen the pane while the zoom viewer is open
+  line_numbers = true,      -- show hybrid (absolute + relative) line numbers in the pane
   pinch_zoom = nil,         -- zoom the viewer with a trackpad pinch; on by default on macOS, needs the Input Monitoring permission (see "Pinch to zoom")
   provider = "claude",      -- default provider ("claude", "antigravity", or "codex")
   providers = nil,          -- per-provider settings (e.g. { antigravity = { cmd = "agy", args = { "acp" }, model = "gemini-4-neon", effort = "high", mode = "default" }, codex = { cmd = "codex", model = "gpt-6-luna", effort = "high", mode = "default" } })

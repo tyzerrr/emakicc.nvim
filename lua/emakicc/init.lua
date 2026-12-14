@@ -144,7 +144,7 @@ local function set_local(win, name, value)
 end
 
 -- 定義より前から呼ぶので、先に名前だけ用意する
-local on_viewer, close_with_last_editor
+local on_viewer, close_with_last_editor, end_diagram_select
 
 local function send(msg)
 	if state and state.job then
@@ -334,6 +334,19 @@ local function render_status()
 	end
 	local busy_label = tab and tab.interrupting and "%#DiagnosticWarn#中断中…%*" or "%#DiagnosticWarn#応答中…%* %#Comment#(Esc で中断)%*"
 	local status = waiting or (tab and tab.busy and busy_label or "待機中")
+	local mode_label
+	if not waiting then
+		if state.diagram_select and state.diagram_select.index ~= nil then
+			mode_label = "%#DiagnosticInfo#-- DIAGRAM --%* %#Comment#(y:ソース p:PNG z:拡大 Esc:戻る)%*"
+		elseif state.vim_mode == "visual-line" then
+			mode_label = "%#Visual#-- VISUAL LINE --%* %#Comment#(y:コピー o:反転 Esc:解除)%*"
+		elseif state.vim_mode == "visual-char" then
+			mode_label = "%#Visual#-- VISUAL --%* %#Comment#(y:コピー o:反転 Esc:解除)%*"
+		end
+	end
+	if mode_label then
+		status = mode_label
+	end
 	local right = keys and ("%#Comment#" .. keys .. " %*") or status_info(tab)
 	-- タブの並びの後は、タブ用の地の色を引きずらない(カラースキームによっては文字が読めない色になる)
 	set_local(state.input_win, "winbar", tabs.label(state.tabs) .. "%* " .. status .. "%=" .. right)
@@ -426,6 +439,9 @@ local function on_message(msg)
 		on_frame(msg)
 	elseif msg.type == "ready" then
 		state.ready = true
+		if state.opts.line_numbers == false then
+			M.eval("emakicc.setLineNumbers(false)")
+		end
 		vim.api.nvim_exec_autocmds("User", { pattern = "EmakiccReady" })
 	elseif msg.type == "result" then
 		local cb = state.callbacks[msg.id]
@@ -482,6 +498,9 @@ local function on_message(msg)
 			on_viewer(msg.open)
 		elseif msg.event == "subagent" then
 			state.subagent_open = msg.open == true
+		elseif msg.event == "vim_mode" and type(msg.mode) == "string" then
+			state.vim_mode = msg.mode
+			render_status()
 		elseif msg.event == "copy" and type(msg.text) == "string" then
 			copy_to_registers(msg.text, msg.charwise == true)
 		elseif msg.event == "open" and type(msg.path) == "string" then
@@ -805,26 +824,188 @@ local function map_permission_keys(buf, fallbacks)
 	end
 end
 
+local function yank_vim_expr(expr)
+	M.eval(expr, function(res)
+		if type(res) == "table" and type(res.text) == "string" then
+			copy_to_registers(res.text, res.charwise == true)
+		else
+			vim.notify("emakicc: コピーする内容がありません")
+		end
+	end)
+end
+
+local function toggle_visual(kind)
+	if not state or state.viewer_open then
+		return
+	end
+	local target = kind == "line" and "visual-line" or "visual-char"
+	-- 連続打鍵(Vjy など)でも非同期通知を待たずに判定できるよう、先に状態を更新しておく
+	state.vim_mode = (state.vim_mode == target) and "normal" or target
+	render_status()
+	M.eval(("emakicc.vim.toggleVisual(%s)"):format(vim.json.encode(kind)), function(info)
+		if state and type(info) == "table" and type(info.mode) == "string" then
+			state.vim_mode = info.mode
+			render_status()
+		end
+	end)
+end
+
+local function clear_visual()
+	if not state or state.vim_mode == "normal" then
+		return false
+	end
+	state.vim_mode = "normal"
+	render_status()
+	M.eval("emakicc.vim.clearVisual()")
+	return true
+end
+
+local function pane_yank()
+	local tab = state and tabs.active(state.tabs)
+	if tab and tab.permission then
+		M.permit("allow")
+		return
+	end
+	if state.vim_mode ~= "normal" then
+		state.vim_mode = "normal"
+		render_status()
+		yank_vim_expr("emakicc.vim.yankSelection()")
+		return
+	end
+	local count1 = vim.v.count
+	local digits = ""
+	local ok, ch = pcall(vim.fn.getcharstr)
+	if not ok or type(ch) ~= "string" then
+		return
+	end
+	while ch:match("^[1-9]$") or (digits ~= "" and ch == "0") do
+		digits = digits .. ch
+		ok, ch = pcall(vim.fn.getcharstr)
+		if not ok or type(ch) ~= "string" then
+			return
+		end
+	end
+	local count2 = digits ~= "" and tonumber(digits) or 0
+	local total = (count1 > 0 and count1 or 1) * (count2 > 0 and count2 or 1)
+	local explicit_count = count1 > 0 and count1 or count2
+	if ch == "y" then
+		yank_vim_expr(("emakicc.vim.yankLines(%d)"):format(total))
+	elseif ch == "m" then
+		M.yank_diagram()
+	elseif ch == "g" then
+		local ok2, ch2 = pcall(vim.fn.getcharstr)
+		if ok2 and ch2 == "g" then
+			yank_vim_expr(("emakicc.vim.yankMotion('gg', %d)"):format(explicit_count))
+		end
+	elseif ch == "G" then
+		yank_vim_expr(("emakicc.vim.yankMotion('G', %d)"):format(explicit_count))
+	elseif ch == "j" or ch == "k" or ch == "{" or ch == "}" or ch == "$" or ch == "0" or ch == "^" or ch == "w" or ch == "b" or ch == "e" then
+		yank_vim_expr(("emakicc.vim.yankMotion(%s, %d)"):format(vim.json.encode(ch), total))
+	end
+end
+
 local function map_keys(buf)
-	local function map(lhs, fn)
-		vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
+	local function map(lhs, fn, opts)
+		vim.keymap.set("n", lhs, fn, vim.tbl_extend("force", { buffer = buf, nowait = true }, opts or {}))
 	end
 	local function page()
 		return state.frame.height
 	end
+	local function move_line(dir)
+		local n = vim.v.count1
+		if state.viewer_open then
+			M.scroll(dir * 60 * n)
+		else
+			M.eval(("emakicc.vim.moveLine(%d, %d)"):format(dir, n))
+		end
+	end
+	local function move_col(dir)
+		local n = vim.v.count1
+		if state.viewer_open then
+			M.eval(("emakicc.panX(%d)"):format(dir * 60 * n))
+		else
+			M.eval(("emakicc.vim.moveCol(%d, %d)"):format(dir, n))
+		end
+	end
+	local function scroll_vp(dy, move_cursor)
+		if state.viewer_open then
+			M.scroll(dy)
+		else
+			M.eval(("emakicc.vim.scrollViewport(%s, %s)"):format(tostring(dy), move_cursor and "true" or "false"))
+		end
+	end
+	local function jump_diagram(dir)
+		if state.viewer_open then
+			return
+		end
+		M.eval(("emakicc.vim.jumpDiagram(%d, %d)"):format(dir, vim.v.count1), function(res)
+			if type(res) == "table" and res.found == false then
+				vim.notify("emakicc: 図がありません")
+			end
+		end)
+	end
+
 	map("<S-Tab>", function() M.cycle_mode() end)
-	map("j", function() M.scroll(60) end)
-	map("k", function() M.scroll(-60) end)
-	map("<C-e>", function() M.scroll(20) end)
-	map("<C-y>", function() M.scroll(-20) end)
-	map("<C-d>", function() M.scroll(page() / 2) end)
-	map("<C-u>", function() M.scroll(-page() / 2) end)
-	map("<C-f>", function() M.scroll(page()) end)
-	map("<C-b>", function() M.scroll(-page()) end)
-	map("gg", function() M.eval("emakicc.scrollTo(0)") end)
-	map("G", function() M.eval("emakicc.bottom()") end)
-	-- 拡大ビューアが開いていればそれを閉じ、サブエージェント表示中なら親会話へ戻る。それ以外は会話画面を隠す(会話は続いたまま)。
+	map("j", function() move_line(1) end)
+	map("<Down>", function() move_line(1) end)
+	map("k", function() move_line(-1) end)
+	map("<Up>", function() move_line(-1) end)
+	map("h", function() move_col(-1) end)
+	map("<Left>", function() move_col(-1) end)
+	map("l", function() move_col(1) end)
+	map("<Right>", function() move_col(1) end)
+	map("w", function() M.eval(("emakicc.vim.word('w', %d)"):format(vim.v.count1)) end)
+	map("b", function() M.eval(("emakicc.vim.word('b', %d)"):format(vim.v.count1)) end)
+	map("e", function() M.eval(("emakicc.vim.word('e', %d)"):format(vim.v.count1)) end)
+	map("0", function() M.eval("emakicc.vim.lineEdge('0')") end)
+	map("^", function() M.eval("emakicc.vim.lineEdge('^')") end)
+	map("$", function() M.eval("emakicc.vim.lineEdge('$')") end)
+	map("<C-e>", function() scroll_vp(20, false) end)
+	map("<C-y>", function() scroll_vp(-20, false) end)
+	map("<C-d>", function() scroll_vp(page() / 2, true) end)
+	map("<C-u>", function() scroll_vp(-page() / 2, true) end)
+	map("<C-f>", function() scroll_vp(page(), true) end)
+	map("<C-b>", function() scroll_vp(-page(), true) end)
+	map("gg", function()
+		if state.viewer_open then
+			M.eval("emakicc.scrollTo(0)")
+		elseif vim.v.count > 0 then
+			M.eval(("emakicc.vim.gotoLine(%d)"):format(vim.v.count))
+		else
+			M.eval("emakicc.vim.gotoTop()")
+		end
+	end)
+	map("G", function()
+		if state.viewer_open then
+			M.eval("emakicc.bottom()")
+		elseif vim.v.count > 0 then
+			M.eval(("emakicc.vim.gotoLine(%d)"):format(vim.v.count))
+		else
+			M.eval("emakicc.vim.gotoBottom()")
+		end
+	end)
+	map("H", function() M.eval("emakicc.vim.viewportJump('H')") end)
+	map("M", function() M.eval("emakicc.vim.viewportJump('M')") end)
+	map("L", function() M.eval("emakicc.vim.viewportJump('L')") end)
+	map("{", function() M.eval(("emakicc.vim.jumpBlock(-1, %d)"):format(vim.v.count1)) end)
+	map("}", function() M.eval(("emakicc.vim.jumpBlock(1, %d)"):format(vim.v.count1)) end)
+	map("]m", function() jump_diagram(1) end)
+	map("[m", function() jump_diagram(-1) end)
+	map("zz", function() M.eval("emakicc.vim.scrollAlign('center')") end)
+	map("zt", function() M.eval("emakicc.vim.scrollAlign('top')") end)
+	map("zb", function() M.eval("emakicc.vim.scrollAlign('bottom')") end)
+	map("V", function() toggle_visual("line") end)
+	map("v", function() toggle_visual("char") end)
+	map("Y", function() yank_vim_expr(("emakicc.vim.yankLines(%d)"):format(vim.v.count1)) end)
+	-- 拡大ビューア・ビジュアルモード・サブエージェント表示の順に閉じ、それ以外は会話画面を隠す(会話は続いたまま)。
 	map("q", function()
+		if state.diagram_select then
+			end_diagram_select()
+			return
+		end
+		if clear_visual() then
+			return
+		end
 		M.eval("emakicc.closeViewer()", function(was_open)
 			if was_open then
 				return
@@ -834,9 +1015,13 @@ local function map_keys(buf)
 			end
 		end)
 	end)
-	-- 拡大ビューアが開いていればそれを閉じ、サブエージェント表示中なら親会話へ戻る。それ以外は応答を中断する。
+	-- 図選択・ビジュアルモード・拡大ビューア・サブエージェント表示の順に閉じ、それ以外は応答を中断する。
 	map("<Esc>", function()
-		if state.viewer_open then
+		if state.diagram_select then
+			end_diagram_select()
+		elseif clear_visual() then
+			return
+		elseif state.viewer_open then
 			M.eval("emakicc.closeViewer()")
 		elseif not M.close_subagent() and not M.interrupt() then
 			M.eval("emakicc.closeViewer()")
@@ -845,11 +1030,17 @@ local function map_keys(buf)
 	map("<BS>", function()
 		M.close_subagent()
 	end)
-	map("z", M.toggle_viewer)
-	map("h", function() M.eval("emakicc.panX(-60)") end)
-	map("l", function() M.eval("emakicc.panX(60)") end)
+	-- zz / zt / zb と共存させるため z だけは nowait を外す
+	map("z", M.toggle_viewer, { nowait = false })
 	-- 拡大縮小に + - を使うと、端末側の文字サイズ変更(Cmd/Ctrl と + -)と紛らわしいので文字キーにする
-	map("o", function() M.eval("emakicc.zoom(0.8)") end)
+	-- ビジュアルモード中は Vim の o と同じく選択範囲の始点と終点を入れ替える
+	map("o", function()
+		if state.viewer_open then
+			M.eval("emakicc.zoom(0.8)")
+		elseif state.vim_mode ~= "normal" then
+			M.eval("emakicc.vim.swapVisualEnd()")
+		end
+	end)
 	map("r", function() M.eval("emakicc.fitView()") end)
 	map("f", M.toggle_width)
 	map("F", M.toggle_fullscreen)
@@ -868,6 +1059,7 @@ local function map_keys(buf)
 	map("gf", M.follow)
 	map("gd", M.open_diff)
 	map("gs", M.open_subagent)
+	map("gm", M.select_diagram)
 	map("/", function()
 		M.search()
 	end)
@@ -879,6 +1071,8 @@ local function map_keys(buf)
 		a = "<Cmd>lua require('emakicc').focus_input()<CR>",
 		n = "<Cmd>lua require('emakicc').search_next(1)<CR>",
 	})
+	-- y は許可待ち時は「許可」、ビジュアル選択中は選択コピー、通常時は yy/yj/ym 等のヤンクオペレータ
+	map("y", pane_yank)
 end
 
 -- 端末に送った最新のコマを画像ファイルに保存する(見た目の確認用)
@@ -1365,6 +1559,236 @@ end
 
 local ESC = vim.keycode("<Esc>")
 
+-- 図の選択モードで一時的に付けたキー割り当てを元に戻し、強調とヒントを消す
+end_diagram_select = function()
+	if not (state and state.diagram_select) then
+		return
+	end
+	local sel = state.diagram_select
+	state.diagram_select = nil
+	if sel.watcher then
+		vim.on_key(nil, sel.watcher)
+	end
+	for buf, saved in pairs(sel.saved or {}) do
+		if vim.api.nvim_buf_is_valid(buf) then
+			vim.api.nvim_buf_call(buf, function()
+				for lhs, original in pairs(saved) do
+					pcall(vim.keymap.del, "n", lhs, { buffer = buf })
+					if original.buffer == 1 then
+						vim.fn.mapset("n", false, original)
+					end
+				end
+			end)
+		end
+	end
+	M.eval("emakicc.vim.clearDiagram()")
+	render_status()
+end
+
+-- 一時的なバッファローカルのキー割り当てを張り、元に戻すための表を返す
+local function bind_temp_maps(bindings, allowed_keys, on_cancel)
+	local saved_all = {}
+	for _, buf in ipairs({ state.buf, state.input_buf }) do
+		if buf and vim.api.nvim_buf_is_valid(buf) then
+			local saved = {}
+			saved_all[buf] = saved
+			for lhs, fn in pairs(bindings) do
+				vim.api.nvim_buf_call(buf, function()
+					saved[lhs] = vim.fn.maparg(lhs, "n", false, true)
+				end)
+				vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
+			end
+		end
+	end
+	local watcher = vim.on_key(function(_, typed)
+		if typed and typed ~= "" and not allowed_keys[typed] and typed ~= ESC then
+			vim.schedule(on_cancel)
+		end
+	end)
+	return saved_all, watcher
+end
+
+local function copy_diagram_png(index)
+	M.eval(("emakicc.vim.diagramPng(%s)"):format(index ~= nil and tostring(index) or "undefined"), function(res)
+		if type(res) ~= "table" or type(res.base64) ~= "string" or res.base64 == "" then
+			vim.notify("emakicc: 図の画像化に失敗しました(描画が完了してから試してください)", vim.log.levels.WARN)
+			return
+		end
+		local ok_dec, bytes = pcall(vim.base64.decode, res.base64)
+		if not ok_dec or type(bytes) ~= "string" or #bytes == 0 then
+			vim.notify("emakicc: PNG データの変換に失敗しました", vim.log.levels.ERROR)
+			return
+		end
+		local ok, err = image.copy_png_to_clipboard(bytes, { copy_png = state and state.opts and state.opts.copy_png })
+		if ok then
+			vim.notify("emakicc: 図を PNG 画像としてクリップボードへコピーしました")
+		else
+			vim.notify("emakicc: " .. (err or "クリップボードへコピーできませんでした"), vim.log.levels.ERROR)
+		end
+	end)
+end
+
+local function enter_diagram_actions(diagram)
+	if not state then
+		return
+	end
+	end_diagram_select()
+	if win_valid() then
+		vim.cmd("stopinsert")
+		vim.api.nvim_set_current_win(state.win)
+	end
+	M.eval(("emakicc.vim.selectDiagram(%d)"):format(diagram.index))
+	local idx = diagram.index
+	local sel = { index = idx }
+	state.diagram_select = sel
+	local bindings = {
+		y = function()
+			end_diagram_select()
+			M.eval(("emakicc.vim.diagramSource(%d)"):format(idx), function(src)
+				if type(src) == "string" and src ~= "" then
+					copy_to_registers(src, false)
+				else
+					vim.notify("emakicc: 図のソースを取得できませんでした", vim.log.levels.WARN)
+				end
+			end)
+		end,
+		p = function()
+			end_diagram_select()
+			copy_diagram_png(idx)
+		end,
+		z = function()
+			end_diagram_select()
+			M.toggle_viewer()
+		end,
+		["<CR>"] = function()
+			end_diagram_select()
+			M.toggle_viewer()
+		end,
+		["<Esc>"] = end_diagram_select,
+		q = end_diagram_select,
+	}
+	local allowed = { y = true, p = true, z = true, ["\r"] = true, q = true }
+	-- 遷移元のキー(ヒント文字)を誤ってキャンセル扱いしないよう、監視は次のティックで張る
+	local saved_all = {}
+	for _, buf in ipairs({ state.buf, state.input_buf }) do
+		if buf and vim.api.nvim_buf_is_valid(buf) then
+			local saved = {}
+			saved_all[buf] = saved
+			for lhs, fn in pairs(bindings) do
+				vim.api.nvim_buf_call(buf, function()
+					saved[lhs] = vim.fn.maparg(lhs, "n", false, true)
+				end)
+				vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
+			end
+		end
+	end
+	sel.saved = saved_all
+	vim.schedule(function()
+		if state and state.diagram_select == sel then
+			sel.watcher = vim.on_key(function(_, typed)
+				if typed and typed ~= "" and not allowed[typed] and typed ~= ESC then
+					vim.schedule(end_diagram_select)
+				end
+			end)
+		end
+	end)
+	render_status()
+	vim.notify("emakicc: 図を選択中 (y: Mermaidソース / p: PNG画像 / z: 拡大 / Esc: 閉じる)")
+end
+
+-- 会話内の図をキーで選び(複数あればヒント表示)、Mermaid ソースや PNG 画像のコピー・拡大を行う
+function M.select_diagram()
+	if not state then
+		return
+	end
+	if not win_visible() then
+		vim.notify("emakicc: 会話画面を開いてから使ってください")
+		return
+	end
+	end_hints()
+	end_diagram_select()
+	M.eval("emakicc.vim.diagramHints()", function(list)
+		if not state or type(list) ~= "table" or #list == 0 then
+			vim.notify("emakicc: 図がありません")
+			return
+		end
+		if #list == 1 then
+			enter_diagram_actions(list[1])
+			return
+		end
+		local bindings = { ["<Esc>"] = end_diagram_select, q = end_diagram_select }
+		local allowed = { q = true }
+		for _, d in ipairs(list) do
+			allowed[d.label] = true
+			bindings[d.label] = function()
+				enter_diagram_actions(d)
+			end
+		end
+		local saved_all, watcher = bind_temp_maps(bindings, allowed, end_diagram_select)
+		state.diagram_select = { saved = saved_all, watcher = watcher }
+		vim.notify("emakicc: 図をヒント文字で選択してください (Esc でキャンセル)")
+	end)
+end
+
+-- 図の Mermaid ソースを素早くコピーする(1つだけ、またはカーソルが図の上にあれば即コピー、複数ならヒント選択)
+function M.yank_diagram()
+	if not state then
+		return
+	end
+	if not win_visible() then
+		vim.notify("emakicc: 会話画面を開いてから使ってください")
+		return
+	end
+	end_hints()
+	end_diagram_select()
+	M.eval("({ cur: emakicc.vim.state(), hints: emakicc.vim.diagramHints() })", function(res)
+		if not state or type(res) ~= "table" or type(res.hints) ~= "table" or #res.hints == 0 then
+			vim.notify("emakicc: 図がありません")
+			return
+		end
+		if type(res.cur) == "table" and res.cur.kind == "diagram" then
+			M.eval("emakicc.clearHints()")
+			M.eval("emakicc.vim.diagramSource()", function(src)
+				if type(src) == "string" and src ~= "" then
+					copy_to_registers(src, false)
+				end
+			end)
+			return
+		end
+		if #res.hints == 1 then
+			M.eval("emakicc.clearHints()")
+			copy_to_registers(res.hints[1].source or "", false)
+			return
+		end
+		local bindings = { ["<Esc>"] = end_diagram_select, q = end_diagram_select }
+		local allowed = { q = true }
+		for _, d in ipairs(res.hints) do
+			allowed[d.label] = true
+			bindings[d.label] = function()
+				end_diagram_select()
+				copy_to_registers(d.source or "", false)
+			end
+		end
+		local saved_all, watcher = bind_temp_maps(bindings, allowed, end_diagram_select)
+		state.diagram_select = { saved = saved_all, watcher = watcher }
+		vim.notify("emakicc: コピーする図をヒント文字で選択してください (Esc でキャンセル)")
+	end)
+end
+
+-- 指定した絶対行番号(1始まり)へ会話画面の Vim カーソルを移動する
+function M.goto_line(line)
+	if not win_visible() then
+		vim.notify("emakicc: 会話画面を開いてから使ってください")
+		return
+	end
+	local n = tonumber(line)
+	if not n or n < 1 then
+		vim.notify("emakicc: 1 以上の行番号を指定してください", vim.log.levels.WARN)
+		return
+	end
+	M.eval(("emakicc.vim.gotoLine(%d)"):format(math.floor(n)))
+end
+
 -- 会話の中で、いま見えているファイルの場所に1文字ずつ目印を出し、押した文字の場所を開く(Vimium のように)。
 -- 1つしか見えていなければ、目印なしでそのまま開く。<Esc> か、目印以外のキーでやめる。
 function M.follow()
@@ -1376,6 +1800,7 @@ function M.follow()
 		return
 	end
 	end_hints()
+	end_diagram_select()
 	M.eval("emakicc.fileRefs()", function(refs)
 		if not state or type(refs) ~= "table" or #refs == 0 then
 			vim.notify("emakicc: 開けるファイルの場所が見えていません")
@@ -1680,6 +2105,7 @@ local function create_input_buffer()
 	map("n", "gf", M.follow)
 	map("n", "gd", M.open_diff)
 	map("n", "gs", M.open_subagent)
+	map("n", "gm", M.select_diagram)
 	map_permission_keys(buf)
 	-- 候補はこちらで出すので、ほかの補完プラグイン(blink.cmp などが見る印)は止める。両方の一覧が重なってしまう。
 	vim.b[buf].completion = false
@@ -1836,6 +2262,7 @@ function M.hide()
 		return
 	end
 	end_hints()
+	end_diagram_select()
 	leave_insert_in_input()
 	close_status_win()
 	local was_fullscreen_tab = state.fullscreen_tab
@@ -1972,6 +2399,7 @@ function M.open(opts)
 		unconsumed = 0,
 		ready = false,
 		busy = false,
+		vim_mode = "normal",
 		wheel = { dx = 0, dy = 0, zoom = 0, x = 0, y = 0, busy = false },
 		dragging = false,
 		-- 端末が前面にあるか。開く操作をしたのだから、最初は前面にある。

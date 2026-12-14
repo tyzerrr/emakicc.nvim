@@ -12,6 +12,23 @@
   * { box-sizing: border-box; }
   html { background: var(--bg); }
   body { margin:0; padding:18px 22px 40px; color:var(--fg); font:14px/1.7 -apple-system,"Hiragino Sans",sans-serif; -webkit-font-smoothing:antialiased; }
+  body.line-numbers { padding-left:54px; }
+  body.line-numbers #subagent-bar { margin-left:-54px; }
+  #chat { position:relative; }
+  #vim-gutter { position:absolute; left:-54px; top:0; width:44px; pointer-events:none; user-select:none; z-index:4; }
+  body:not(.line-numbers) #vim-gutter { display:none; }
+  #vim-gutter .gn { position:absolute; left:0; right:0; padding-right:8px; text-align:right; font:11.5px/1.4 "JetBrains Mono","SF Mono",Menlo,monospace; color:var(--dim); opacity:.68; }
+  #vim-gutter .gn.cur { color:var(--warn); font-weight:700; opacity:1; }
+  #vim-gutter .gn.sel { color:var(--accent); opacity:1; }
+  #vim-gutter .gn.diag::before { content:"◆ "; font-size:9px; color:var(--accent); }
+  #vim-hl { position:absolute; left:-10px; right:-10px; top:0; pointer-events:none; user-select:none; z-index:0; }
+  #vim-hl .vcur-band { position:absolute; left:0; right:0; background:color-mix(in srgb, var(--fg) 6%, transparent); border-left:2px solid var(--warn); border-radius:3px; }
+  #vim-hl .vsel-band { position:absolute; left:0; right:0; background:color-mix(in srgb, var(--accent) 18%, transparent); border-left:2px solid var(--accent); border-radius:2px; }
+  .diagram-box[data-vcur="1"] .diagram { border-color:var(--warn); box-shadow:0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent); }
+  .diagram-box[data-vdiag="1"] .diagram { border-color:var(--accent); box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent); }
+  ::highlight(emakicc-cursor) { background-color:var(--warn); color:var(--bg); }
+  ::highlight(emakicc-visual) { background-color:color-mix(in srgb, var(--accent) 32%, transparent); }
+  .conv { position:relative; z-index:1; }
   ::-webkit-scrollbar { display:none; }
   #empty { color:var(--dim); text-align:center; margin-top:38vh; }
   .conv[hidden], #empty[hidden] { display:none; }
@@ -142,7 +159,7 @@
   .hljs-keyword,.hljs-built_in{color:var(--syn-keyword)}.hljs-string{color:var(--syn-string)}.hljs-comment{color:var(--syn-comment);font-style:italic}.hljs-title,.hljs-function{color:var(--syn-func)}.hljs-number,.hljs-literal{color:var(--syn-number)}.hljs-attr,.hljs-property{color:var(--syn-attr)}.hljs-type{color:var(--syn-type)}
 </style>
 </head>
-<body>
+<body class="line-numbers">
 <div id="subagent-bar" hidden>
   <button class="back" type="button" title="親会話へ戻る (Esc / Backspace)">← 戻る</button>
   <span class="badge">Subagent</span>

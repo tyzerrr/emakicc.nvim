@@ -37,6 +37,8 @@ return {
 		"EmakiccFollow",
 		"EmakiccDiff",
 		"EmakiccSubagent",
+		"EmakiccDiagram",
+		"EmakiccGoto",
 		"EmakiccMode",
 		"EmakiccSearch",
 	},
