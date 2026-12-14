@@ -332,7 +332,8 @@ local function render_status()
 	if tab then
 		waiting, keys = tabs.permission_label(tab)
 	end
-	local status = waiting or (tab and tab.busy and "%#DiagnosticWarn#応答中…%*" or "待機中")
+	local busy_label = tab and tab.interrupting and "%#DiagnosticWarn#中断中…%*" or "%#DiagnosticWarn#応答中…%* %#Comment#(Esc で中断)%*"
+	local status = waiting or (tab and tab.busy and busy_label or "待機中")
 	local right = keys and ("%#Comment#" .. keys .. " %*") or status_info(tab)
 	-- タブの並びの後は、タブ用の地の色を引きずらない(カラースキームによっては文字が読めない色になる)
 	set_local(state.input_win, "winbar", tabs.label(state.tabs) .. "%* " .. status .. "%=" .. right)
@@ -438,6 +439,9 @@ local function on_message(msg)
 		local tab = tabs.find_by_id(state.tabs, msg.tab)
 		if tab then
 			tab.busy = msg.busy
+			if not msg.busy then
+				tab.interrupting = false
+			end
 			if type(msg.sessionId) == "string" and msg.sessionId ~= "" then
 				tab.session_id = msg.sessionId
 			end
@@ -953,6 +957,9 @@ function M.prompt(text, opts)
 	if expanded_context and expanded_context ~= "" then
 		payload.context = expanded_context
 	end
+	tab.busy = true
+	tab.interrupting = false
+	state.busy = true
 	send(payload)
 	render_status()
 end
@@ -987,7 +994,9 @@ function M.interrupt()
 		return false
 	end
 	local typed = state.input_buf and table.concat(vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false), "\n") or ""
+	tab.interrupting = true
 	send({ type = "interrupt", tab = tab.id, restore = not typed:match("%S") })
+	render_status()
 	return true
 end
 
@@ -2075,9 +2084,12 @@ function M.open(opts)
 		callback = function(args)
 			if state then
 				state.focused = args.event == "FocusGained"
-				-- スリープ復帰などで端末へ戻ったときに Chrome の接続切れをすぐ検知して再接続する
+				-- スリープ復帰や別モニターへの移動で端末へ戻ったとき、疎通確認とサイズ・DPR の再計測を行う
 				if state.focused and state.ready then
 					send({ type = "wakeup" })
+					if win_visible() then
+						on_resize()
+					end
 				end
 			end
 		end,
