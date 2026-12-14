@@ -517,8 +517,12 @@ async function closeSession(tab: string) {
   }
   s.agent.stop();
   sessions.delete(tab);
+  const wasActiveSubagent = active === tab && s.openSubagent !== null;
   if (active === tab) active = null;
   await host.eval(`emakicc.drop(${JSON.stringify(tab)})`, false, { retryOnDisconnect: true }).catch(() => {});
+  if (wasActiveSubagent) {
+    await host.eval(`emakicc.updateSubagentBar(null)`, false, { retryOnDisconnect: true }).catch(() => {});
+  }
 }
 
 // 許可の確認に答える。id を省くと、いちばん古い答え待ちの確認に答える(キー操作はこちら)。

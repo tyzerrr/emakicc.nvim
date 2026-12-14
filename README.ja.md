@@ -119,7 +119,7 @@ set -as terminal-features ',xterm-ghostty:RGB'
 | `mcp_servers()` | `:EmakiccMcp` | MCP サーバーの一覧と認証ステータスを表示し、未認証サーバーをシステムブラウザで認証します。 |
 | `fork_session()` | `:EmakiccFork` | 今の会話の文脈を引き継いだ、別の会話を始めます。元の会話はそのまま残ります。 |
 | `next_tab()` / `prev_tab()` | `:EmakiccNext` / `:EmakiccPrev` | タブを切り替えます。 |
-| `close_tab()` | `:EmakiccCloseTab` | 今のタブを閉じます（確認あり）。 |
+| `close_tab()` | `:EmakiccCloseTab[!]` | 今のタブを終了して閉じます（`!` で確認なし）。会話画面・入力欄のノーマルモード `Q` や、入力欄の `/exit`（`/close`・`/quit`）でも閉じられます。 |
 | `send_selection()` | `:EmakiccSend` | 選択範囲を `@ファイル#L3-5` の形で入力欄に入れます。 |
 | `paste_image()` | `:EmakiccPasteImage` | クリップボードの画像（スクリーンショットや画像ファイルパス）を `[Image #N]` として添付します。入力欄の挿入モード `<C-v>` や `<leader>ap` からも使えます。`@path/to/image.png` の直接指定にも対応します。 |
 | `close()` | `:EmakiccClose` | すべて終了します（全部の会話、Chrome、会話画面）。 |

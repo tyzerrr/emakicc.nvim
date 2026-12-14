@@ -119,7 +119,7 @@ To try it without touching your config, clone the repository and run `make demo`
 | `mcp_servers()` | `:EmakiccMcp` | Show MCP servers and auth status, and authenticate unauthenticated servers in the system browser. |
 | `fork_session()` | `:EmakiccFork` | Start a new conversation that keeps the context of the current one. The original stays as it is. |
 | `next_tab()` / `prev_tab()` | `:EmakiccNext` / `:EmakiccPrev` | Switch tabs. |
-| `close_tab()` | `:EmakiccCloseTab` | Close the current tab, after a confirmation. |
+| `close_tab()` | `:EmakiccCloseTab[!]` | Close the current session tab (skip confirmation with `!`). Also available via `Q` in pane/prompt normal mode or `/exit` (`/close`, `/quit`) in the prompt. |
 | `send_selection()` | `:EmakiccSend` | Put the visual selection into the prompt as `@file#L3-5`. |
 | `paste_image()` | `:EmakiccPasteImage` | Attach an image from the system clipboard (screenshot or image path) as `[Image #N]`. Also mapped to `<C-v>` in insert mode in the prompt and `<leader>ap`. |
 | `close()` | `:EmakiccClose` | End everything: all conversations, Chrome and the pane. |
