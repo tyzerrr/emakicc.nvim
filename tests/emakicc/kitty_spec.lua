@@ -58,10 +58,15 @@ describe("kitty.placeholder_lines", function()
 		assert.are.equal(placeholder .. d1 .. d0 .. placeholder .. d1 .. d1, lines[2])
 	end)
 
-	it("結合文字で表せる上限(297)を超える分は切り詰める", function()
-		local lines = kitty.placeholder_lines(300, 1)
+	it("結合文字の上限(297列)を超える幅でも、298列目以降は結合文字を省略したプレースホルダで全列を埋める", function()
+		local lines = kitty.placeholder_lines(340, 2)
+		local d0, d296 = vim.fn.nr2char(0x0305), vim.fn.nr2char(0x1D244)
 
-		assert.are.equal(297, vim.api.nvim_strwidth(lines[1]))
+		assert.are.equal(2, #lines)
+		assert.are.equal(340, vim.api.nvim_strwidth(lines[1]))
+		assert.are.equal(340, vim.api.nvim_strwidth(lines[2]))
+		-- 297列目までは明示的な行・列の結合文字、298列目以降は U+10EEEE のみで自動インクリメントさせる
+		assert.is_true(vim.endswith(lines[1], placeholder .. d0 .. d296 .. string.rep(placeholder, 43)))
 	end)
 end)
 

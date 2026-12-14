@@ -255,6 +255,25 @@ describe("会話", () => {
     expect(await h.eval(`document.querySelectorAll(".conv:not([hidden]) .user b").length`)).toBe(0);
   });
 
+  test("resize の後ろに並んだ直後の質問を interrupt で取り消すと、Claude に送られず入力欄へ戻る", async () => {
+    const tab = await h.tab();
+    const from = h.messages.length;
+    const logFrom = h.claudeLog().length;
+    h.send({ type: "resize", width: 900, height: 700, dpr: 1 });
+    h.send({ type: "prompt", tab, text: "キュー中に中断する質問" });
+    h.send({ type: "interrupt", tab, restore: true });
+
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "restore" && m.tab === tab), "取り戻しの通知");
+    await h.until(() => h.messages.slice(from).some((m) => m.type === "state" && m.tab === tab && m.busy === false), "待機状態へ復帰");
+    // resize + prompt の順でキューが消化された後も、取り消した質問は Claude へ送られない
+    await new Promise((r) => setTimeout(r, 150));
+    expect(h.messages.slice(from).find((m) => m.type === "restore" && m.tab === tab)).toEqual({
+      type: "restore", tab, text: "キュー中に中断する質問", removed: true,
+    });
+    expect(h.claudeLog().slice(logFrom).some((e) => e.event === "prompt" && e.text === "キュー中に中断する質問")).toBe(false);
+    expect(await h.items()).toEqual([]);
+  });
+
   test("知らないタブへの質問や中断は無視する", async () => {
     h.send({ type: "prompt", tab: "no-such-tab", text: "誰もいない" });
     h.send({ type: "interrupt", tab: "no-such-tab" });

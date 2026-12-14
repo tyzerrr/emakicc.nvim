@@ -37,15 +37,20 @@ function M.delete(id)
 end
 
 function M.placeholder_lines(cols, rows)
-	cols = math.min(cols, #DIACRITICS)
-	rows = math.min(rows, #DIACRITICS)
+	cols = math.max(0, cols)
+	rows = math.min(math.max(0, rows), #DIACRITICS)
+	local explicit_cols = math.min(cols, #DIACRITICS)
+	-- 結合文字で表せる列は 297 列までだが、Kitty Unicode Placeholder 仕様では 298 列目以降に
+	-- 結合文字なしの U+10EEEE を並べることで、直前の列から自動で +1 して全幅描画できる。
+	local tail = cols > explicit_cols and string.rep(PLACEHOLDER, cols - explicit_cols) or ""
 	local lines = {}
 	for row = 1, rows do
 		local cells = {}
-		for col = 1, cols do
-			cells[col] = PLACEHOLDER .. DIACRITICS[row] .. DIACRITICS[col]
+		local row_d = DIACRITICS[row]
+		for col = 1, explicit_cols do
+			cells[col] = PLACEHOLDER .. row_d .. DIACRITICS[col]
 		end
-		lines[row] = table.concat(cells)
+		lines[row] = table.concat(cells) .. tail
 	end
 	return lines
 end

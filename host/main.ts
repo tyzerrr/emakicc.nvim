@@ -510,6 +510,11 @@ async function closeSession(tab: string) {
   const s = sessions.get(tab);
   if (!s) return;
   s.closed = true;
+  const queued = queuedPrompts.get(tab);
+  if (queued) {
+    for (const q of queued) q.cancelled = true;
+    queuedPrompts.delete(tab);
+  }
   s.agent.stop();
   sessions.delete(tab);
   if (active === tab) active = null;
@@ -716,6 +721,15 @@ async function handle(msg: any) {
       break;
     }
     case "prompt": {
+      if (msg._queued) {
+        const qList = queuedPrompts.get(msg._queued.tab);
+        if (qList) {
+          const idx = qList.indexOf(msg._queued);
+          if (idx >= 0) qList.splice(idx, 1);
+          if (qList.length === 0) queuedPrompts.delete(msg._queued.tab);
+        }
+        if (msg._queued.cancelled) break;
+      }
       const s = target(msg);
       if (!s) break;
       const text = typeof msg.text === "string" ? msg.text : "";
@@ -725,7 +739,10 @@ async function handle(msg: any) {
         : [];
       const loaded = loadImageAttachments(chat?.cwd ?? process.cwd(), explicitImages, text);
       for (const w of loaded.warnings) send({ type: "error", message: w });
-      if (!text.trim() && !extraContext && loaded.attachments.length === 0) break;
+      if (!text.trim() && !extraContext && loaded.attachments.length === 0) {
+        send({ type: "state", tab: s.tab, busy: s.conversation.busy, sessionId: s.conversation.sessionId, model: s.conversation.model });
+        break;
+      }
       if (s.openSubagent) await closeSubagentView(s);
       const agentText = extraContext ? (text.trim() ? `${text}\n\n${extraContext}` : extraContext) : text;
       turn = { label: msg.label, promptAt: now(), updates: [], frames: 0, frameBytes: 0, loopLagMaxMs: 0 };
@@ -742,8 +759,24 @@ async function handle(msg: any) {
       break;
     }
     case "interrupt": {
+      const tabId = msg.tab ?? active ?? DEFAULT_TAB;
       const s = target(msg);
       if (!s) break;
+      // ORDERED キュー(resize や open の後ろ)に詰まってまだエージェントへ送られていない質問があれば、
+      // 先にキューから取り消して、中断の後に質問が遅延送信されるのを防ぐ。
+      const qList = queuedPrompts.get(tabId);
+      if (!s.conversation.busy && qList && qList.length > 0) {
+        const entry = qList.shift()!;
+        entry.cancelled = true;
+        if (qList.length === 0) queuedPrompts.delete(tabId);
+        if (msg.restore === true && typeof entry.msg.text === "string" && entry.msg.text) {
+          send({ type: "restore", tab: tabId, text: entry.msg.text, removed: true });
+        }
+        if (qList.length === 0) {
+          send({ type: "state", tab: tabId, busy: false, sessionId: s.conversation.sessionId, model: s.conversation.model });
+        }
+        break;
+      }
       // msg.restore: 質問を入力欄に戻す(入力欄が空のときだけ Neovim が頼む)。removed は会話から質問を消したかどうか。
       const restored = interrupt(s.conversation, msg.restore === true);
       s.agent.interrupt();
@@ -804,9 +837,19 @@ async function handle(msg: any) {
 // 会話の作成や切り替えは、前のものが終わってから順に行う(ページの準備ができる前に次が走ると表示が食い違う)。
 // 大きさの変更も順に行う。起動の途中で届いたものをすぐ処理すると、起動時の大きさで上書きされて失われる。
 // スクロールや受領の返事は待たせると体感が悪くなるので、届いたらすぐ処理する。
+type QueuedPrompt = { tab: string; msg: any; cancelled: boolean };
+const queuedPrompts = new Map<string, QueuedPrompt[]>();
 const ORDERED = new Set(["open", "theme", "resize", "session.new", "session.select", "session.close", "subagent.open", "subagent.close", "prompt"]);
 let chain: Promise<void> = Promise.resolve();
 function dispatch(msg: any) {
+  if (msg.type === "prompt") {
+    const tab = msg.tab ?? active ?? DEFAULT_TAB;
+    const entry: QueuedPrompt = { tab, msg, cancelled: false };
+    msg._queued = entry;
+    let list = queuedPrompts.get(tab);
+    if (!list) { list = []; queuedPrompts.set(tab, list); }
+    list.push(entry);
+  }
   const run = () => handle(msg).catch((e) => { send({ type: "error", message: String(e?.stack ?? e) }); });
   if (ORDERED.has(msg.type)) chain = chain.then(run);
   else run();
