@@ -197,6 +197,44 @@ T.describe("タブ", function()
 
 		T.eq({ "1" }, tab_ids(), "タブ")
 	end)
+
+	T.it("/exit や /close、Q、:EmakiccCloseTab! で開いた会話を終了して閉じられる", function()
+		T.open()
+		T.ask("残す会話")
+		emakicc.new_session()
+		T.ask("exitで閉じる会話")
+		emakicc.new_session()
+		T.ask("closeで閉じる会話")
+		emakicc.new_session()
+		T.ask("Qで閉じる会話")
+		emakicc.new_session()
+		T.ask("bangで閉じる会話")
+
+		-- :EmakiccCloseTab! は確認なしで閉じる
+		vim.cmd("EmakiccCloseTab!")
+		T.eq({ "1", "2", "3", "4" }, tab_ids(), "bang で5番目を閉じる")
+
+		-- 会話画面の Q で確認つきで閉じる
+		T.normal()
+		vim.api.nvim_set_current_win(T.wins().pane)
+		T.keys("Q", 200)
+		T.keys("y", 300)
+		T.eq({ "1", "2", "3" }, tab_ids(), "Q で4番目を閉じる")
+
+		-- /close で確認なしですぐ閉じる(Claude Code には送らない)
+		emakicc.prompt("/close")
+		T.eq({ "1", "2" }, tab_ids(), "/close で3番目を閉じる")
+
+		-- /exit で確認なしですぐ閉じる
+		emakicc.prompt("/exit")
+		T.eq({ "1" }, tab_ids(), "/exit で2番目を閉じる")
+		T.wait(function() return T.texts()[1] == "残す会話" end, "1番目の会話に戻る")
+
+		local sent = vim.tbl_filter(function(e)
+			return e.event == "prompt" and (e.text == "/exit" or e.text == "/close")
+		end, T.claude_log())
+		T.eq({}, sent, "/exit と /close は Claude Code には送らない")
+	end)
 end)
 
 T.describe("会話の引き継ぎ", function()

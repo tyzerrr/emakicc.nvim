@@ -1015,6 +1015,10 @@ local function map_keys(buf)
 			end
 		end)
 	end)
+	-- Q は会話画面を隠すのではなく、今の会話のタブ自体を終了して閉じる
+	map("Q", function()
+		M.close_tab()
+	end)
 	-- 図選択・ビジュアルモード・拡大ビューア・サブエージェント表示の順に閉じ、それ以外は応答を中断する。
 	map("<Esc>", function()
 		if state.diagram_select then
@@ -1130,6 +1134,9 @@ function M.prompt(text, opts)
 		return
 	elseif command and command.name == "mcp" then
 		M.mcp_servers()
+		return
+	elseif command and command.name == "exit" then
+		M.close_tab({ force = true })
 		return
 	end
 	for id in pairs(used_ids) do
@@ -2097,6 +2104,7 @@ local function create_input_buffer()
 	map("n", "<C-f>", function() M.scroll(state.frame.height) end)
 	map("n", "<C-b>", function() M.scroll(-state.frame.height) end)
 	map("n", "q", M.hide)
+	map("n", "Q", function() M.close_tab() end)
 	map("n", "<C-w>f", M.toggle_width)
 	map("n", "<C-w>F", M.toggle_fullscreen)
 	map("n", "<C-w>z", M.toggle_viewer)
@@ -2695,6 +2703,9 @@ function M.resume_session(opts)
 		end
 		if #sessions == 0 then
 			vim.notify("このディレクトリには再開できるセッションがありません", vim.log.levels.INFO)
+			if state and #state.tabs.items == 0 then
+				M.hide()
+			end
 			return
 		end
 		local trimmed = vim.trim((tostring(query):gsub("[%z\1-\31]+", " ")))
@@ -2708,6 +2719,9 @@ function M.resume_session(opts)
 			local matched = picker.filter(sessions, trimmed)
 			if #matched == 0 then
 				vim.notify("「" .. trimmed .. "」に当てはまるセッションがありません", vim.log.levels.INFO)
+				if state and #state.tabs.items == 0 then
+					M.hide()
+				end
 				return
 			end
 		end
@@ -2719,6 +2733,12 @@ function M.resume_session(opts)
 				preview_session(item.id, provider, cb)
 			end,
 			on_select = resume,
+			on_cancel = function()
+				-- まだタブが1つもない状態から再開を取りやめたら、空の会話画面を残さない
+				if state and #state.tabs.items == 0 then
+					M.hide()
+				end
+			end,
 		})
 	end, provider)
 end
@@ -2787,14 +2807,19 @@ end
 function M.close_tab(opts)
 	local tab = state and tabs.active(state.tabs)
 	if not tab then
+		vim.notify("emakicc: 閉じる会話がありません")
 		return
 	end
 	if not (opts and opts.force) then
-		local answer = vim.fn.confirm("この会話のタブを閉じますか？(Claudeは終了します。会話は「再開」で戻せます)", "&Yes\n&No", 2)
+		local answer = vim.fn.confirm("この会話のタブを閉じますか？(セッションは終了します。会話は「再開」で戻せます)", "&Yes\n&No", 2)
 		if answer ~= 1 then
 			return
 		end
 	end
+	end_hints()
+	end_diagram_select()
+	state.vim_mode = "normal"
+	state.subagent_open = false
 	send({ type = "session.close", tab = tab.id })
 	tabs.remove(state.tabs, tab)
 	if tabs.active(state.tabs) then

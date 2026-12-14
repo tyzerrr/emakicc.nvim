@@ -48,8 +48,8 @@ T.describe("入力欄の補完", function()
 		open()
 
 		T.keys("/")
-		-- 末尾の /resume・/mcp は、Claude Code ではなく emakicc が実行するコマンド
-		T.eq({ "/compact", "/context", "/clear", "/tdd:red", "/resume", "/mcp" }, candidates())
+		-- 末尾の /resume・/mcp・/exit は、Claude Code ではなく emakicc が実行するコマンド
+		T.eq({ "/compact", "/context", "/clear", "/tdd:red", "/resume", "/mcp", "/exit" }, candidates())
 
 		T.keys("co")
 		T.eq({ "/compact", "/context" }, candidates())

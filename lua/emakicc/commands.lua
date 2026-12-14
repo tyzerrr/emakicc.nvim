@@ -6,14 +6,18 @@ local M = {}
 local LOCAL = {
 	{ name = "resume", description = "過去の会話を選んで再開する", argumentHint = "[ID・題名・履歴のキーワード]", aliases = {} },
 	{ name = "mcp", description = "MCP サーバーの一覧と認証ステータスを表示・認証する", argumentHint = "", aliases = {} },
+	{ name = "exit", description = "今の会話のタブを終了して閉じる", argumentHint = "", aliases = { "close", "quit" } },
 }
 
 -- 入力欄の文が emakicc の実行するコマンドなら { name = 名前, arg = 引数 } を返す
 function M.parse(text)
 	local name, arg = vim.trim(text):match("^/(%S+)%s*(.-)$")
+	if not name then
+		return nil
+	end
 	for _, command in ipairs(LOCAL) do
-		if command.name == name then
-			return { name = name, arg = vim.trim(arg) }
+		if command.name == name or vim.tbl_contains(command.aliases or {}, name) then
+			return { name = command.name, arg = vim.trim(arg) }
 		end
 	end
 	return nil
