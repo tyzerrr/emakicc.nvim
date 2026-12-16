@@ -97,8 +97,10 @@ function M.in_tmux()
 	return (vim.env.TMUX or "") ~= ""
 end
 
--- 素通しは tmux の allow-passthrough が許すときだけ働く。on では、ウィンドウを切り替えて会話画面が隠れている間のコマが捨てられ、
--- 戻ったときに古い画面のまま止まる。all なら隠れている間も届く。変えるのはこのペインだけで、他のペインやセッションには触れない。
+-- 素通しは tmux の allow-passthrough が許すときだけ働く。on では、同じセッション内の別ウィンドウを見ている間のコマが捨てられ、
+-- 戻ったときに古い画面のまま止まる。all なら同じセッションにアタッチしている間は裏ウィンドウからも届く
+-- (別セッションへ切り替えている間はクライアントが外れるため tmux が捨てるので、復帰時に再送する)。
+-- 変えるのはこのペインだけで、他のペインやセッションには触れない。
 -- run は tmux を呼ぶ関数(テストでは代役に差し替える)。
 function M.ensure_passthrough(pane, run)
 	run = run or system
@@ -110,6 +112,39 @@ function M.ensure_passthrough(pane, run)
 		return true
 	end
 	return false, "tmux の allow-passthrough を有効にできません。tmux 3.3 以上が必要です。"
+end
+
+local function parse_session_attached(code, stdout)
+	if code ~= 0 then
+		return nil
+	end
+	local n = tonumber(vim.trim(stdout or ""))
+	if n == nil then
+		return nil
+	end
+	return n > 0
+end
+
+local function session_attached_args(pane)
+	local args = { "tmux", "display-message", "-p" }
+	if pane and pane ~= "" then
+		vim.list_extend(args, { "-t", pane })
+	end
+	table.insert(args, "#{session_attached}")
+	return args
+end
+
+-- このペインが属する tmux セッションにクライアントがアタッチされているか(別セッションへ切り替え中は false)
+function M.tmux_session_attached(pane, run)
+	run = run or system
+	local r = run(session_attached_args(pane))
+	return parse_session_attached(r.code, r.stdout)
+end
+
+function M.tmux_session_attached_async(pane, cb)
+	vim.system(session_attached_args(pane), { text = true }, function(r)
+		cb(parse_session_attached(r.code, r.stdout))
+	end)
 end
 
 function M.write(data)

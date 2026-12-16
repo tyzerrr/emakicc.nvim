@@ -78,4 +78,16 @@ describe("terminal.ensure_passthrough", function()
 		local zero = fake_tmux({ { code = 0, stdout = "0 0\n" } })
 		assert.is_nil(terminal.tmux_cell_size(zero))
 	end)
+
+	it("tmux_session_attached はセッションのアタッチ状態(1以上ならtrue、0ならfalse)を返す", function()
+		local attached, calls = fake_tmux({ { code = 0, stdout = "1\n" } })
+		assert.is_true(terminal.tmux_session_attached("%3", attached))
+		assert.are.same({ { "tmux", "display-message", "-p", "-t", "%3", "#{session_attached}" } }, calls)
+
+		local detached = fake_tmux({ { code = 0, stdout = "0\n" } })
+		assert.is_false(terminal.tmux_session_attached("%3", detached))
+
+		local failed = fake_tmux({ { code = 1, stdout = "" } })
+		assert.is_nil(terminal.tmux_session_attached("%3", failed))
+	end)
 end)

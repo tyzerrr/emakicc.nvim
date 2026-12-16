@@ -52,4 +52,64 @@ T.describe("tmux の中", function()
 		end
 		T.eq({ [id] = true }, ids, "外の端末が受け取った表示・消去の命令の ID")
 	end)
+
+	T.it("別セッションへ切り替えている間に完了した応答も、元のセッションへ戻ると最新コマが再送されて表示される", function()
+		T.open()
+		T.ask("切り替え前の質問")
+		local s1 = tmux("display-message", "-p", "-t", vim.env.TMUX_PANE, "#{session_name}")
+		tmux("new-session", "-d", "-s", "other-session", "sleep 30")
+
+		-- 別セッションへクライアントを移すと、元のセッションのアタッチ数は 0 になる
+		tmux("switch-client", "-t", "other-session")
+		T.wait(function()
+			return tmux("display-message", "-p", "-t", vim.env.TMUX_PANE, "#{session_attached}") == "0"
+		end, "元セッションからデタッチ")
+
+		local before = #vim.tbl_filter(function(c) return c.a == "T" and c.path end, T.term())
+		T.ask("別セッション中の質問")
+		T.sleep(150)
+		local during = #vim.tbl_filter(function(c) return c.a == "T" and c.path end, T.term())
+		T.eq(before, during, "別セッション表示中は外の端末へコマが届かない")
+
+		-- 元のセッションへ戻ると、FocusGained で最新コマが再送される
+		tmux("switch-client", "-t", s1)
+		T.wait(function()
+			local shown = vim.tbl_filter(function(c) return c.a == "T" and c.path end, T.term())
+			return #shown > during and shown[#shown].existed == true
+		end, "セッション復帰後に最新コマが外の端末へ再送される")
+
+		tmux("kill-session", "-t", "other-session")
+	end)
+
+	T.it("tmux の別ペインにフォーカスがあるまま別セッションと往復しても、復帰を検知して最新コマを再送する", function()
+		T.open()
+		T.ask("分割前の質問")
+		local s1 = tmux("display-message", "-p", "-t", vim.env.TMUX_PANE, "#{session_name}")
+		local other_pane = tmux("split-window", "-h", "-P", "-F", "#{pane_id}", "sleep 30")
+		T.wait(function()
+			return tmux("display-message", "-p", "#{pane_id}") == other_pane
+		end, "隣ペインがアクティブになる")
+
+		tmux("new-session", "-d", "-s", "other-session-2", "sleep 30")
+		tmux("switch-client", "-t", "other-session-2")
+		T.wait(function()
+			return tmux("display-message", "-p", "-t", vim.env.TMUX_PANE, "#{session_attached}") == "0"
+		end, "元セッションからデタッチ")
+
+		local before = #vim.tbl_filter(function(c) return c.a == "T" and c.path end, T.term())
+		T.ask("非アクティブペイン中の質問")
+		T.sleep(150)
+		T.eq(before, #vim.tbl_filter(function(c) return c.a == "T" and c.path end, T.term()), "別セッション中は届かない")
+
+		-- フォーカスは隣ペイン(other_pane)のまま元のセッションへ戻る
+		tmux("switch-client", "-t", s1)
+		T.wait(function()
+			local shown = vim.tbl_filter(function(c) return c.a == "T" and c.path end, T.term())
+			return #shown > before and shown[#shown].existed == true
+		end, "非アクティブペインでもセッション復帰後に最新コマが再送される")
+
+		tmux("select-pane", "-t", vim.env.TMUX_PANE)
+		tmux("kill-pane", "-t", other_pane)
+		tmux("kill-session", "-t", "other-session-2")
+	end)
 end)
