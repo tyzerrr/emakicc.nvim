@@ -196,13 +196,19 @@ local function current_frame()
 	-- 計測用: 手元にない高精細な画面の画素数を再現する
 	local scale = state.opts.cell_scale or 1
 	cell = { width = cell.width * scale, height = cell.height * scale }
+	local total_cols = vim.o.columns
+	local dpr = state.opts.dpr or geometry.resolve_dpr(cell, state.dpr_tracker, total_cols)
+	state.dpr_tracker = { dpr = dpr, cell = cell, cols = total_cols }
 	state.cell = cell
+	local user_scale = (state.opts.font_scale or 1) * (state.user_font_scale or 1)
+	local zoom = geometry.font_scale(cell, dpr, user_scale)
 	return geometry.frame({
 		cols = vim.api.nvim_win_get_width(state.win),
 		rows = vim.api.nvim_win_get_height(state.win),
 		cell_width = cell.width,
 		cell_height = cell.height,
-		dpr = state.opts.dpr or geometry.guess_dpr(cell.width),
+		dpr = dpr,
+		zoom = zoom,
 	})
 end
 
@@ -1048,6 +1054,10 @@ local function map_keys(buf)
 	map("r", function() M.eval("emakicc.fitView()") end)
 	map("f", M.toggle_width)
 	map("F", M.toggle_fullscreen)
+	map("<D-+>", function() M.zoom_font(1) end)
+	map("<D-=>", function() M.zoom_font(1) end)
+	map("<D-->", function() M.zoom_font(-1) end)
+	map("<D-0>", function() M.reset_font() end)
 	-- i は、拡大ビューアを開いている間は拡大(in)、それ以外は入力欄へ移る
 	map("i", function()
 		if state.viewer_open then
@@ -2108,6 +2118,10 @@ local function create_input_buffer()
 	map("n", "<C-w>f", M.toggle_width)
 	map("n", "<C-w>F", M.toggle_fullscreen)
 	map("n", "<C-w>z", M.toggle_viewer)
+	map({ "n", "i" }, "<D-+>", function() M.zoom_font(1) end)
+	map({ "n", "i" }, "<D-=>", function() M.zoom_font(1) end)
+	map({ "n", "i" }, "<D-->", function() M.zoom_font(-1) end)
+	map({ "n", "i" }, "<D-0>", function() M.reset_font() end)
 	map("n", "gy", M.yank_code)
 	map("n", "gY", M.yank_response)
 	map("n", "gf", M.follow)
@@ -2156,7 +2170,53 @@ local function create_pane_buffer()
 	vim.api.nvim_create_autocmd("BufWipeout", { group = "Emakicc", buffer = buf, callback = close_later })
 end
 
-local function on_resize()
+-- 同じタブページに左右に並んだ別のウィンドウ(エディタなど)があるか
+local function has_side_split(win)
+	if not vim.api.nvim_win_is_valid(win) then
+		return false
+	end
+	local tp = vim.api.nvim_win_get_tabpage(win)
+	local col = vim.fn.win_screenpos(win)[2]
+	for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tp)) do
+		if w ~= win and vim.api.nvim_win_get_config(w).relative == "" and vim.fn.win_screenpos(w)[2] ~= col then
+			return true
+		end
+	end
+	return false
+end
+
+-- <Cmd+> / <Cmd-> や端末リサイズで全体の桁数(vim.o.columns)が変わったとき、
+-- winfixwidth で会話画面のマス数が固定されたままだと画面上の幅の割合が崩れるので、比率を保つ。
+-- 全体の桁数が変わらない通常のウィンドウ幅変更(:vertical resize 等)では、利用者が変えた比率を覚える。
+local function sync_split_width(vim_resized)
+	if not state or vim.o.columns <= 0 then
+		return
+	end
+	local cols_changed = vim_resized or (state.last_columns ~= nil and state.last_columns ~= vim.o.columns)
+	state.last_columns = vim.o.columns
+	if cols_changed then
+		local ratio = state.pane_ratio or state.opts.width_percentage or 0.5
+		local proportional = math.max(1, math.floor(vim.o.columns * ratio))
+		if state.saved_width then
+			state.saved_width = proportional
+			if win_valid() and not state.fullscreen then
+				pcall(vim.api.nvim_win_set_width, state.win, vim.o.columns)
+			end
+		elseif win_valid() and not state.fullscreen and has_side_split(state.win) then
+			if vim.api.nvim_win_get_width(state.win) ~= proportional then
+				pcall(vim.api.nvim_win_set_width, state.win, proportional)
+			end
+		end
+	elseif win_visible() and not state.fullscreen and not state.saved_width and has_side_split(state.win) then
+		state.pane_ratio = vim.api.nvim_win_get_width(state.win) / vim.o.columns
+	end
+end
+
+local function on_resize(ev)
+	if not state then
+		return
+	end
+	sync_split_width(ev and ev.event == "VimResized")
 	if not win_visible() then
 		return
 	end
@@ -2165,8 +2225,31 @@ local function on_resize()
 		return
 	end
 	state.frame = frame
+	state.wheel_step = state.opts.wheel_step or math.floor(3 * frame.height / math.max(1, frame.rows))
 	fill_placeholders(frame)
-	send({ type = "resize", width = frame.width, height = frame.height, dpr = frame.dpr })
+	send({ type = "resize", width = frame.width, height = frame.height, dpr = frame.dpr, zoom = frame.zoom })
+end
+
+-- GUI 版 Neovim 等で端末のマス画素数が変わらない環境向けに、会話画面の文字倍率を手動でも調整できるようにする
+function M.zoom_font(delta)
+	if not state then
+		return
+	end
+	local step = tonumber(delta) or 0
+	if step == 0 then
+		return
+	end
+	local cur = state.user_font_scale or 1
+	state.user_font_scale = math.max(0.5, math.min(3.0, cur * (1.1 ^ step)))
+	on_resize()
+end
+
+function M.reset_font()
+	if not state then
+		return
+	end
+	state.user_font_scale = 1
+	on_resize()
 end
 
 -- 会話画面と入力欄のウィンドウを作る。会話そのもの(ホストとClaude)は隠している間も動き続けている。
@@ -2192,7 +2275,8 @@ local function show()
 			pcall(vim.api.nvim_buf_delete, empty, { force = true })
 		end
 	else
-		local width = math.floor(vim.o.columns * (state.opts.width_percentage or 0.5))
+		local ratio = state.pane_ratio or state.opts.width_percentage or 0.5
+		local width = math.max(1, math.floor(vim.o.columns * ratio))
 		vim.cmd("botright " .. width .. "vsplit")
 		win = vim.api.nvim_get_current_win()
 		vim.api.nvim_win_set_buf(win, state.buf)
@@ -2217,11 +2301,11 @@ local function show()
 	local changed = not vim.deep_equal(frame, state.frame)
 	state.frame = frame
 	-- 他のウィンドウでのホイール(既定で3行)と同じ進み方にする
-	state.wheel_step = state.opts.wheel_step or math.floor(3 * frame.height / frame.rows)
+	state.wheel_step = state.opts.wheel_step or math.floor(3 * frame.height / math.max(1, frame.rows))
 	fill_placeholders(frame)
 	if state.job then
 		if changed then
-			send({ type = "resize", width = frame.width, height = frame.height, dpr = frame.dpr })
+			send({ type = "resize", width = frame.width, height = frame.height, dpr = frame.dpr, zoom = frame.zoom })
 		end
 		-- 隠している間のコマは端末に出していないので、最新の画面を送り直してもらう
 		send({ type = "refresh" })
@@ -2393,6 +2477,9 @@ function M.open(opts)
 		cwd = vim.fn.getcwd(),
 		opts = opts,
 		fullscreen = opts.fullscreen == true,
+		pane_ratio = opts.width_percentage or 0.5,
+		last_columns = vim.o.columns,
+		user_font_scale = 1,
 		tabs = tabs.new(),
 		tab_seq = 0,
 		partial = "",
@@ -2479,6 +2566,7 @@ function M.open(opts)
 		width = state.frame.width,
 		height = state.frame.height,
 		dpr = state.frame.dpr,
+		zoom = state.frame.zoom,
 		theme = state.theme,
 		chat = chat and {
 			cwd = vim.fn.getcwd(),

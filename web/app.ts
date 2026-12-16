@@ -16,12 +16,13 @@ import { findMatches, firstIndex, step } from "./search";
 import { splitCodeHtmlLines } from "./vim";
 import { createVimController } from "./vim-ui";
 
-function configureMermaid(palette: Palette | null) {
+function configureMermaid(palette: Palette | null, zoom = 1) {
   // モデルの出力をそのままHTMLにするので、スクリプトを実行できる要素は通さない
-  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", fontFamily: "-apple-system, 'Hiragino Sans', sans-serif", ...mermaidConfig(palette) });
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", fontFamily: "-apple-system, 'Hiragino Sans', sans-serif", ...mermaidConfig(palette, zoom) });
 }
-configureMermaid(null);
+configureMermaid(null, 1);
 let palette = DEFAULT_PALETTE;
+let currentZoom = 1;
 
 // mermaid は図を描くとき、大きさを測るための下書きをページに置く。会話の流れの中に置かれると
 // ページが伸びて表示位置がずれ、下書きが一瞬見えてしまうので、流れの外の見えない場所を渡す。
@@ -573,10 +574,12 @@ function showHints(): (FileRef & { label: string })[] {
     const badge = document.createElement("span");
     badge.className = "hint";
     badge.textContent = label;
-    // 場所の文字に被らないよう、少し左(行頭なら左端)の、行の中央に置く
-    badge.style.left = `${Math.max(0, r.left - 19)}px`;
-    badge.style.top = `${Math.max(0, r.top + r.height / 2 - 9)}px`;
     layer.appendChild(badge);
+    const bw = badge.offsetWidth || Math.round(14 * currentZoom);
+    const bh = badge.offsetHeight || Math.round(18 * currentZoom);
+    // 場所の文字に被らないよう、少し左(行頭なら左端)の、行の中央に置く
+    badge.style.left = `${Math.max(0, r.left - bw - 5)}px`;
+    badge.style.top = `${Math.max(0, r.top + r.height / 2 - bh / 2)}px`;
     found.push({ label, ...refOf(el) });
   }
   return found;
@@ -788,7 +791,7 @@ const emakicc = {
     palette = next;
     const style = document.documentElement.style;
     for (const [name, value] of Object.entries(cssVariables(palette))) style.setProperty(name, value);
-    configureMermaid(palette);
+    configureMermaid(palette, currentZoom);
     svgCache.clear();
     // 拡大ビューアは図の複製を持っている。古い色の図を残さないよう閉じる。
     viewer.close();
@@ -797,6 +800,23 @@ const emakicc = {
     }
     vim.scheduleRender();
   },
+  // 端末の文字サイズ変更(<Cmd+> / <Cmd->)に合わせて、ページ全体の文字・余白(rem)と図の字の大きさを連動させる
+  setZoom(input: unknown) {
+    const num = Number(input);
+    const next = Math.max(0.5, Math.min(4, Number.isFinite(num) && num > 0 ? num : 1));
+    if (Math.abs(next - currentZoom) < 0.001) return currentZoom;
+    currentZoom = next;
+    document.documentElement.style.fontSize = `${Math.round(14 * currentZoom * 100) / 100}px`;
+    configureMermaid(palette, currentZoom);
+    svgCache.clear();
+    for (const d of diagrams) {
+      if (d.el.isConnected) d.redraw(); else diagrams.delete(d);
+    }
+    renderTasks();
+    vim.scheduleRender();
+    return currentZoom;
+  },
+  zoomLevel: () => currentZoom,
   // 拡大ビューアを開いている間は、スクロールの操作を図の移動として扱う
   scrollBy(dy: number) { viewer.isOpen() ? viewer.panBy(0, -dy) : window.scrollBy(0, dy); },
   panX(dx: number) { viewer.isOpen() ? viewer.panBy(-dx, 0) : window.scrollBy(dx, 0); },

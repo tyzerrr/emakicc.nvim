@@ -310,6 +310,7 @@ require("emakicc").setup({
   wheel_zoom = 0.03,        -- zoom change per Ctrl+scroll event (about 3%)
   viewer_fullwidth = true,  -- widen the pane while the zoom viewer is open
   line_numbers = true,      -- show hybrid (absolute + relative) line numbers in the pane
+  font_scale = 1.0,         -- base font scale in the pane (also automatically follows terminal <Cmd+> / <Cmd-> font zoom)
   pinch_zoom = nil,         -- zoom the viewer with a trackpad pinch; on by default on macOS, needs the Input Monitoring permission (see "Pinch to zoom")
   provider = "claude",      -- default provider ("claude", "antigravity", or "codex")
   providers = nil,          -- per-provider settings (e.g. { antigravity = { cmd = "agy", args = { "acp" }, model = "gemini-4-neon", effort = "high", mode = "default" }, codex = { cmd = "codex", model = "gpt-6-luna", effort = "high", mode = "default" } })

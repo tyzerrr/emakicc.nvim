@@ -310,6 +310,7 @@ require("emakicc").setup({
   wheel_zoom = 0.03,        -- Ctrl+スクロール 1 回の拡大率の変化（約 3%）
   viewer_fullwidth = true,  -- 拡大ビューアを開いている間、会話画面を全幅にする
   line_numbers = true,      -- 会話画面にハイブリッド行番号（絶対値＋相対値）を出す
+  font_scale = 1.0,         -- 会話画面の文字倍率（端末の <Cmd+> / <Cmd-> による拡大・縮小にも自動で追従する）
   pinch_zoom = nil,         -- トラックパッドのピンチでビューアを拡大縮小する。macOS では既定で有効。「入力監視」の許可が必要（「ピンチでの拡大縮小」を参照）
   provider = "claude",      -- 既定のプロバイダ（"claude" / "antigravity" / "codex"）
   providers = nil,          -- プロバイダごとの設定（例: { antigravity = { cmd = "agy", args = { "acp" }, model = "gemini-4-neon", effort = "high", mode = "default" }, codex = { cmd = "codex", model = "gpt-6-luna", effort = "high", mode = "default" } }）
