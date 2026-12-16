@@ -48,15 +48,39 @@ end
 -- 調べるのに外部コマンドを呼ぶので、一度分かった場所は覚えておく
 local device
 
+local function system(args)
+	local r = vim.system(args, { text = true }):wait()
+	return { code = r.code, stdout = r.stdout or "" }
+end
+
+-- ペインの PTY に画素数が入っていない tmux 環境向けのフォールバック
+function M.tmux_cell_size(run)
+	run = run or system
+	local r = run({ "tmux", "display-message", "-p", "#{client_cell_width} #{client_cell_height}" })
+	if r.code ~= 0 then
+		return nil
+	end
+	local w, h = vim.trim(r.stdout or ""):match("^(%d+)%s+(%d+)$")
+	w, h = tonumber(w), tonumber(h)
+	if w and h and w > 0 and h > 0 then
+		return { width = w, height = h }
+	end
+	return nil
+end
+
 function M.cell_size()
 	for _ = 1, 2 do
 		device = device or (read_winsize("/dev/tty") and "/dev/tty") or ui_device()
 		local size = device and read_winsize(device)
-		if size then
-			return M.cell_from_winsize(size)
+		local cell = size and M.cell_from_winsize(size)
+		if cell then
+			return cell
 		end
 		-- 覚えていた端末が開けなくなっていたら(別の端末からつなぎ直したなど)、調べ直す
 		device = nil
+	end
+	if M.in_tmux() then
+		return M.tmux_cell_size()
 	end
 	return nil
 end
@@ -71,11 +95,6 @@ end
 
 function M.in_tmux()
 	return (vim.env.TMUX or "") ~= ""
-end
-
-local function system(args)
-	local r = vim.system(args, { text = true }):wait()
-	return { code = r.code, stdout = r.stdout or "" }
 end
 
 -- 素通しは tmux の allow-passthrough が許すときだけ働く。on では、ウィンドウを切り替えて会話画面が隠れている間のコマが捨てられ、

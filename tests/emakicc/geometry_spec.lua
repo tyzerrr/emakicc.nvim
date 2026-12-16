@@ -21,6 +21,37 @@ describe("geometry.guess_dpr", function()
 	end)
 end)
 
+describe("geometry.resolve_dpr と geometry.font_scale", function()
+	it("Retinaで <Cmd-> により文字が小さくなっても dpr=2 を維持し、文字倍率だけが縮小する", function()
+		local prev = { dpr = 2, cell = { width = 16, height = 34 }, cols = 160 }
+		local shrunk = { width = 11, height = 23 }
+		-- 同じモニターでの文字縮小: マス数が増え(160 -> 232)、端末全体の画素数はほぼ不変
+		local dpr = geometry.resolve_dpr(shrunk, prev, 232)
+		assert.are.equal(2, dpr)
+		assert.is_true(geometry.font_scale(shrunk, dpr) < 0.75)
+	end)
+
+	it("等倍モニターで <Cmd+> により文字が大きくなっても dpr=1 を維持し、文字倍率だけが拡大する", function()
+		local prev = { dpr = 1, cell = { width = 8, height = 17 }, cols = 160 }
+		local grown = { width = 14, height = 30 }
+		local dpr = geometry.resolve_dpr(grown, prev, 91)
+		assert.are.equal(1, dpr)
+		assert.is_true(geometry.font_scale(grown, dpr) > 1.7)
+	end)
+
+	it("別モニターへ移動したとき(マス数がほぼ変わらず画素数が約2倍/半分)は dpr を切り替える", function()
+		local retina = { dpr = 2, cell = { width = 16, height = 34 }, cols = 160 }
+		local dpr_to_1x = geometry.resolve_dpr({ width = 8, height = 17 }, retina, 160)
+		assert.are.equal(1, dpr_to_1x)
+		assert.are.equal(1, geometry.font_scale({ width = 8, height = 17 }, dpr_to_1x))
+
+		local plain = { dpr = 1, cell = { width = 8, height = 17 }, cols = 160 }
+		local dpr_to_2x = geometry.resolve_dpr({ width = 16, height = 34 }, plain, 160)
+		assert.are.equal(2, dpr_to_2x)
+		assert.are.equal(1, geometry.font_scale({ width = 16, height = 34 }, dpr_to_2x))
+	end)
+end)
+
 describe("geometry.pointer", function()
 	local win = { row = 1, col = 71, cols = 70, rows = 37 }
 	local cell = { width = 8, height = 17 }

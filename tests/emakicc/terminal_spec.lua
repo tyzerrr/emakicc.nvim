@@ -70,4 +70,12 @@ describe("terminal.ensure_passthrough", function()
 		assert.is_false(ok)
 		assert.matches("tmux 3.3", err)
 	end)
+
+	it("tmux_cell_size はクライアントの1マス画素数を返す", function()
+		local run = fake_tmux({ { code = 0, stdout = "20 42\n" } })
+		assert.are.same({ width = 20, height = 42 }, terminal.tmux_cell_size(run))
+
+		local zero = fake_tmux({ { code = 0, stdout = "0 0\n" } })
+		assert.is_nil(terminal.tmux_cell_size(zero))
+	end)
 end)

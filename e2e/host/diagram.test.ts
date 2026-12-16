@@ -120,6 +120,38 @@ describe("図の描画", () => {
     })`);
     expect(overflows).toEqual([]);
   });
+
+  test("文字倍率(setZoom)を拡大・縮小すると本文・コード・図が連動し、図のラベルも枠からはみ出さない", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "scenario:long-label");
+    await h.ask(tab, "scenario:code");
+
+    const baseBody = await h.eval<number>(`parseFloat(getComputedStyle(document.body).fontSize)`);
+    const baseCode = await h.eval<number>(`parseFloat(getComputedStyle(document.querySelector("${VISIBLE} pre code")).fontSize)`);
+
+    await h.eval(`emakicc.setZoom(1.5)`);
+    await h.until(async () => (await h.eval<number>(`document.querySelectorAll("${VISIBLE} .diagram-box.drawn .diagram > svg").length`)) === 1, "拡大後の図の再描画");
+    const grownBody = await h.eval<number>(`parseFloat(getComputedStyle(document.body).fontSize)`);
+    const grownCode = await h.eval<number>(`parseFloat(getComputedStyle(document.querySelector("${VISIBLE} pre code")).fontSize)`);
+    expect(grownBody).toBeCloseTo(baseBody * 1.5, 1);
+    expect(grownCode).toBeCloseTo(baseCode * 1.5, 1);
+
+    const overflows = await h.eval<string[]>(`[...document.querySelectorAll("${VISIBLE} .diagram svg foreignObject")].flatMap((fo) => {
+      const box = fo.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(fo);
+      const text = range.getBoundingClientRect();
+      const fits = text.left >= box.left - 1 && text.right <= box.right + 1 && text.top >= box.top - 1 && text.bottom <= box.bottom + 1;
+      return fits ? [] : [fo.textContent];
+    })`);
+    expect(overflows).toEqual([]);
+
+    await h.eval(`emakicc.setZoom(0.75)`);
+    const shrunkBody = await h.eval<number>(`parseFloat(getComputedStyle(document.body).fontSize)`);
+    expect(shrunkBody).toBeCloseTo(baseBody * 0.75, 1);
+
+    await h.eval(`emakicc.setZoom(1)`);
+  });
 });
 
 describe("図の拡大ビューア", () => {

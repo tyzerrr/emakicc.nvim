@@ -57,10 +57,40 @@ T.describe("大きさの変更", function()
 
 	T.it("1マスの画素数が変わったら(文字の大きさの変更など)、その画素数で作り直す", function()
 		T.open()
+		T.ask("scenario:code")
+		local base_font = T.page("parseFloat(getComputedStyle(document.body).fontSize)")
 
-		T.resize_terminal(140, 40, 10, 22)
+		-- <Cmd+> 相当: 画面全体の画素数はほぼ同じまま1マスの画素数が大きくなり、全体の桁数が減る
+		T.resize_terminal(120, 36, 11, 23)
 
-		wait_image_matches_pane(10, 22, "新しい画素数の画像")
+		local grown = wait_image_matches_pane(11, 23, "拡大後の画素数の画像")
+		-- 分割モードでも width_percentage(0.45) の画面比率が保たれ、エディタを潰さない
+		T.eq(math.floor(120 * 0.45), grown.cols, "拡大後も分割幅の割合を保つ")
+		local grown_font = T.page("parseFloat(getComputedStyle(document.body).fontSize)")
+		T.ok(grown_font > base_font * 1.25, "会話画面の文字も連動して拡大する")
+
+		-- <Cmd-> 相当: 1マスの画素数が小さくなり、全体の桁数が増える
+		T.resize_terminal(220, 66, 6, 13)
+
+		local shrunk = wait_image_matches_pane(6, 13, "縮小後の画素数の画像")
+		T.eq(math.floor(220 * 0.45), shrunk.cols, "縮小後も分割幅の割合を保つ")
+		local shrunk_font = T.page("parseFloat(getComputedStyle(document.body).fontSize)")
+		T.ok(shrunk_font < base_font * 0.85, "会話画面の文字も連動して縮小する")
+	end)
+
+	T.it("Retina(dpr=2)で <Cmd-> により cell_width < 13 になっても dpr=2 を保ったまま文字が縮小する", function()
+		T.resize_terminal(160, 48, 16, 34)
+		T.open()
+		T.eq(2, T.stats().frame.dpr, "Retina で起動")
+		local base_font = T.page("parseFloat(getComputedStyle(document.body).fontSize)")
+
+		-- 同じ Retina モニター(横約2560px)のまま文字を縮小して 1マス 11x23px にする
+		T.resize_terminal(232, 70, 11, 23)
+
+		wait_image_matches_pane(11, 23, "Retina 縮小後の画像")
+		T.eq(2, T.stats().frame.dpr, "cell_width < 13 でも Retina(dpr=2)を維持")
+		local shrunk_font = T.page("parseFloat(getComputedStyle(document.body).fontSize)")
+		T.ok(shrunk_font < base_font * 0.8, "Retina のまま文字が縮小する")
 	end)
 
 	T.it("開いた直後にレイアウトが動いても(ほかのプラグインがバーを出すなど)、その大きさで描く", function()

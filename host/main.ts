@@ -97,8 +97,13 @@ host.onExit = (reason) => fatal(`${reason}。もう一度開いてください�
 // ページ再読込や Chrome 再起動で画面が作り直されたとき、配色と全タブの会話をそのまま復元する
 host.onRestore = async (evalRaw) => {
   await evalRaw("window.emakicc && emakicc.ready", true);
+  if (currentZoom !== 1) {
+    await evalRaw(`window.emakicc?.setZoom?.(${JSON.stringify(currentZoom)})`).catch(() => {});
+  }
   if (currentTheme) {
     await evalRaw(`window.emakicc?.theme?.(${JSON.stringify(currentTheme)})`).catch(() => {});
+  }
+  if (currentTheme || currentZoom !== 1) {
     await evalRaw("window.emakicc?.painted?.()", true).catch(() => {});
   }
   for (const s of sessions.values()) {
@@ -194,6 +199,7 @@ type Session = {
 const sessions = new Map<string, Session>();
 let chat: ChatConfig | null = null;
 let currentTheme: unknown = null;
+let currentZoom = 1;
 let openedResolve: (() => void) | null = null;
 const opened = new Promise<void>((r) => { openedResolve = r; });
 let active: string | null = null;
@@ -541,6 +547,11 @@ const setTheme = (theme: unknown) => {
   return host.eval(`window.emakicc?.theme?.(${JSON.stringify(theme)})`, false, { retryOnDisconnect: true }).catch((e) => send({ type: "error", message: String(e) }));
 };
 
+const setZoom = (zoom: number) => {
+  currentZoom = zoom;
+  return host.eval(`window.emakicc?.setZoom?.(${JSON.stringify(zoom)})`, false, { retryOnDisconnect: true }).catch((e) => send({ type: "error", message: String(e) }));
+};
+
 const target = (msg: any) => sessions.get(msg.tab ?? active ?? DEFAULT_TAB);
 
 async function metrics() {
@@ -570,9 +581,15 @@ async function handle(msg: any) {
           break;
         }
         await host.eval("window.emakicc && emakicc.ready", true);
+        currentZoom = typeof msg.zoom === "number" && Number.isFinite(msg.zoom) && msg.zoom > 0 ? msg.zoom : 1;
+        if (currentZoom !== 1) {
+          await setZoom(currentZoom);
+        }
         // 画面を送り始める前に色を合わせる(既定の色の画面が一瞬見えるのを避ける)
         if (msg.theme) {
           await setTheme(msg.theme);
+        }
+        if (msg.theme || currentZoom !== 1) {
           // 配色に対応していないページ(計測用のダミー画面など)には、待つ手段がない
           await host.eval("window.emakicc?.painted?.()", true).catch(() => {});
         }
@@ -811,6 +828,9 @@ async function handle(msg: any) {
       send({ type: "result", id: msg.id, value: !!lastFrame });
       break;
     case "resize":
+      if (typeof msg.zoom === "number" && Number.isFinite(msg.zoom) && msg.zoom > 0 && msg.zoom !== currentZoom) {
+        await setZoom(msg.zoom);
+      }
       await host.resize(msg.width, msg.height, msg.dpr);
       break;
     case "scroll":

@@ -40,14 +40,22 @@ export function cssVariables(palette: Palette): Record<string, string> {
   return vars;
 }
 
-type MermaidConfig = { theme: "dark" | "base"; themeVariables?: Record<string, string | boolean> };
+type MermaidConfig = { theme: "dark" | "base"; fontSize?: number; themeVariables?: Record<string, string | boolean> };
 
-export function mermaidConfig(palette: Palette | null): MermaidConfig {
-  if (!palette) return { theme: "dark" };
+export function mermaidConfig(palette: Palette | null, zoom = 1): MermaidConfig {
+  const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const fontVars: Record<string, string> = scale !== 1 ? { fontSize: `${Math.round(16 * scale)}px` } : {};
+  if (!palette) {
+    return scale !== 1
+      ? { theme: "dark", fontSize: Math.round(16 * scale), themeVariables: fontVars }
+      : { theme: "dark" };
+  }
   const p = palette;
   return {
     theme: "base",
+    ...(scale !== 1 ? { fontSize: Math.round(16 * scale) } : {}),
     themeVariables: {
+      ...fontVars,
       darkMode: p.dark,
       background: p.bg,
       primaryColor: p.card,
