@@ -812,7 +812,11 @@ async function handle(msg: any) {
       break;
     case "refresh":
       // 会話画面を表示し直したとき、画面が変わっていなくても最新のコマを送り直す。接続確認も兼ねる。
-      if (lastFrame && !awaitingAck) emit(lastFrame);
+      // 直前のコマが受領待ち(awaitingAck)の最中でも取りこぼさないよう latest に積んでおく。
+      if (lastFrame) {
+        if (awaitingAck) latest = lastFrame;
+        else emit(lastFrame);
+      }
       host.checkHealth().catch(() => {});
       break;
     case "wakeup":

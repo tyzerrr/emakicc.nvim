@@ -144,7 +144,7 @@ local function set_local(win, name, value)
 end
 
 -- 定義より前から呼ぶので、先に名前だけ用意する
-local on_viewer, close_with_last_editor, end_diagram_select
+local on_viewer, close_with_last_editor, end_diagram_select, on_resize, ensure_tmux_watch
 
 local function send(msg)
 	if state and state.job then
@@ -367,6 +367,9 @@ local function on_frame(msg)
 	end
 	terminal.write(kitty.show_file({ id = IMAGE_ID, path = msg.path, cols = state.frame.cols, rows = state.frame.rows }))
 	state.frames = state.frames + 1
+	if terminal.in_tmux() then
+		ensure_tmux_watch()
+	end
 	-- 途中のコマは捨てることがあるので、このコマまでに行った操作はすべてここで画面に反映されたとみなす
 	local now = vim.uv.hrtime()
 	for key, at in pairs(state.pending_keys) do
@@ -2212,22 +2215,84 @@ local function sync_split_width(vim_resized)
 	end
 end
 
-local function on_resize(ev)
+local function stop_tmux_watch(target)
+	if target and target.tmux_watch then
+		pcall(function()
+			target.tmux_watch:stop()
+			target.tmux_watch:close()
+		end)
+		target.tmux_watch = nil
+	end
+	if target then
+		target.tmux_was_detached = false
+		target.tmux_checking = false
+	end
+end
+
+on_resize = function(ev)
 	if not state then
-		return
+		return false
 	end
 	sync_split_width(ev and ev.event == "VimResized")
 	if not win_visible() then
-		return
+		return false
 	end
 	local frame = current_frame()
 	if vim.deep_equal(frame, state.frame) then
-		return
+		return false
 	end
 	state.frame = frame
 	state.wheel_step = state.opts.wheel_step or math.floor(3 * frame.height / math.max(1, frame.rows))
 	fill_placeholders(frame)
 	send({ type = "resize", width = frame.width, height = frame.height, dpr = frame.dpr, zoom = frame.zoom })
+	return true
+end
+
+-- tmux で別セッションへ切り替えている間はセッションのアタッチ数が 0 になり画像の命令がすべて捨てられる。
+-- Neovim が分割の非アクティブペインにいて(あるいは focus-events が off で)復帰時に FocusGained が来ない場合でも最新画面を再送できるよう、
+-- セッションのアタッチ状態を非同期で調べ、デタッチ状態を検知したときだけ復帰まで見張って refresh する。
+ensure_tmux_watch = function()
+	if not (state and terminal.in_tmux() and win_valid()) then
+		return
+	end
+	if state.tmux_watch then
+		return
+	end
+	local owner = state
+	local pane = vim.env.TMUX_PANE or ""
+	local timer = vim.uv.new_timer()
+	state.tmux_watch = timer
+	timer:start(250, 500, vim.schedule_wrap(function()
+		if state ~= owner or not win_valid() then
+			stop_tmux_watch(owner)
+			return
+		end
+		if state.tmux_checking then
+			return
+		end
+		state.tmux_checking = true
+		terminal.tmux_session_attached_async(pane, function(attached)
+			vim.schedule(function()
+				if state ~= owner then
+					return
+				end
+				state.tmux_checking = false
+				if not win_valid() then
+					stop_tmux_watch(owner)
+					return
+				end
+				if attached == false then
+					state.tmux_was_detached = true
+				else
+					local was_detached = state.tmux_was_detached
+					stop_tmux_watch(owner)
+					if was_detached and state.ready and win_visible() and not on_resize() then
+						send({ type = "refresh" })
+					end
+				end
+			end)
+		end)
+	end))
 end
 
 -- GUI 版 Neovim 等で端末のマス画素数が変わらない環境向けに、会話画面の文字倍率を手動でも調整できるようにする
@@ -2353,6 +2418,7 @@ function M.hide()
 	if not state then
 		return
 	end
+	stop_tmux_watch(state)
 	end_hints()
 	end_diagram_select()
 	leave_insert_in_input()
@@ -2588,7 +2654,12 @@ function M.open(opts)
 		M.focus_input()
 	end
 
-	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = on_resize })
+	vim.api.nvim_create_autocmd({ "WinResized", "VimResized" }, {
+		group = group,
+		callback = function(ev)
+			on_resize(ev)
+		end,
+	})
 	vim.api.nvim_create_autocmd("TabEnter", {
 		group = group,
 		callback = function()
@@ -2608,12 +2679,18 @@ function M.open(opts)
 		callback = function(args)
 			if state then
 				state.focused = args.event == "FocusGained"
-				-- スリープ復帰や別モニターへの移動で端末へ戻ったとき、疎通確認とサイズ・DPR の再計測を行う
-				if state.focused and state.ready then
-					send({ type = "wakeup" })
-					if win_visible() then
-						on_resize()
+				if state.focused then
+					stop_tmux_watch(state)
+					-- スリープ復帰・別モニター移動・tmux の別セッションやポップアップからの復帰時に、
+					-- 疎通確認とサイズ・DPR の再計測を行い、サイズが変わっていなければ捨てられた間の最新コマを再送する
+					if state.ready then
+						send({ type = "wakeup" })
+						if win_visible() and not on_resize() then
+							send({ type = "refresh" })
+						end
 					end
+				elseif terminal.in_tmux() then
+					ensure_tmux_watch()
 				end
 			end
 		end,
@@ -2981,6 +3058,7 @@ function M.close()
 		return
 	end
 	leave_insert_in_input()
+	stop_tmux_watch(state)
 	local closing = state
 	state = nil
 	update_pinch()
