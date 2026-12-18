@@ -205,6 +205,16 @@ function reply(prompt: string, history: string[]): Reply {
       ] };
     case "jp-link":
       return { messages: [[text("[メモ](設計/メモ.md) と [手順](docs/%E6%89%8B%E9%A0%86.md#L3) を参照。\n")]] };
+    case "file-links":
+      return { messages: [[text(
+        "[notes.md](file:///work/notes.md#L3-L5) と [`init.lua:4`](file:///work/sub/init.lua:4) と [`sub.lua:2`](sub/sub.lua#L2) と [my file.md](<file:///work/my dir/my file.md#L2>) と [evil](file://evil.com/etc/passwd) と ![img](file:///work/secret.png) と [`host/main.ts:1`](https://github.com/org/repo/blob/main/host/main.ts#L1)\n",
+      )]] };
+    case "file-links-cwd": {
+      const cwd = process.cwd();
+      return { messages: [[text(
+        `[notes](file://${cwd}/README.md#L3-L5) と [\`init.lua:4\`](file://${cwd}/sub/init.lua:4) と [my file.md](<file://${cwd}/my dir/my file.md#L2>)\n`,
+      )]] };
+    }
     case "pr-link":
       return { messages: [[text("PRを作成しました: https://github.com/org/repo/pull/123（draft、baseはmainです） と https://github.com/org/repo/pull/456(draft)\n")]] };
     case "table":

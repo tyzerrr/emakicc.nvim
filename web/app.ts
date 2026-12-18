@@ -21,6 +21,15 @@ function configureMermaid(palette: Palette | null, zoom = 1) {
   mermaid.initialize({ startOnLoad: false, securityLevel: "strict", fontFamily: "-apple-system, 'Hiragino Sans', sans-serif", ...mermaidConfig(palette, zoom) });
 }
 configureMermaid(null, 1);
+
+// DOMPurify の既定は file: を落とすため、Markdown のリンク(<a href="file://...">)だけ file: を通す。
+// javascript: や data:、および <img src="file://..."> などリンク以外の属性は引き続き拒否する。
+const ALLOWED_URI_REGEXP = /^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
+DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
+  if (/^file:/i.test(data.attrValue.replace(/[\x00-\x20]/g, "")) && !(node.tagName === "A" && data.attrName === "href")) {
+    data.keepAttr = false;
+  }
+});
 let palette = DEFAULT_PALETTE;
 let currentZoom = 1;
 
@@ -158,7 +167,7 @@ function diagram(): Diagram {
 function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown): HTMLElement {
   const el = document.createElement("div");
   const html = markdown.parser(Object.assign([block.token], { links }) as any);
-  el.innerHTML = DOMPurify.sanitize(html);
+  el.innerHTML = DOMPurify.sanitize(html, { ALLOWED_URI_REGEXP });
   el.querySelectorAll("pre code").forEach((c) => {
     const code = c as HTMLElement;
     hljs.highlightElement(code);
@@ -176,18 +185,30 @@ function markdownEl(block: Extract<Block, { kind: "markdown" }>, links: unknown)
   });
   // 文中のコード(`host/main.ts:42` など)とリンクのうち、ファイルの場所であるものは、押して Neovim で開けるようにする
   el.querySelectorAll<HTMLElement>("code").forEach((code) => {
-    if (code.closest("pre")) return;
+    // リンクの中の <code>([`init.lua:42`](file:///.../init.lua:42) など)に印を付けると、
+    // クリックや gf が外側の <a> の href ではなくラベル文字を優先して誤ったパスを開くため除外する
+    if (code.closest("pre") || code.closest("a")) return;
     const ref = parseFileRef(code.textContent ?? "");
     if (ref) markRef(code, ref);
   });
   el.querySelectorAll<HTMLAnchorElement>("a").forEach((a) => {
     const href = a.getAttribute("href") ?? "";
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(href) || /^mailto:/i.test(href)) return;
-    // リンク先は符号化されている(日本語や空白が %E8… や %20 になる)ので、戻してから読む
-    let decoded = href;
-    try { decoded = decodeURIComponent(href); } catch { /* 壊れた符号はそのまま読ませ、場所としては扱われない */ }
-    const ref = parseFileRef(decoded);
+    const isFileScheme = /^file:/i.test(href);
+    if (!isFileScheme && (/^[a-z][a-z0-9+.-]*:\/\//i.test(href) || /^mailto:/i.test(href))) return;
+    // パス部分は符号化されている(日本語や空白が %E8… や %20 になる)ので、#フラグメントを分けて戻してから読む
+    const hashIdx = href.indexOf("#");
+    const rawBase = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+    const rawHash = hashIdx >= 0 ? href.slice(hashIdx) : "";
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawBase);
+    } catch {
+      if (isFileScheme) a.removeAttribute("href");
+      return;
+    }
+    const ref = parseFileRef(decoded + rawHash, { inLink: true });
     if (ref) markRef(a, ref);
+    else if (isFileScheme) a.removeAttribute("href");
   });
   return el;
 }
