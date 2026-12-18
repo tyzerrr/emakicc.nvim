@@ -132,6 +132,33 @@ describe("ファイルの場所とリンク", () => {
     expect(pageEvents(from).map((m) => [m.path, m.line])).toEqual([["設計/メモ.md", undefined], ["docs/手順.md", 3]]);
   });
 
+  test("file:// リンク・コードラベル付きリンクを開け、不正な file:// ホストや画像は通さない", async () => {
+    const tab = await h.tab();
+    await h.ask(tab, "scenario:file-links");
+    const from = h.messages.length;
+
+    expect(await refTexts()).toEqual(["notes.md", "init.lua:4", "sub.lua:2", "my file.md"]);
+    // 外部ホストの file:// リンクは href が除去され、<img> の file:// も除去される
+    expect(await h.eval(`document.querySelector("${V} img")?.getAttribute("src") ?? null`)).toBeNull();
+    expect(await h.eval(`[...document.querySelectorAll("${V} a")].find((a) => a.textContent === "evil")?.getAttribute("href") ?? null`)).toBeNull();
+
+    await click(`${V} .fileref`, 0);
+    await click(`${V} .fileref`, 1);
+    await click(`${V} .fileref`, 2);
+    await click(`${V} .fileref`, 3);
+    // https:// リンクの中の <code> はローカルファイルではなく Web リンクを開く
+    await click(`${V} a[href^="https://"]`);
+
+    await h.until(() => pageEvents(from).length === 5, "5つの知らせ");
+    expect(pageEvents(from)).toEqual([
+      { type: "page", event: "open", path: "/work/notes.md", line: 3 },
+      { type: "page", event: "open", path: "/work/sub/init.lua", line: 4 },
+      { type: "page", event: "open", path: "sub/sub.lua", line: 2 },
+      { type: "page", event: "open", path: "/work/my dir/my file.md", line: 2 },
+      { type: "page", event: "link", url: "https://github.com/org/repo/blob/main/host/main.ts#L1" },
+    ]);
+  });
+
   test("裸の URL の直後に日本語や注釈の括弧が続いても、URL の部分だけをリンクとして開く", async () => {
     const tab = await h.tab();
     await h.ask(tab, "scenario:pr-link");
